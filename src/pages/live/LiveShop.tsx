@@ -504,7 +504,7 @@ export default function LiveShop() {
     ? applyQtyTiers(kitLines.map((l, i) => ({ price: l.price, qty: l.qty, eligible: i !== upsellCalc?.index && !kitCalc?.kitted[i] && (qtd!.scope === 'all' || qtyIds.has(Number(l.product_id))) })), qtd!.tiers, qtd!.unit)
     : null), [kitLines, kitCalc, upsellCalc, qtdOn, qtd, qtyIds]);
   const lines: CartLine[] = useMemo(() => (qtyCalc?.tier
-    ? kitLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: l.was || l.price } : l))
+    ? kitLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: qtyCalc.units[i] < l.price ? (l.was || l.price) : (l.was && l.was > qtyCalc.units[i] ? l.was : null) } : l))
     : kitLines), [kitLines, qtyCalc]);
   const [kitOpen, setKitOpen] = useState<KitCard | null>(null);
   // Barra fixa do rodapé com total já com descontos e "Você economiza" (se ligada). Na vitrine, direct é null: lines = carrinho.
@@ -1450,7 +1450,7 @@ export default function LiveShop() {
                 ? <div className="bene qty" key={`p-${k.id}`} style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🧩 Falta{pr.missing > 1 ? 'm' : ''} {pr.missing} {pr.missing > 1 ? 'peças' : 'peça'} do {k.name}</div>
                 : null;
             })}
-            {qtyCalc?.tier && <div className="bene qty">🏷 {qtd!.unit === 'piece' && qtyCalc.eligibleQty > qtyCalc.tier.qty ? `${qtyCalc.eligibleQty} peças a ${brl(qtyCalc.tier.price)} cada` : `${qtyCalc.tier.qty} peças por ${qtyTierPrice(qtyCalc.tier, qtd!.unit, brl)}`}: você economiza {brl(qtyCalc.saving)}</div>}
+            {qtyCalc?.tier && <div className="bene qty">🏷 {qtd!.unit === 'piece' || qtd!.unit === 'order' ? `${qtyCalc.eligibleQty} peças por ${qtyTierPrice(qtyCalc.tier, qtd!.unit, brl)}` : `${qtyCalc.tier.qty} peças por ${qtyTierPrice(qtyCalc.tier, qtd!.unit, brl)}`}{qtyCalc.saving > 0 ? `: você economiza ${brl(qtyCalc.saving)}` : ''}</div>}
             {qtyNext && <div className="bene qty" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🏷 Falta{qtyNext.missing > 1 ? 'm' : ''} {qtyNext.missing} {qtyNext.missing > 1 ? 'peças' : 'peça'} para levar {qtyNext.tier.qty} por {qtyTierPrice(qtyNext.tier, qtd!.unit, brl)}</div>}
             {freeShip && (itemCount >= freeShip.min_items
               ? <div className="bene ship">🚚 Você ganhou frete grátis ({freeShip.service_name})!</div>

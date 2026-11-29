@@ -7,13 +7,16 @@
 // que o preço normal das peças que ela cobre; se a maior não compensar, tenta a menor seguinte.
 // A faixa cobre as peças MAIS CARAS do carrinho (a cliente paga o preço normal só nas mais baratas).
 //
-// Modo "piece" (valor por peça): a faixa é o preço de CADA peça ("2 peças = R$ 199 cada, 3 = R$ 179 cada").
-// Vale a maior faixa que cabe e ela pega TODAS as peças elegíveis (7 peças com faixa máxima de 6 = as 7 no preço da de 6).
-// Peça que já custa menos que a faixa fica com o próprio preço.
+// Três jeitos (config.unit):
+// - "total" (padrão, combo): "3 peças por R$ 99,90"; a faixa cobre N peças e o resto sai pelo preço normal (regra acima).
+// - "piece" (preço fixo por peça): "3 peças = R$ 179 cada". A maior faixa que cabe vale para TODAS as peças elegíveis,
+//   seja qual for o preço de cada uma (7 peças com faixa máxima de 6 = as 7 no preço da de 6). Peça mais barata sobe para X.
+// - "order" (preço fixo do pedido): "a partir de 3 peças, o pedido sai R$ 150". A maior faixa que cabe define o total de
+//   TODAS as peças elegíveis juntas, dividido entre elas proporcional ao preço. Só entra se deixar o total mais barato.
 
 export type QtyTier = { qty: number; price: number };
 export type QtyFreeShip = { enabled: boolean; min_items: number; provider: string; service_id: string; service_name: string; company: string };
-export type QtyUnit = 'total' | 'piece';
+export type QtyUnit = 'total' | 'piece' | 'order';
 export type QtyPricingConfig = { enabled: boolean; scope: 'all' | 'selected'; unit: QtyUnit; tiers: QtyTier[]; free_ship: QtyFreeShip };
 
 const str = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
@@ -43,7 +46,7 @@ export function qtyPricingConfig(raw: any): QtyPricingConfig {
     company: str(f.company, 80),
   };
   free_ship.enabled = f.enabled === true && free_ship.min_items >= 1 && !!free_ship.service_id && !!free_ship.service_name;
-  return { enabled: r.enabled === true && tiers.length > 0, scope: r.scope === 'selected' ? 'selected' : 'all', unit: r.unit === 'piece' ? 'piece' : 'total', tiers, free_ship };
+  return { enabled: r.enabled === true && tiers.length > 0, scope: r.scope === 'selected' ? 'selected' : 'all', unit: r.unit === 'piece' || r.unit === 'order' ? r.unit : 'total', tiers, free_ship };
 }
 
 export type QtyLine = { price: number; qty: number; eligible: boolean };
@@ -63,6 +66,7 @@ const cents = (v: number) => Math.round((Number(v) || 0) * 100);
 
 export function applyQtyTiers(lines: QtyLine[], tiers: QtyTier[], unit: QtyUnit = 'total'): QtyResult {
   if (unit === 'piece') return applyPieceTiers(lines, tiers);
+  const whole = unit === 'order';
   const units = lines.map((l) => Number(l.price) || 0);
   const tiered = lines.map(() => false);
   const pool: Array<{ i: number; c: number }> = [];
@@ -80,7 +84,7 @@ export function applyQtyTiers(lines: QtyLine[], tiers: QtyTier[], unit: QtyUnit 
   let pick: { tier: QtyTier; top: typeof pool; total: number; target: number } | null = null;
   for (const t of desc) {
     if (t.qty > eligibleQty) continue;
-    const top = pool.slice(0, t.qty);
+    const top = whole ? pool : pool.slice(0, t.qty);
     const total = top.reduce((s, u) => s + u.c, 0);
     const target = cents(t.price);
     if (target < total) { pick = { tier: t, top, total, target }; break; }
@@ -111,36 +115,33 @@ export function applyQtyTiers(lines: QtyLine[], tiers: QtyTier[], unit: QtyUnit 
   return { units, tiered, tier: pick.tier, saving: Math.max(0, before - after) / 100, eligibleQty };
 }
 
-// Valor por peça: a maior faixa que cabe vale para todas as peças elegíveis (cada uma fica com o menor entre o preço dela e a faixa).
+// Preço fixo por peça: a maior faixa que cabe vale para todas as peças elegíveis, todas no preço da faixa.
 function applyPieceTiers(lines: QtyLine[], tiers: QtyTier[]): QtyResult {
   const units = lines.map((l) => Number(l.price) || 0);
   const tiered = lines.map(() => false);
   const qtyOf = (l: QtyLine) => Math.max(0, Math.floor(Number(l.qty) || 0));
   const eligibleQty = lines.reduce((s, l) => s + (l.eligible ? qtyOf(l) : 0), 0);
-  const none: QtyResult = { units, tiered, tier: null, saving: 0, eligibleQty };
-  if (!eligibleQty || !tiers.length) return none;
-  const desc = [...tiers].sort((a, b) => b.qty - a.qty);
-  for (const t of desc) {
-    if (t.qty > eligibleQty) continue;
-    const target = cents(t.price);
-    let saving = 0;
-    const u = [...units];
-    const tg = lines.map(() => false);
-    lines.forEach((l, i) => {
-      const q = qtyOf(l);
-      if (!l.eligible || !q || cents(l.price) <= target) return;
-      saving += (cents(l.price) - target) * q;
-      u[i] = target / 100;
-      tg[i] = true;
-    });
-    if (saving > 0) return { units: u, tiered: tg, tier: t, saving: saving / 100, eligibleQty };
-  }
-  return none;
+  const t = [...tiers].sort((a, b) => b.qty - a.qty).find((x) => x.qty <= eligibleQty);
+  if (!t) return { units, tiered, tier: null, saving: 0, eligibleQty };
+  const target = cents(t.price);
+  let before = 0;
+  let after = 0;
+  lines.forEach((l, i) => {
+    const q = qtyOf(l);
+    if (!l.eligible || !q) return;
+    before += cents(l.price) * q;
+    after += target * q;
+    units[i] = target / 100;
+    tiered[i] = true;
+  });
+  return { units, tiered, tier: t, saving: Math.max(0, before - after) / 100, eligibleQty };
 }
 
-/** Texto do valor da faixa: "R$ 199,00 cada" (por peça) ou "R$ 398,00" (total). */
-export function qtyTierPrice(t: QtyTier, unit: QtyUnit, fmt: (v: number) => string): string {
-  return unit === 'piece' ? `${fmt(t.price)} cada` : fmt(t.price);
+/** Texto do valor da faixa: "R$ 199,00 cada" (por peça), "R$ 150,00 o pedido" (pedido) ou "R$ 99,90" (combo). */
+export function qtyTierPrice(t: QtyTier, unit: QtyUnit | undefined, fmt: (v: number) => string): string {
+  if (unit === 'piece') return `${fmt(t.price)} cada`;
+  if (unit === 'order') return `${fmt(t.price)} o pedido`;
+  return fmt(t.price);
 }
 
 /** Próxima faixa acima da quantidade atual (para o aviso "faltam N peças"). */

@@ -114,15 +114,51 @@ for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
     assert.deepEqual(r.units, [149, 149]);
     assert.equal(total(lines, r), 149 * 8);
   });
-  test(`${name}: valor por peça — peça mais barata que a faixa fica com o próprio preço`, () => {
-    const lines = [L(242, 1), L(120, 1)];
+  test(`${name}: valor por peça — todas as peças vão para o preço da faixa, seja qual for o preço delas`, () => {
+    const lines = [L(242, 1), L(120, 1), L(36, 1)];
     const r = m.applyQtyTiers(lines, P, 'piece');
-    assert.deepEqual(r.units, [199, 120]);
-    assert.deepEqual(r.tiered, [true, false]);
-    assert.equal(r.saving, 43);
+    assert.equal(r.tier.qty, 3);
+    assert.deepEqual(r.units, [179, 179, 179]);
+    assert.deepEqual(r.tiered, [true, true, true]);
+    assert.equal(r.saving, 0);
   });
-  test(`${name}: valor por peça — 1 peça ou nada a economizar não aplica`, () => {
+  test(`${name}: valor por peça — 1 peça não aplica`, () => {
     assert.equal(m.applyQtyTiers([L(242, 1)], P, 'piece').tier, null);
-    assert.equal(m.applyQtyTiers([L(100, 3)], P, 'piece').tier, null);
+  });
+}
+
+for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
+  const O = [{ qty: 3, price: 150 }, { qty: 4, price: 149 }, { qty: 5, price: 148 }];
+  test(`${name}: preço do pedido — config lê unit order`, () => {
+    assert.equal(m.qtyPricingConfig({ enabled: true, unit: 'order', tiers: O }).unit, 'order');
+  });
+  test(`${name}: preço do pedido — 5 peças que dariam R$ 200 saem R$ 148`, () => {
+    const lines = [L(40, 5)];
+    const r = m.applyQtyTiers(lines, O, 'order');
+    assert.equal(r.tier.qty, 5);
+    assert.ok(total(lines, r) <= 148 && total(lines, r) >= 147.96, String(total(lines, r)));
+  });
+  test(`${name}: preço do pedido — carrinho misto: total = valor da faixa, todas as peças entram`, () => {
+    const lines = [L(60, 1), L(50, 1), L(45, 2)];
+    const r = m.applyQtyTiers(lines, O, 'order');
+    assert.equal(r.tier.qty, 4);
+    assert.deepEqual(r.tiered, [true, true, true]);
+    assert.ok(Math.abs(total(lines, r) - 149) <= 0.02, String(total(lines, r)));
+  });
+  test(`${name}: preço do pedido — 8 peças ficam na maior faixa (todas juntas)`, () => {
+    const lines = [L(40, 8)];
+    const r = m.applyQtyTiers(lines, O, 'order');
+    assert.equal(r.tier.qty, 5);
+    assert.ok(total(lines, r) <= 148 && total(lines, r) >= 147.92, String(total(lines, r)));
+  });
+  test(`${name}: preço do pedido — não aplica se não deixar mais barato`, () => {
+    assert.equal(m.applyQtyTiers([L(30, 3)], O, 'order').tier, null);
+    assert.equal(m.applyQtyTiers([L(30, 2)], O, 'order').tier, null);
+  });
+  test(`${name}: texto da faixa por tipo`, () => {
+    const f = (v) => 'R$ ' + v.toFixed(2);
+    assert.equal(m.qtyTierPrice({ qty: 3, price: 150 }, 'order', f), 'R$ 150.00 o pedido');
+    assert.equal(m.qtyTierPrice({ qty: 3, price: 179 }, 'piece', f), 'R$ 179.00 cada');
+    assert.equal(m.qtyTierPrice({ qty: 3, price: 99.9 }, 'total', f), 'R$ 99.90');
   });
 }
