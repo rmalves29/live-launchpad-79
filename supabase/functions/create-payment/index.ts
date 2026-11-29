@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { paymentReturnUrl } from "../_shared/payment-return.ts";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { applyPaymentMethodLock } from "../_shared/payment-method-lock.ts";
@@ -1005,7 +1006,7 @@ serve(async (req) => {
           items: cartLinkItems,
         },
         flow_settings: {
-          success_url: `${appBaseUrl}/pagamento/retorno?status=success${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
+          success_url: paymentReturnUrl(appBaseUrl, { status: "success", tenantSlug: payload.tenant_slug, live: payload.return_to === "live", orderId: orderIds[0] }),
         },
       };
 
@@ -1098,9 +1099,9 @@ serve(async (req) => {
       },
       notification_url: webhookUrl,
       back_urls: {
-        success: `${appBaseUrl}/pagamento/retorno?status=success${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
-        failure: `${appBaseUrl}/pagamento/retorno?status=failure${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
-        pending: `${appBaseUrl}/pagamento/retorno?status=pending${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
+        success: paymentReturnUrl(appBaseUrl, { status: "success", tenantSlug: payload.tenant_slug, live: payload.return_to === "live", orderId: orderIds[0] }),
+        failure: paymentReturnUrl(appBaseUrl, { status: "failure", tenantSlug: payload.tenant_slug, live: payload.return_to === "live", orderId: orderIds[0] }),
+        pending: paymentReturnUrl(appBaseUrl, { status: "pending", tenantSlug: payload.tenant_slug, live: payload.return_to === "live", orderId: orderIds[0] }),
       },
       auto_return: "approved",
     };
