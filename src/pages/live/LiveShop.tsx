@@ -1073,22 +1073,28 @@ export default function LiveShop() {
       {featured && (() => {
         const d = describeCoupon(featured);
         return (
-          <div className="fcoupon">
-            <div className="fc-tx">
-              <small>Cupom da live</small>
-              <b>{featured.code}</b>
-              <span>{featured.description || `${d.title}${d.rule ? ` · ${d.rule}` : ''}`}</span>
+          <div className="cp off fcoupon">
+            <span className="ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9V7a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v2a2.5 2.5 0 0 0 0 5v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a2.5 2.5 0 0 0 0-5zM9 15l6-6M9.5 9.5h.01M14.5 14.5h.01" /></svg>
+            </span>
+            <div className="tx">
+              <b>{d.title}</b>
+              <small>{featured.description || d.rule || 'Cupom da live'}</small>
             </div>
-            <button type="button" className="fc-btn" onClick={() => copyFeatured(featured.code)}>{copiedAt ? 'Copiado' : 'Copiar'}</button>
+            <div className="fc-act">
+              <span className="code">{featured.code}</span>
+              <button type="button" className="fc-btn" onClick={() => copyFeatured(featured.code)}>{copiedAt ? 'Copiado ✓' : 'Copiar'}</button>
+            </div>
             {copiedAt && <div className="fc-note" role="status">Cupom copiado — 5 minutos para usar</div>}
           </div>
         );
       })()}
 
-      {meta && (meta.coupons.length > 0 || meta.shipping_hints.length > 0 || meta.gifts.length > 0 || meta.affiliate?.free_ship_min != null) && (() => {
+      {meta && (meta.coupons.some((c) => c.code !== featured?.code) || meta.shipping_hints.length > 0 || meta.gifts.length > 0 || meta.affiliate?.free_ship_min != null) && (() => {
         const freeShip = meta.shipping_hints.filter((h) => h.free_min != null).slice(0, 1);
         const fixedShip = meta.shipping_hints.filter((h) => h.free_min == null && !h.pickup && h.price > 0).slice(0, 1);
-        const coupons = meta.coupons.slice(0, 6);
+        // o cupom em destaque já aparece no cartão de cima: não repete na faixa
+        const coupons = meta.coupons.filter((c) => c.code !== featured?.code).slice(0, 6);
         const gifts = meta.gifts.slice(0, 3);
         const affShip = meta.affiliate?.free_ship_min != null ? meta.affiliate.free_ship_min : null;
         const count = freeShip.length + fixedShip.length + coupons.length + gifts.length + (affShip != null ? 1 : 0);

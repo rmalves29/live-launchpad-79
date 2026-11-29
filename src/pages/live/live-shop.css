@@ -269,14 +269,12 @@
 @keyframes sp-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.ls-root .sproof{animation:none}}
 
-/* Cupom da live em destaque */
-.ls-root .fcoupon{margin:10px 16px 0;display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px dashed var(--accent);background:var(--accent-soft);border-radius:12px;padding:10px 12px}
-.ls-root .fcoupon .fc-tx{flex:1;min-width:0;display:flex;flex-direction:column}
-.ls-root .fcoupon .fc-tx small{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-.ls-root .fcoupon .fc-tx b{font-size:18px;letter-spacing:.06em;color:var(--accent);word-break:break-all}
-.ls-root .fcoupon .fc-tx span{font-size:12px;color:var(--ink)}
-.ls-root .fcoupon .fc-btn{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:700;font-size:14px;cursor:pointer}
-.ls-root .fcoupon .fc-note{flex-basis:100%;font-size:13px;font-weight:600;color:var(--accent)}
+/* Cupom da live em destaque: mesmo visual dos cupons (vermelho), largura toda, código + Copiar */
+.ls-root .cp.off.fcoupon{margin:10px 16px 0;width:auto;min-width:0;max-width:none;flex-wrap:wrap;scroll-snap-align:none}
+.ls-root .fcoupon .fc-act{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.ls-root .cp.off.fcoupon .code{max-width:150px;overflow:visible}
+.ls-root .fcoupon .fc-btn{background:linear-gradient(135deg,#f2557a,#e5325a);color:#fff;border:0;border-radius:999px;padding:6px 16px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 4px 10px -4px rgba(229,50,90,.6)}
+.ls-root .fcoupon .fc-note{flex-basis:100%;font-size:12.5px;font-weight:700;color:#b31f45;padding-left:51px}
 
 /* Upsell */
 .ls-root .sheet.upsell{text-align:center}
