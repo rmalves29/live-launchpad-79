@@ -259,3 +259,12 @@
 /* Preço por quantidade */
 .ls-root .tag.qty{background:#e8f6ee;color:#1d7a46}
 .ls-root .bene.qty{background:#e8f6ee;color:#1d7a46}
+
+/* Prova social */
+.ls-root .sproof{position:fixed;left:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:6;max-width:min(340px,calc(100vw - 24px));display:flex;align-items:center;gap:10px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:9px 10px;box-shadow:0 6px 24px rgba(10,8,16,.14);font-size:13px;line-height:1.3;animation:sp-in .25s ease-out}
+.ls-root .sproof .sp-ic{font-size:20px}
+.ls-root .sproof .sp-tx{flex:1;min-width:0}
+.ls-root .sproof .sp-tx small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.ls-root .sproof .sp-off{background:none;border:0;color:var(--muted);font-size:11px;text-decoration:underline;cursor:pointer;padding:4px;white-space:nowrap}
+@keyframes sp-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.ls-root .sproof{animation:none}}

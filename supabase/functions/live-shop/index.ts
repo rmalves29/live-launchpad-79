@@ -6,6 +6,7 @@ import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_share
 import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 import { rateLimitOk } from '../_shared/rate-limit.ts';
 import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
+import { buildProofs, socialProofConfig } from '../_shared/live-social-proof.ts';
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
 
 const corsHeaders = {
@@ -529,10 +530,32 @@ async function findCustomer(tenantId: string, phone: string) {
 async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
-    return { ...liveFeatures(data?.features), qtd: qtyPricingConfig((data?.features as any)?.qtd) };
+    const f = data?.features as any;
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social) };
   } catch {
-    return { ...liveFeatures(null), qtd: qtyPricingConfig(null) };
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null) };
   }
+}
+
+// Prova social: últimas vendas pagas da live (24 h), só primeiro nome + 1 item. Guardado 30 s por loja.
+const proofCache = new Map<string, Entry<any[]>>();
+async function recentSales(tenant: any) {
+  if (!(await loadFeatures(tenant.id)).prova_social.enabled) return json({ ok: true, sales: [] });
+  const sales = await cached(proofCache, tenant.id, 30_000, async () => {
+    const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const { data: orders, error } = await sb.from('orders').select('cart_id, customer_name, paid_at')
+      .eq('tenant_id', tenant.id).eq('source', 'live_shop').eq('is_paid', true).eq('is_cancelled', false)
+      .gte('paid_at', since).order('paid_at', { ascending: false }).limit(30);
+    if (error) throw error;
+    const cartIds = (orders || []).map((o: any) => o.cart_id).filter(Boolean);
+    const first = new Map<number, string>();
+    if (cartIds.length) {
+      const { data: items } = await sb.from('cart_items').select('cart_id, product_name, id').in('cart_id', cartIds).order('id', { ascending: true });
+      for (const it of items || []) if (!first.has(it.cart_id)) first.set(it.cart_id, it.product_name);
+    }
+    return buildProofs((orders || []).map((o: any) => ({ customer_name: o.customer_name, item: first.get(o.cart_id), paid_at: o.paid_at })));
+  }).catch(() => []);
+  return json({ ok: true, sales });
 }
 
 // Preço por quantidade, modo "produtos selecionados": ids marcados (products.live_qty_tier) mais as variações deles.
@@ -1218,6 +1241,7 @@ Deno.serve(async (req) => {
       }
       case 'recognize': return await recognize(tenant, clientIp(req));
       case 'lead_register': return await leadRegister(body, tenant, clientIp(req));
+      case 'recent_sales': return await recentSales(tenant);
       case 'roulette_lookup': return await rouletteLookup(body, tenant, clientIp(req));
       case 'customer_lookup': return await customerLookup(body, tenant, clientIp(req));
       case 'customer_save': return await customerSave(body, tenant, clientIp(req));

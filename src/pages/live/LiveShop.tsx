@@ -10,6 +10,7 @@ import './live-shop.css';
 import ImageLightbox from './ImageLightbox';
 import LeadGate from './LeadGate';
 import RouletteTrail from './RouletteTrail';
+import SocialProof from './SocialProof';
 import { applyQtyTiers, nextQtyTier } from '@/lib/live-qty-tiers';
 import PrizeLookup from './PrizeLookup';
 import { spinBase, spinsFor } from '@/lib/live-roulette';
@@ -1588,6 +1589,9 @@ export default function LiveShop() {
           defaultPhone={customer?.phone || ''}
           onClose={() => setPrizeOpen(false)}
         />
+      )}
+      {meta?.features?.prova_social?.enabled && screen === 'shop' && !loading && !error && (meta.features.precadastro ? leadDone : true) && (
+        <SocialProof slug={slug} intervalSec={meta.features.prova_social.interval_sec} />
       )}
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}
       {cartCount > 0 && screen === 'shop' && !loading && !error && (

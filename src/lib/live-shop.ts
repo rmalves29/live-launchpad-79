@@ -73,6 +73,8 @@ export interface LiveFeatures {
   roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
   /** preço por quantidade + frete grátis por itens (ver src/lib/live-qty-tiers.ts) */
   qtd?: QtyPricingConfig;
+  /** prova social: aviso "[nome] comprou [item]" com vendas reais */
+  prova_social?: { enabled: boolean; interval_sec: number };
 }
 
 export interface LiveCustomer {
