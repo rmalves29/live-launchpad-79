@@ -830,12 +830,15 @@ async function loadExtraSpins(tenantId: string): Promise<Record<string, number>>
 }
 
 // "Consultar meu prêmio": número do pedido + celular da compra. Devolve só os nomes dos prêmios sorteados.
-async function rouletteLookup(body: any, tenant: any, ip: string) {
+// watch = a vitrine acompanhando o próprio pedido até o pagamento confirmar (abre a roleta sozinha): limite maior,
+// contado por aparelho + pedido. Consulta manual ("Consultar meu prêmio"): 10 a cada 10 min por IP.
+async function rouletteLookup(body: any, tenant: any, ip: string, watch = false) {
   const ipHash = ip && ip !== 'unknown' ? await sha256Hex(`${tenant.id}:${ip}`) : 'unknown';
-  if (!(await rateLimitOk(sb, `live-roulette-lookup:${ipHash}`, 10, 600))) {
+  const orderId = Number(String(body.order_id ?? '').replace(/\D/g, ''));
+  const rlKey = watch ? `live-roulette-watch:${ipHash}:${orderId}` : `live-roulette-lookup:${ipHash}`;
+  if (!(await rateLimitOk(sb, rlKey, watch ? 60 : 10, 600))) {
     return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
   }
-  const orderId = Number(String(body.order_id ?? '').replace(/\D/g, ''));
   const phone = normPhone(body.phone);
   if (!Number.isSafeInteger(orderId) || orderId <= 0) return fail('Informe o número do pedido.', 'INVALID_ORDER');
   if (phone.length < 10 || phone.length > 11) return fail('Informe o celular da compra com DDD.', 'INVALID_PHONE');
@@ -849,9 +852,15 @@ async function rouletteLookup(body: any, tenant: any, ip: string) {
   if (!o.is_paid) return json({ ok: true, status: 'unpaid', prizes: [] });
   // Completa giros que o gatilho do pagamento não conseguiu sortear (a função nunca duplica).
   try { await sb.rpc('live_roulette_draw', { p_order_id: orderId }); } catch { /* segue com o que já existe */ }
-  const { data: rs } = await sb.from('live_roulette_results').select('spin_index, prize_name')
-    .eq('tenant_id', tenant.id).eq('order_id', orderId).order('spin_index', { ascending: true });
-  return json({ ok: true, status: 'paid', prizes: (rs || []).map((r: any) => r.prize_name) });
+  const [{ data: rs }, { data: active }] = await Promise.all([
+    sb.from('live_roulette_results').select('spin_index, prize_name')
+      .eq('tenant_id', tenant.id).eq('order_id', orderId).order('spin_index', { ascending: true }),
+    sb.from('live_roulette_prizes').select('name').eq('tenant_id', tenant.id).eq('is_active', true).order('sort').order('created_at').limit(10),
+  ]);
+  const prizes = (rs || []).map((r: any) => r.prize_name);
+  // fatias da roda: prêmios ativos + os que saíram para ela + "Não foi dessa vez" (só nomes; quem decide é o sorteio já feito)
+  const wheel = Array.from(new Set([...(active || []).map((p: any) => String(p.name)), ...prizes, 'Não foi dessa vez'])).slice(0, 12);
+  return json({ ok: true, status: 'paid', prizes, wheel });
 }
 
 // Pré-cadastro na entrada da vitrine: um lead por celular por loja (novo envio atualiza).
@@ -1458,6 +1467,7 @@ Deno.serve(async (req) => {
       case 'lead_register': return await leadRegister(body, tenant, clientIp(req));
       case 'recent_sales': return await recentSales(tenant);
       case 'roulette_lookup': return await rouletteLookup(body, tenant, clientIp(req));
+      case 'roulette_watch': return await rouletteLookup(body, tenant, clientIp(req), true);
       case 'customer_lookup': return await customerLookup(body, tenant, clientIp(req));
       case 'customer_save': return await customerSave(body, tenant, clientIp(req));
       case 'coupon_check': return await couponCheck(body, tenant, aff);

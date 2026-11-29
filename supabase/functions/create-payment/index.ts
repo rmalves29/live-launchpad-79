@@ -198,6 +198,8 @@ function validate(body: any): { ok: true; data: CreatePaymentRequest } | { ok: f
       merge_observation: body.merge_observation ? String(body.merge_observation).slice(0, 255) : null,
       payment_method: body.payment_method ? String(body.payment_method).slice(0, 20) : null,
       pix_discount: toNumber(body.pix_discount, 0),
+      // de onde veio o pedido: "live" = Loja da Live (a volta do pagamento leva de novo à vitrine da live)
+      return_to: body.return_to === "live" ? "live" : undefined,
     },
   };
 }
@@ -1003,7 +1005,7 @@ serve(async (req) => {
           items: cartLinkItems,
         },
         flow_settings: {
-          success_url: `${appBaseUrl}/pagamento/retorno?status=success${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}`,
+          success_url: `${appBaseUrl}/pagamento/retorno?status=success${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
         },
       };
 
@@ -1096,9 +1098,9 @@ serve(async (req) => {
       },
       notification_url: webhookUrl,
       back_urls: {
-        success: `${appBaseUrl}/pagamento/retorno?status=success${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}`,
-        failure: `${appBaseUrl}/pagamento/retorno?status=failure${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}`,
-        pending: `${appBaseUrl}/pagamento/retorno?status=pending${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}`,
+        success: `${appBaseUrl}/pagamento/retorno?status=success${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
+        failure: `${appBaseUrl}/pagamento/retorno?status=failure${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
+        pending: `${appBaseUrl}/pagamento/retorno?status=pending${payload.tenant_slug ? `&tenant=${payload.tenant_slug}` : ""}${payload.return_to === "live" ? "&live=1" : ""}`,
       },
       auto_return: "approved",
     };

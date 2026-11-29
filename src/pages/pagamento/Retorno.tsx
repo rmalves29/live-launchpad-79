@@ -9,6 +9,7 @@ const Retorno = () => {
   const status = (params.get("status") || "").toLowerCase();
   const preferenceId = params.get("preference_id");
   const tenantSlug = params.get("tenant");
+  const fromLive = params.get("live") === "1";
   const [isUpdating, setIsUpdating] = useState(false);
   const { toast } = useToast();
 
@@ -112,7 +113,8 @@ const Retorno = () => {
     updateOrderStatus();
   }, [status, preferenceId]);
 
-  const catalogLink = tenantSlug ? `/t/${tenantSlug}` : "/";
+  // pedido da Loja da Live: volta para a vitrine da live (lá a roleta abre quando o pagamento confirma)
+  const catalogLink = tenantSlug ? (fromLive ? `/t/${tenantSlug}/live` : `/t/${tenantSlug}`) : "/";
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -128,7 +130,7 @@ const Retorno = () => {
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary text-primary-foreground px-6 py-3 font-medium hover:opacity-90 transition"
             >
               <ShoppingBag className="h-5 w-5" />
-              Voltar ao catálogo
+              {fromLive ? "Voltar para a vitrine" : "Voltar ao catálogo"}
             </Link>
 
             {status === "failure" && (

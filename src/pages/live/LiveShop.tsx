@@ -11,6 +11,7 @@ import ImageLightbox from './ImageLightbox';
 import LeadGate from './LeadGate';
 import RouletteTrail from './RouletteTrail';
 import SocialProof from './SocialProof';
+import RouletteSpin from './RouletteSpin';
 import { applyQtyTiers, nextQtyTier } from '@/lib/live-qty-tiers';
 import { applyUpsell } from '@/lib/live-upsell';
 import { applyKits, kitProgress, type Kit } from '@/lib/live-kits';
@@ -148,6 +149,9 @@ export default function LiveShop() {
   // Pré-cadastro (quando a loja liga): feito uma vez por aparelho; o servidor guarda o lead.
   const [leadDone, setLeadDone] = useState<boolean>(() => !!readLS<string | null>(`live_lead_${slug}`, null));
   const [prizeOpen, setPrizeOpen] = useState(false);
+  // Roleta depois do pagamento: dados do pedido pago (prêmios já sorteados) e se o pop-up está aberto
+  const [spinData, setSpinData] = useState<{ orderId: number; prizes: string[]; wheel: string[]; celebrate: boolean } | null>(null);
+  const [spinOpen, setSpinOpen] = useState(false);
   const [cart, setCart] = useState<CartLine[]>(() => readLS<CartLine[]>(`live_cart_${slug}`, []));
   const [direct, setDirect] = useState<CartLine[] | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -448,6 +452,12 @@ export default function LiveShop() {
     writeLS(copyKey, { code, until });
   }
 
+  // Guarda o pedido que acabou de ir para o pagamento: a vitrine acompanha e abre a roleta quando pagar.
+  function rememberPaidWatch(orderId: unknown, phone: string) {
+    if (!meta?.features?.roleta?.enabled || !orderId) return;
+    writeLS(`live_paid_watch_${slug}`, { order_id: Number(orderId), phone, at: Date.now() });
+  }
+
   function notMe() {
     try { sessionStorage.setItem(`live_norecognize_${slug}`, '1'); } catch { /* ignora */ }
     writeLS(`live_phone_${slug}`, null);
@@ -536,6 +546,38 @@ export default function LiveShop() {
   // Roleta (se ligada): giros previstos do carrinho. O servidor recalcula e sorteia no pagamento.
   const roulette = meta?.features?.roleta;
   const rouletteOn = !!roulette?.enabled;
+  // Depois de pagar: a vitrine acompanha o pedido (até 3 h) e abre a roleta sozinha quando o pagamento confirma.
+  const watchKey = `live_paid_watch_${slug}`;
+  useEffect(() => {
+    if (!rouletteOn || !meta) return;
+    const w = readLS<{ order_id: number; phone: string; at: number } | null>(watchKey, null);
+    if (!w?.order_id || !w.phone || Date.now() - Number(w.at || 0) > 3 * 3600_000) { if (w) writeLS(watchKey, null); return; }
+    let stop = false;
+    let tries = 0;
+    const check = async () => {
+      if (stop || document.visibilityState !== 'visible') return;
+      tries += 1;
+      if (tries > 80) { stop = true; return; }
+      const r: any = await liveApi('roulette_watch', slug, { order_id: w.order_id, phone: w.phone }).catch(() => null);
+      if (!r || stop) return;
+      if (!r.ok) { if (r.code === 'NOT_FOUND') { stop = true; writeLS(watchKey, null); } return; }
+      if (r.status === 'cancelled') { stop = true; writeLS(watchKey, null); return; }
+      if (r.status !== 'paid') return;
+      stop = true;
+      writeLS(watchKey, null);
+      const prizes: string[] = Array.isArray(r.prizes) ? r.prizes : [];
+      if (!prizes.length) return;
+      const seen = Number(readLS<number>(`live_roulette_seen_${slug}_${w.order_id}`, 0)) || 0;
+      setSpinData({ orderId: Number(w.order_id), prizes, wheel: Array.isArray(r.wheel) ? r.wheel : [], celebrate: seen === 0 });
+      if (seen < prizes.length) setSpinOpen(true);
+    };
+    check();
+    const t = setInterval(check, 15_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rouletteOn, !!meta, slug]);
   const spinLines = lines.map((l) => ({ price: l.price, qty: l.qty, extraSpins: meta?.roulette_extra?.[String(l.product_id)] || 0 }));
   const spins = rouletteOn ? spinsFor(roulette, spinLines, couponOff) : 0;
   const spinBaseValue = rouletteOn ? spinBase(spinLines, couponOff) : 0;
@@ -995,6 +1037,7 @@ export default function LiveShop() {
           coupon_discount: order.coupon_discount || 0, coupon_code: order.coupon_code || null,
           tenant_id: meta.tenant.id, tenant_slug: meta.tenant.slug, merge_observation: null,
           payment_method: method, pix_discount: pixOff,
+          return_to: 'live', // a volta do pagamento leva de novo à vitrine da live (onde a roleta abre)
         },
       });
 
@@ -1014,6 +1057,7 @@ export default function LiveShop() {
         leavingRef.current = true;
         if (!direct) { setCart([]); writeLS(`live_cart_${slug}`, []); }
         writeLS(`live_order_${slug}`, null);
+        rememberPaidWatch(order.order_id, phone);
         setDonePickup(true);
         setScreen('done');
         return;
@@ -1022,10 +1066,12 @@ export default function LiveShop() {
       if (url) {
         leavingRef.current = true; // o carrinho é limpo de propósito: não é "carrinho vazio"
         if (!direct) { setCart([]); writeLS(`live_cart_${slug}`, []); }
+        rememberPaidWatch(order.order_id, phone);
         window.location.href = url;
         return;
       }
       if (data?.free_order) {
+        rememberPaidWatch(order.order_id, phone);
         if (!direct) setCart([]);
         setScreen('done');
         return;
@@ -1060,7 +1106,7 @@ export default function LiveShop() {
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           {rouletteOn && (
-            <button className="cartbtn" onClick={() => setPrizeOpen(true)} aria-label="Consultar meu prêmio da roleta" type="button">
+            <button className="cartbtn" onClick={() => (spinData ? setSpinOpen(true) : setPrizeOpen(true))} aria-label="Roleta: girar ou consultar meu prêmio" type="button">
               <span aria-hidden="true" style={{ fontSize: 18 }}>🎁</span>
             </button>
           )}
@@ -1409,7 +1455,8 @@ export default function LiveShop() {
             {freeShip && (itemCount >= freeShip.min_items
               ? <div className="bene ship">🚚 Você ganhou frete grátis ({freeShip.service_name})!</div>
               : <div className="bene ship" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🚚 Falta{freeShip.min_items - itemCount > 1 ? 'm' : ''} {freeShip.min_items - itemCount} {freeShip.min_items - itemCount > 1 ? 'itens' : 'item'} para o frete grátis</div>)}
-            {cart.map((l) => lineRow(l, true))}
+            {/* preço por peça já com faixa, kit e upsell (mesma conta do total); o carrinho guardado continua com o preço cheio */}
+            {(direct ? cart : lines).map((l) => lineRow(l, true))}
             {giftRow}
             {couponBlock()}
           </div>
@@ -1759,6 +1806,23 @@ export default function LiveShop() {
           defaultOrder={String(readLS<number | string | null>(`live_order_${slug}`, null) ?? '')}
           defaultPhone={customer?.phone || ''}
           onClose={() => setPrizeOpen(false)}
+          onPaid={(orderId, prizes, wheel) => {
+            if (!prizes.length) return;
+            setPrizeOpen(false);
+            setSpinData({ orderId, prizes, wheel, celebrate: false });
+            setSpinOpen(true);
+          }}
+        />
+      )}
+      {spinOpen && spinData && (
+        <RouletteSpin
+          orderId={spinData.orderId}
+          prizes={spinData.prizes}
+          wheel={spinData.wheel}
+          celebrate={spinData.celebrate}
+          seen={Number(readLS<number>(`live_roulette_seen_${slug}_${spinData.orderId}`, 0)) || 0}
+          onSeen={(n) => writeLS(`live_roulette_seen_${slug}_${spinData.orderId}`, n)}
+          onClose={() => { setSpinOpen(false); setSpinData((d) => (d ? { ...d, celebrate: false } : d)); }}
         />
       )}
       {meta?.features?.prova_social?.enabled && screen === 'shop' && !loading && !error && (meta.features.precadastro ? leadDone : true) && (

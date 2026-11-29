@@ -2,11 +2,11 @@
 import { useState } from 'react';
 import { formatPhone, liveApi, normalizeLocalPhone, onlyDigits } from '@/lib/live-shop';
 
-type Props = { slug: string; defaultOrder?: string; defaultPhone?: string; onClose: () => void };
+type Props = { slug: string; defaultOrder?: string; defaultPhone?: string; onClose: () => void; onPaid?: (orderId: number, prizes: string[], wheel: string[]) => void };
 
 type Result = { status: 'paid' | 'unpaid' | 'cancelled'; prizes: string[] };
 
-export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose }: Props) {
+export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose, onPaid }: Props) {
   const [order, setOrder] = useState(defaultOrder || '');
   const [phone, setPhone] = useState(defaultPhone || '');
   const [busy, setBusy] = useState(false);
@@ -24,6 +24,8 @@ export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose 
       const r: any = await liveApi('roulette_lookup', slug, { order_id: o, phone: p });
       if (!r?.ok) { setError(r?.error || 'Não foi possível consultar.'); setResult(null); return; }
       setResult({ status: r.status, prizes: r.prizes || [] });
+      // pedido pago com giros: abre a roleta animada (a cliente gira e vê prêmio a prêmio)
+      if (r.status === 'paid' && (r.prizes || []).length && onPaid) onPaid(Number(o), r.prizes, r.wheel || []);
     } catch {
       setError('Sem conexão. Tente novamente.');
     } finally {
