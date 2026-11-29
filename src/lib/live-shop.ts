@@ -85,6 +85,8 @@ export interface LiveFeatures {
   upsell?: { enabled: boolean; product_id: number; discount_pct: number };
   /** card "Mostrando agora" */
   mostrando_agora?: { enabled: boolean };
+  /** barra fixa do rodapé com total e "Você economiza" */
+  barra_rodape?: { enabled: boolean };
 }
 
 export interface LiveCustomer {

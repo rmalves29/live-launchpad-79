@@ -477,6 +477,8 @@ export default function LiveShop() {
   const lines: CartLine[] = useMemo(() => (qtyCalc?.tier
     ? baseLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: l.was || l.price } : l))
     : baseLines), [baseLines, qtyCalc]);
+  // Barra fixa do rodapé com total já com descontos e "Você economiza" (se ligada). Na vitrine, direct é null: lines = carrinho.
+  const barOn = meta?.features?.barra_rodape?.enabled === true && !direct;
   // Oferta "só aparece uma vez" antes de abrir o carrinho (marcada por aparelho)
   const upsellKey = upsellItem ? `live_upsell_${slug}_${upsellItem.id}` : '';
   const [upsellOpen, setUpsellOpen] = useState(false);
@@ -1651,7 +1653,7 @@ export default function LiveShop() {
 
   return (
     <div className="ls-root" style={rootStyle}>
-      <div className="wrap" style={{ minHeight: '100vh', paddingBottom: cartCount > 0 && screen === 'shop' ? 'calc(110px + env(safe-area-inset-bottom, 0px))' : undefined }}>
+      <div className="wrap" style={{ minHeight: '100vh', paddingBottom: cartCount > 0 && screen === 'shop' ? `calc(${barOn ? 136 : 110}px + env(safe-area-inset-bottom, 0px))` : undefined }}>
         {loading ? (
           <ShopSkeleton />
         ) : error ? (
@@ -1702,8 +1704,11 @@ export default function LiveShop() {
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}
       {cartCount > 0 && screen === 'shop' && !loading && !error && (
         <div className="foot"><div className="in">
+          {barOn && (original - subtotal + couponOff) > 0 && (
+            <div className="save" style={{ marginBottom: 6 }}>Você economiza {brl(original - subtotal + couponOff)}</div>
+          )}
           <button className="cta block" onClick={goCart} type="button" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(cartSubtotal(cart))}</span>
+            <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(barOn ? Math.max(0, subtotal - couponOff) : cartSubtotal(cart))}</span>
           </button>
         </div></div>
       )}

@@ -65,6 +65,8 @@ export function VitrineFeaturesManager() {
     product_id: upProd?.id || 0,
     discount_pct: Math.min(90, Math.max(1, Math.round(Number(String(upPct).replace(',', '.')) * 100) / 100 || 0)),
   });
+  const [barOn, setBarOn] = useState(false);
+  useEffect(() => { setBarOn((features as any).barra_rodape?.enabled === true); }, [features]);
   const [nowOn, setNowOn] = useState(false);
   useEffect(() => { setNowOn((features as any).mostrando_agora?.enabled === true); }, [features]);
   const [proofOn, setProofOn] = useState(false);
@@ -140,6 +142,19 @@ export function VitrineFeaturesManager() {
             </select>
           </div>
           <Button onClick={() => save('cupom_destaque', { enabled: fcOn && !!fcCode, code: fcCode }, 'Cupom em destaque')} disabled={saving === 'cupom_destaque'}>Salvar</Button>
+        </div>
+      </Card>
+
+      <Card className="p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <Label htmlFor="vf-bar" className="text-base font-semibold">Barra fixa no rodapé</Label>
+            <p className="text-sm text-muted-foreground mt-1">
+              A barra do carrinho no rodapé da vitrine mostra o total já com descontos (faixa de quantidade, upsell e cupom) e "Você economiza R$ X".
+            </p>
+          </div>
+          <Switch id="vf-bar" checked={barOn} disabled={loading || saving === 'barra_rodape'}
+            onCheckedChange={async (on) => { if (await save('barra_rodape' as any, { enabled: on } as any, 'Barra do rodapé')) setBarOn(on); }} />
         </div>
       </Card>
 
