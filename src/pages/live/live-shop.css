@@ -314,3 +314,4 @@
 .ls-root .sheet.kitb .kb-t .t{font-weight:600;font-size:14px}
 .ls-root .sheet.kitb .kb-vars{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .ls-root .sheet.kitb .sq{font-size:22px;font-weight:700}
+.ls-root .fcoupon .fc-clock{display:inline-block;min-width:3.2em;text-align:center;font-variant-numeric:tabular-nums;background:#fff;border:1px solid #f7bccb;border-radius:6px;padding:0 5px;margin:0 2px}

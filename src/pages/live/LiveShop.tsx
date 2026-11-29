@@ -428,16 +428,24 @@ export default function LiveShop() {
   // Cupom da live em destaque: só aparece se o código estiver entre os cupons ativos da live (vindos do servidor).
   const featuredCfg = meta?.features?.cupom_destaque;
   const featured = featuredCfg?.enabled ? meta?.coupons.find((c) => c.code === featuredCfg.code) || null : null;
-  const [copiedAt, setCopiedAt] = useState<number | null>(null);
+  // Contagem de 5 minutos depois de copiar (só visual; guardada no aparelho para continuar se a página recarregar).
+  const COPY_WINDOW_MS = 5 * 60_000;
+  const copyKey = `live_coupon_timer_${slug}`;
+  const [copyUntil, setCopyUntil] = useState<number | null>(() => {
+    const saved = readLS<{ code: string; until: number } | null>(copyKey, null);
+    return saved && saved.until > Date.now() ? saved.until : null;
+  });
+  const copyLeft = copyUntil ? Math.max(0, Math.ceil((copyUntil - tick) / 1000)) : 0;
   useEffect(() => {
-    if (!copiedAt) return;
-    const t = setTimeout(() => setCopiedAt(null), 6000);
-    return () => clearTimeout(t);
-  }, [copiedAt]);
+    if (copyUntil && copyLeft <= 0) { setCopyUntil(null); writeLS(copyKey, null); }
+  }, [copyUntil, copyLeft, copyKey]);
   async function copyFeatured(code: string) {
     try { await navigator.clipboard.writeText(code); } catch { /* sem acesso à área de transferência: o código já fica no campo do cupom */ }
     setCouponInput(code);
-    setCopiedAt(Date.now());
+    const until = Date.now() + COPY_WINDOW_MS;
+    setCopyUntil(until);
+    setTick(Date.now());
+    writeLS(copyKey, { code, until });
   }
 
   function notMe() {
@@ -1083,9 +1091,13 @@ export default function LiveShop() {
             </div>
             <div className="fc-act">
               <span className="code">{featured.code}</span>
-              <button type="button" className="fc-btn" onClick={() => copyFeatured(featured.code)}>{copiedAt ? 'Copiado ✓' : 'Copiar'}</button>
+              <button type="button" className="fc-btn" onClick={() => copyFeatured(featured.code)}>{copyLeft > 0 ? 'Copiado ✓' : 'Copiar'}</button>
             </div>
-            {copiedAt && <div className="fc-note" role="status">Cupom copiado — 5 minutos para usar</div>}
+            {copyLeft > 0 && (
+              <div className="fc-note" role="timer" aria-live="off">
+                Cupom copiado — <span className="fc-clock">{Math.floor(copyLeft / 60)}:{String(copyLeft % 60).padStart(2, '0')}</span> para usar
+              </div>
+            )}
           </div>
         );
       })()}
