@@ -65,6 +65,8 @@ export function VitrineFeaturesManager() {
     product_id: upProd?.id || 0,
     discount_pct: Math.min(90, Math.max(1, Math.round(Number(String(upPct).replace(',', '.')) * 100) / 100 || 0)),
   });
+  const [nowOn, setNowOn] = useState(false);
+  useEffect(() => { setNowOn((features as any).mostrando_agora?.enabled === true); }, [features]);
   const [proofOn, setProofOn] = useState(false);
   const [proofSec, setProofSec] = useState('20');
   const [saving, setSaving] = useState<string | null>(null);
@@ -138,6 +140,20 @@ export function VitrineFeaturesManager() {
             </select>
           </div>
           <Button onClick={() => save('cupom_destaque', { enabled: fcOn && !!fcCode, code: fcCode }, 'Cupom em destaque')} disabled={saving === 'cupom_destaque'}>Salvar</Button>
+        </div>
+      </Card>
+
+      <Card className="p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <Label htmlFor="vf-now" className="text-base font-semibold">Card "Mostrando agora"</Label>
+            <p className="text-sm text-muted-foreground mt-1">
+              Em Produtos, cada produto da live ganha o botão "Mostrar agora". O produto escolhido aparece em destaque no topo da vitrine de todas as clientes
+              em poucos segundos. Um por vez: escolher outro troca o destaque.
+            </p>
+          </div>
+          <Switch id="vf-now" checked={nowOn} disabled={loading || saving === 'mostrando_agora'}
+            onCheckedChange={async (on) => { if (await save('mostrando_agora' as any, { enabled: on } as any, 'Mostrando agora')) setNowOn(on); }} />
         </div>
       </Card>
 

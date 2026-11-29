@@ -66,6 +66,8 @@ export interface LiveCatalogMeta {
   qty_tier_ids?: number[];
   /** Upsell: card do produto da oferta (null se saiu da live ou sem estoque). */
   upsell_item?: LiveProduct | null;
+  /** "Mostrando agora": produto em destaque escolhido no painel (um por vez). */
+  showing?: { item: LiveProduct; since: string | null } | null;
 }
 
 export interface LiveFeatures {
@@ -81,6 +83,8 @@ export interface LiveFeatures {
   cupom_destaque?: { enabled: boolean; code: string };
   /** upsell "Só aparece uma vez": produto e desconto (%) da oferta */
   upsell?: { enabled: boolean; product_id: number; discount_pct: number };
+  /** card "Mostrando agora" */
+  mostrando_agora?: { enabled: boolean };
 }
 
 export interface LiveCustomer {

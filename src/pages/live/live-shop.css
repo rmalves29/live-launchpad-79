@@ -284,3 +284,18 @@
 .ls-root .sheet.upsell .up-img{width:160px;height:160px;object-fit:cover;border-radius:14px;margin:12px auto 8px;display:block}
 .ls-root .sheet.upsell .up-pr{font-size:18px;margin-bottom:4px}
 .ls-root .sheet.upsell .up-pr s{color:var(--muted);font-size:14px}
+
+/* Mostrando agora */
+.ls-root .shownow{margin:8px 16px 10px;padding:8px 10px;border-radius:14px;border:1.5px solid var(--accent);background:var(--card);box-shadow:0 4px 18px rgba(10,8,16,.08);animation:sp-in .3s ease-out}
+.ls-root .shownow .sn-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:var(--accent);margin-bottom:6px}
+.ls-root .shownow .dot{width:8px;height:8px;border-radius:50%;background:#e5484d;animation:sn-pulse 1.2s ease-in-out infinite}
+.ls-root .shownow .sn-b{display:flex;align-items:center;gap:10px}
+.ls-root .shownow .sn-b img,.ls-root .shownow .sn-i{width:64px;height:64px;border-radius:10px;object-fit:cover;background:var(--bg)}
+.ls-root .shownow .sn-t{flex:1;min-width:0}
+.ls-root .shownow .sn-t .t{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ls-root .shownow .sn-t s{color:var(--muted);font-size:12px;margin-right:4px}
+.ls-root .shownow .sn-a{display:flex;gap:6px;align-items:center}
+@keyframes sn-pulse{0%,100%{opacity:1}50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.ls-root .shownow,.ls-root .shownow .dot{animation:none}}
+.ls-root .shownow .zt{width:64px;height:64px;flex:none;border-radius:10px}
+.ls-root .shownow .buy{min-width:76px;padding:0 10px}

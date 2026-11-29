@@ -350,6 +350,12 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     // Upsell: card do produto da oferta (some se saiu da live ou zerou o estoque)
     const up = (extras.features as any)?.upsell as UpsellConfig | undefined;
     if (up?.enabled) extras.upsell_item = await loadUpsellItem(tenant.id, up.product_id, aff?.id);
+    // Mostrando agora: card do produto em destaque (some se saiu da live ou zerou o estoque)
+    if ((extras.features as any)?.mostrando_agora?.enabled) {
+      const sh = await loadShowing(tenant.id);
+      const item = sh ? await loadUpsellItem(tenant.id, sh.id, aff?.id) : null;
+      extras.showing = item ? { item, since: sh!.since } : null;
+    }
   return extras;
 }
 
@@ -358,11 +364,12 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
 async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   const base = () => sb.from('products').select('updated_at', { count: 'exact' })
     .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0);
-  const [{ count }, { data: last }, offers] = await Promise.all([
+  const [{ count }, { data: last }, offers, showing] = await Promise.all([
     sb.from('products').select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0),
     base().order('updated_at', { ascending: false }).limit(1),
     getActiveFlashes(tenant.id, aff?.id),
+    loadShowing(tenant.id),
   ]);
   // vitrine da afiliada: a escolha de produtos e a ordem dela também mudam a versão
   let affSig = '';
@@ -372,7 +379,8 @@ async function catalogVersion(tenant: any, aff?: any): Promise<string> {
     affSig = `:a${selCount ?? 0}:${sel?.[0]?.updated_at || ''}`;
   }
   // as ofertas entram na versão: quando ela começa ou termina, a vitrine aberta recarrega sozinha
-  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}`;
+  // o produto "Mostrando agora" também: trocar o destaque no painel faz a vitrine aberta recarregar
+  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}`;
 }
 
 const CATALOG_COLS = 'id, code, name, price, promotional_price, stock, image_url, color, size, parent_product_id, is_live';
@@ -551,13 +559,24 @@ function featuredCoupon(raw: any): { enabled: boolean; code: string } {
   return { enabled: raw?.enabled === true && !!code, code };
 }
 
+// "Mostrando agora": produto em destaque escolhido no painel (live_shop_settings.showing_product_id). Falha = nenhum.
+async function loadShowing(tenantId: string): Promise<{ id: number; since: string | null } | null> {
+  try {
+    const { data, error } = await sb.from('live_shop_settings').select('showing_product_id, showing_since').eq('tenant_id', tenantId).maybeSingle();
+    if (error || !data?.showing_product_id) return null;
+    return { id: Number(data.showing_product_id), since: data.showing_since || null };
+  } catch {
+    return null;
+  }
+}
+
 async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
     const f = data?.features as any;
-    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell) };
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell), mostrando_agora: { enabled: f?.mostrando_agora?.enabled === true } };
   } catch {
-    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null) };
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null), mostrando_agora: { enabled: false } };
   }
 }
 

@@ -245,7 +245,7 @@ export default function LiveShop() {
       setError(null);
       if (res.version) versionRef.current = res.version;
       if (res.tenant) {
-        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null });
+        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null });
         // diferença entre o relógio do servidor e o do aparelho (a contagem da oferta usa o do servidor)
         if (res.flashes?.[0]?.now) clockOffset.current = new Date(res.flashes[0].now).getTime() - Date.now();
         if (!res.payment.pix && res.payment.card) setPay('card');
@@ -254,7 +254,7 @@ export default function LiveShop() {
       setNextOffset(offset + 40);
       if (!opts.append) triedAt.current = -1;
       if (offset === 0 && !opts.q && res.tenant) {
-        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null }, items: res.items, total: res.total || 0 });
+        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null }, items: res.items, total: res.total || 0 });
       }
       setProducts((prev) => {
         if (!opts.append) return res.items;
@@ -1103,6 +1103,33 @@ export default function LiveShop() {
       ) : null}
 
       {rouletteOn && roulette && <RouletteTrail cfg={roulette} base={spinBaseValue} spins={spins} />}
+
+      {!query && meta?.features?.mostrando_agora?.enabled && meta.showing?.item && (() => {
+        const f = meta.showing.item;
+        const off = pct(f.price, f.was);
+        return (
+          <div className="shownow" key={`now-${f.key}-${meta.showing.since || ''}`} role="region" aria-label="Mostrando agora na live">
+            <div className="sn-h"><span className="dot" aria-hidden="true" />Mostrando agora</div>
+            <div className="sn-b">
+              {f.image_url ? (
+                <button className="zt" onClick={() => setZoomPhoto({ src: f.image_url as string, alt: f.name })} aria-label={`Ampliar foto: ${f.name}`} type="button">
+                  <img src={f.image_url} alt={f.name} width={64} height={64} /><ZoomGlyph />
+                </button>
+              ) : <div className="sn-i" />}
+              <div className="sn-t">
+                <div className="t">{f.name}</div>
+                {f.was ? <s>{brl(f.was)}</s> : null}
+                <strong>{f.price_from ? 'a partir de ' : ''}{brl(f.price)}</strong>
+                {off > 0 ? <span className="pc">-{off}%</span> : null}
+              </div>
+              <div className="sn-a">
+                <button className="sq" onClick={() => onAdd(f, 'cart')} aria-label="Adicionar ao carrinho" type="button"><CartIcon plus /></button>
+                <button className="buy" onClick={() => onAdd(f, 'buy')} type="button">Comprar</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {!query && flashes.map((flash) => {
         const flashLeft = Math.floor((Date.parse(flash.ends_at) - (tick + clockOffset.current)) / 1000);
