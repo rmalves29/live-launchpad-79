@@ -25,6 +25,8 @@ function harness({rpcData=false,rpcError=null,throws=false,stores=[],settings={}
   if(spec.includes('supabase-js'))return {createClient:()=>db};
   if(spec.includes('auth-guard'))return {authorizeTenantCaller:async()=>{calls.guard++;return {ok:false,status:403,error:'denied'};},guardResponse:()=>Response.json({error:'denied'},{status:403})};
   if(spec.includes('postage-confirmation'))return {};
+  // regras puras e escrita de produtos: não entram no caminho do auto_sweep testado aqui
+  if(spec.includes('olist-map')||spec.includes('olist-push'))return {};
   if(spec.includes('olist.ts'))return {olistRequest:()=>{calls.writes.push('provider');throw Error('Unexpected provider call');},olistErrorMessage:()=>''};
   throw Error('Unexpected import');
  };
