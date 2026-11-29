@@ -7,6 +7,7 @@ import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 import { rateLimitOk } from '../_shared/rate-limit.ts';
 import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
 import { buildProofs, socialProofConfig } from '../_shared/live-social-proof.ts';
+import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-upsell.ts';
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
 
 const corsHeaders = {
@@ -346,6 +347,9 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     // Preço por quantidade em "produtos selecionados": a vitrine recebe os ids (produto e variações) que entram na faixa.
     const qtd = (extras.features as any)?.qtd as QtyPricingConfig | undefined;
     if (qtd?.enabled && qtd.scope === 'selected') extras.qty_tier_ids = Array.from(await loadQtyTierIds(tenant.id));
+    // Upsell: card do produto da oferta (some se saiu da live ou zerou o estoque)
+    const up = (extras.features as any)?.upsell as UpsellConfig | undefined;
+    if (up?.enabled) extras.upsell_item = await loadUpsellItem(tenant.id, up.product_id, aff?.id);
   return extras;
 }
 
@@ -417,6 +421,20 @@ async function buildItems(list: any[], tenantId: string) {
     }
     return g;
   });
+}
+
+// Card do produto do upsell, no mesmo formato da vitrine (o desconto é aplicado pela vitrine e pelo servidor no pedido).
+async function loadUpsellItem(tenantId: string, productId: number, affId?: string | null) {
+  try {
+    const { data } = await sb.from('products').select(CATALOG_COLS)
+      .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+      .or(`id.eq.${productId},parent_product_id.eq.${productId}`);
+    const rows = data || [];
+    applyFlash(rows, await getActiveFlashes(tenantId, affId));
+    return (await buildItems(rows, tenantId)).find((i: any) => i.id === productId) || null;
+  } catch {
+    return null;
+  }
 }
 
 // Card da oferta relâmpago: mesmo formato dos cards da lista (para o "Comprar" funcionar igual), mais o prazo.
@@ -537,9 +555,9 @@ async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
     const f = data?.features as any;
-    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque) };
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell) };
   } catch {
-    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null) };
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null) };
   }
 }
 
@@ -581,17 +599,27 @@ async function loadQtyTierIds(tenantId: string): Promise<Set<number>> {
 }
 
 // Contexto do preço por quantidade para um pedido/cupom: config + ids elegíveis (só busca os ids no modo "selecionados").
-async function qtyContext(tenantId: string): Promise<{ cfg: QtyPricingConfig; ids: Set<number> | null }> {
-  const cfg = (await loadFeatures(tenantId)).qtd;
-  if (!cfg.enabled) return { cfg, ids: null };
-  return { cfg, ids: cfg.scope === 'selected' ? await loadQtyTierIds(tenantId) : null };
+type PromoCtx = { cfg: QtyPricingConfig; ids: Set<number> | null; upsell: UpsellConfig };
+async function qtyContext(tenantId: string): Promise<PromoCtx> {
+  const f = await loadFeatures(tenantId);
+  const cfg = f.qtd;
+  if (!cfg.enabled) return { cfg, ids: null, upsell: f.upsell };
+  return { cfg, ids: cfg.scope === 'selected' ? await loadQtyTierIds(tenantId) : null, upsell: f.upsell };
 }
 
 // Aplica a faixa nas linhas do pedido: troca unit_price das peças da faixa e marca a linha como promocional
 // (cupom que não vale em promoção não desconta em cima da faixa). Muda as linhas no lugar.
-function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Line }>(rows: T[], ctx: { cfg: QtyPricingConfig; ids: Set<number> | null }) {
-  if (!ctx.cfg.enabled || !rows.length) return;
-  const r = applyQtyTiers(rows.map((l) => ({ price: l.unit, qty: l.qty, eligible: qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers);
+// Upsell primeiro (1 unidade do produto da oferta, só com outro produto no pedido); a linha do upsell fica fora da faixa.
+function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Line }>(rows: T[], ctx: PromoCtx) {
+  if (!rows.length) return;
+  const up = applyUpsell(rows.map((l) => ({ product_id: l.p.id, parent_id: l.p.parent_product_id, price: l.unit, qty: l.qty })), ctx.upsell);
+  if (up) {
+    const l = rows[up.index];
+    l.unit = up.unit;
+    l.line = { unit_price: up.unit, qty: l.qty, promotional: true };
+  }
+  if (!ctx.cfg.enabled) return;
+  const r = applyQtyTiers(rows.map((l, i) => ({ price: l.unit, qty: l.qty, eligible: i !== up?.index && qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers);
   if (!r.tier) return;
   rows.forEach((l, i) => {
     if (!r.tiered[i]) return;

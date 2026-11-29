@@ -277,3 +277,10 @@
 .ls-root .fcoupon .fc-tx span{font-size:12px;color:var(--ink)}
 .ls-root .fcoupon .fc-btn{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:700;font-size:14px;cursor:pointer}
 .ls-root .fcoupon .fc-note{flex-basis:100%;font-size:13px;font-weight:600;color:var(--accent)}
+
+/* Upsell */
+.ls-root .sheet.upsell{text-align:center}
+.ls-root .sheet.upsell .up-tag{display:inline-block;background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;border-radius:999px;padding:3px 10px;margin-bottom:8px}
+.ls-root .sheet.upsell .up-img{width:160px;height:160px;object-fit:cover;border-radius:14px;margin:12px auto 8px;display:block}
+.ls-root .sheet.upsell .up-pr{font-size:18px;margin-bottom:4px}
+.ls-root .sheet.upsell .up-pr s{color:var(--muted);font-size:14px}

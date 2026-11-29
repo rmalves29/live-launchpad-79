@@ -64,6 +64,8 @@ export interface LiveCatalogMeta {
   roulette_extra?: Record<string, number>;
   /** Preço por quantidade em "produtos selecionados": ids (produto e variações) que entram na faixa. */
   qty_tier_ids?: number[];
+  /** Upsell: card do produto da oferta (null se saiu da live ou sem estoque). */
+  upsell_item?: LiveProduct | null;
 }
 
 export interface LiveFeatures {
@@ -77,6 +79,8 @@ export interface LiveFeatures {
   prova_social?: { enabled: boolean; interval_sec: number };
   /** cupom da live em destaque no topo, com botão Copiar */
   cupom_destaque?: { enabled: boolean; code: string };
+  /** upsell "Só aparece uma vez": produto e desconto (%) da oferta */
+  upsell?: { enabled: boolean; product_id: number; discount_pct: number };
 }
 
 export interface LiveCustomer {

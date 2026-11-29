@@ -32,6 +32,39 @@ export function VitrineFeaturesManager() {
     supabase.from('coupons').select('code').eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true).is('affiliate_id' as any, null).order('code')
       .then(({ data }) => setCodes(((data as any[]) || []).map((c) => String(c.code))));
   }, [tenant?.id]);
+  const [upOn, setUpOn] = useState(false);
+  const [upPct, setUpPct] = useState('10');
+  const [upProd, setUpProd] = useState<{ id: number; code: string; name: string } | null>(null);
+  const [upQ, setUpQ] = useState('');
+  const [upList, setUpList] = useState<Array<{ id: number; code: string; name: string }>>([]);
+
+  useEffect(() => {
+    const u: any = features.upsell || {};
+    setUpOn(u.enabled === true);
+    if (Number(u.discount_pct) > 0) setUpPct(String(u.discount_pct));
+    const id = Number(u.product_id);
+    if (id > 0 && tenant?.id) {
+      supabase.from('products').select('id, code, name').eq('tenant_id', tenant.id).eq('id', id).maybeSingle()
+        .then(({ data }) => setUpProd((data as any) || { id, code: `#${id}`, name: 'Produto' }));
+    }
+  }, [features.upsell, tenant?.id]);
+
+  useEffect(() => {
+    const t = upQ.replace(/[%,()"\\]/g, '').trim();
+    if (!t || !tenant?.id) { setUpList([]); return; }
+    const h = setTimeout(() => {
+      supabase.from('products').select('id, code, name').eq('tenant_id', tenant.id).eq('is_active', true).is('parent_product_id', null)
+        .in('sale_type', ['LIVE', 'AMBOS']).or(`code.ilike.%${t}%,name.ilike.%${t}%`).order('code').limit(20)
+        .then(({ data }) => setUpList((data as any[]) || []));
+    }, 250);
+    return () => clearTimeout(h);
+  }, [upQ, tenant?.id]);
+
+  const upValue = (enabled: boolean) => ({
+    enabled: enabled && !!upProd,
+    product_id: upProd?.id || 0,
+    discount_pct: Math.min(90, Math.max(1, Math.round(Number(String(upPct).replace(',', '.')) * 100) / 100 || 0)),
+  });
   const [proofOn, setProofOn] = useState(false);
   const [proofSec, setProofSec] = useState('20');
   const [saving, setSaving] = useState<string | null>(null);
@@ -106,6 +139,41 @@ export function VitrineFeaturesManager() {
           </div>
           <Button onClick={() => save('cupom_destaque', { enabled: fcOn && !!fcCode, code: fcCode }, 'Cupom em destaque')} disabled={saving === 'cupom_destaque'}>Salvar</Button>
         </div>
+      </Card>
+
+      <Card className="p-4 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <Label htmlFor="vf-up" className="text-base font-semibold">Upsell "Só aparece uma vez"</Label>
+            <p className="text-sm text-muted-foreground mt-1">
+              Ao tocar em "Ver carrinho", a cliente vê uma vez a oferta deste produto com desconto. O desconto vale em 1 unidade e só com outro produto no pedido
+              (calculado no servidor). A unidade da oferta não entra no preço por quantidade.
+            </p>
+          </div>
+          <Switch id="vf-up" checked={upOn} disabled={loading || saving === 'upsell' || (!upOn && !upProd)}
+            onCheckedChange={async (on) => { if (await save('upsell', upValue(on), 'Upsell')) setUpOn(on); }} />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <Label htmlFor="vf-up-q">Produto da oferta</Label>
+            <Input id="vf-up-q" className="mt-1" placeholder="Buscar produto da live por código ou nome" value={upQ} onChange={(e) => setUpQ(e.target.value)} />
+            {upList.length > 0 && (
+              <div className="mt-1 border rounded-md divide-y max-h-56 overflow-auto">
+                {upList.map((p) => (
+                  <button key={p.id} type="button" className="w-full text-left text-sm px-3 py-2 hover:bg-muted" onClick={() => { setUpProd(p); setUpQ(''); setUpList([]); }}>
+                    <b>{p.code}</b> · {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="text-sm mt-2">Escolhido: <b>{upProd ? `${upProd.code} · ${upProd.name}` : 'nenhum'}</b></p>
+          </div>
+          <div>
+            <Label htmlFor="vf-up-pct">Desconto (%)</Label>
+            <Input id="vf-up-pct" className="mt-1" type="number" min={1} max={90} step="0.5" value={upPct} onChange={(e) => setUpPct(e.target.value)} />
+          </div>
+        </div>
+        <Button onClick={() => save('upsell', upValue(upOn), 'Upsell')} disabled={saving === 'upsell'}>Salvar</Button>
       </Card>
     </div>
   );

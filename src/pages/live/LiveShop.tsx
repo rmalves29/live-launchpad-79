@@ -12,6 +12,7 @@ import LeadGate from './LeadGate';
 import RouletteTrail from './RouletteTrail';
 import SocialProof from './SocialProof';
 import { applyQtyTiers, nextQtyTier } from '@/lib/live-qty-tiers';
+import { applyUpsell } from '@/lib/live-upsell';
 import PrizeLookup from './PrizeLookup';
 import { spinBase, spinsFor } from '@/lib/live-roulette';
 
@@ -244,7 +245,7 @@ export default function LiveShop() {
       setError(null);
       if (res.version) versionRef.current = res.version;
       if (res.tenant) {
-        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [] });
+        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null });
         // diferença entre o relógio do servidor e o do aparelho (a contagem da oferta usa o do servidor)
         if (res.flashes?.[0]?.now) clockOffset.current = new Date(res.flashes[0].now).getTime() - Date.now();
         if (!res.payment.pix && res.payment.card) setPay('card');
@@ -253,7 +254,7 @@ export default function LiveShop() {
       setNextOffset(offset + 40);
       if (!opts.append) triedAt.current = -1;
       if (offset === 0 && !opts.q && res.tenant) {
-        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [] }, items: res.items, total: res.total || 0 });
+        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null }, items: res.items, total: res.total || 0 });
       }
       setProducts((prev) => {
         if (!opts.append) return res.items;
@@ -460,12 +461,41 @@ export default function LiveShop() {
   const qtyIds = useMemo(() => new Set((meta?.qty_tier_ids || []).map(Number)), [meta?.qty_tier_ids]);
   const isQtyEligible = (id: number) => qtdOn && (qtd!.scope === 'all' || qtyIds.has(Number(id)));
   const rawLines = direct ?? cart;
+  // Upsell (se ligado): 1 unidade do produto da oferta com desconto, só com outro produto no carrinho. Vem antes da faixa.
+  const upsellCfg = meta?.features?.upsell;
+  const upsellItem = upsellCfg?.enabled ? meta?.upsell_item || null : null;
+  const upsellIds = useMemo(() => new Set(upsellItem ? [upsellItem.id, ...upsellItem.variants.map((v) => v.id)] : []), [upsellItem]);
+  const upsellCalc = useMemo(() => (upsellItem && upsellCfg
+    ? applyUpsell(rawLines.map((l) => ({ product_id: l.product_id, parent_id: upsellIds.has(l.product_id) ? upsellItem.id : null, price: l.price, qty: l.qty })), upsellCfg)
+    : null), [rawLines, upsellItem, upsellCfg, upsellIds]);
+  const baseLines: CartLine[] = useMemo(() => (upsellCalc
+    ? rawLines.map((l, i) => (i === upsellCalc.index ? { ...l, price: upsellCalc.unit, was: l.was || l.price } : l))
+    : rawLines), [rawLines, upsellCalc]);
   const qtyCalc = useMemo(() => (qtdOn
-    ? applyQtyTiers(rawLines.map((l) => ({ price: l.price, qty: l.qty, eligible: qtd!.scope === 'all' || qtyIds.has(Number(l.product_id)) })), qtd!.tiers)
-    : null), [rawLines, qtdOn, qtd, qtyIds]);
+    ? applyQtyTiers(baseLines.map((l, i) => ({ price: l.price, qty: l.qty, eligible: i !== upsellCalc?.index && (qtd!.scope === 'all' || qtyIds.has(Number(l.product_id))) })), qtd!.tiers)
+    : null), [baseLines, upsellCalc, qtdOn, qtd, qtyIds]);
   const lines: CartLine[] = useMemo(() => (qtyCalc?.tier
-    ? rawLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: l.was || l.price } : l))
-    : rawLines), [rawLines, qtyCalc]);
+    ? baseLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: l.was || l.price } : l))
+    : baseLines), [baseLines, qtyCalc]);
+  // Oferta "só aparece uma vez" antes de abrir o carrinho (marcada por aparelho)
+  const upsellKey = upsellItem ? `live_upsell_${slug}_${upsellItem.id}` : '';
+  const [upsellOpen, setUpsellOpen] = useState(false);
+  function goCart() {
+    const inCart = cart.some((l) => upsellIds.has(l.product_id));
+    if (upsellItem && cart.length > 0 && !inCart && !readLS<string | null>(upsellKey, null)) {
+      writeLS(upsellKey, '1');
+      setUpsellOpen(true);
+      return;
+    }
+    setScreen('cart');
+  }
+  function acceptUpsell() {
+    setUpsellOpen(false);
+    if (!upsellItem) return;
+    if (upsellItem.variants.length > 0) { onAdd(upsellItem, 'cart'); return; }
+    if (openOrder) { withCustomer(() => { addLine(upsellItem, null, 1).then((ok) => ok && setScreen('cart')); }); return; }
+    addLine(upsellItem, null, 1).then((ok) => ok && setScreen('cart'));
+  }
   const qtyNext = qtdOn && qtyCalc ? nextQtyTier(qtd!.tiers, qtyCalc.eligibleQty) : null;
   const qtyMinTier = qtdOn ? qtd!.tiers[0] : null;
   // Frete grátis por quantidade de itens (modalidade escolhida pela loja)
@@ -979,7 +1009,7 @@ export default function LiveShop() {
               <span aria-hidden="true" style={{ fontSize: 18 }}>🎁</span>
             </button>
           )}
-          <button className="cartbtn" onClick={() => setScreen('cart')} aria-label="Abrir carrinho" type="button">
+          <button className="cartbtn" onClick={goCart} aria-label="Abrir carrinho" type="button">
             <CartIcon />
             {cartCount > 0 && <span className="badge">{cartCount}</span>}
           </button>
@@ -1623,10 +1653,29 @@ export default function LiveShop() {
       {meta?.features?.prova_social?.enabled && screen === 'shop' && !loading && !error && (meta.features.precadastro ? leadDone : true) && (
         <SocialProof slug={slug} intervalSec={meta.features.prova_social.interval_sec} />
       )}
+      {upsellOpen && upsellItem && upsellCfg && (() => {
+        const off = upsellCfg.discount_pct;
+        const c = Math.round(upsellItem.price * 100);
+        const price = (c - Math.round((c * off) / 100)) / 100; // mesma conta de applyUpsell para 1 unidade
+        return (
+          <>
+            <div className="scrim" onClick={() => { setUpsellOpen(false); setScreen('cart'); }} />
+            <div className="sheet upsell" role="dialog" aria-modal="true" aria-labelledby="ls-up-title">
+              <div className="up-tag">Só aparece uma vez</div>
+              <h3 id="ls-up-title">Leve também {upsellItem.name} com {off}% OFF</h3>
+              {upsellItem.image_url && <img src={upsellItem.image_url} alt="" className="up-img" />}
+              <div className="up-pr"><s>{brl(upsellItem.price)}</s> <strong>{upsellItem.price_from ? 'a partir de ' : ''}{brl(price)}</strong></div>
+              <p className="note">Desconto em 1 unidade, junto com as peças do seu carrinho.</p>
+              <button className="cta block" type="button" onClick={acceptUpsell}>Quero com {off}% OFF</button>
+              <button className="link block" type="button" style={{ marginTop: 10, width: '100%' }} onClick={() => { setUpsellOpen(false); setScreen('cart'); }}>Não, obrigada</button>
+            </div>
+          </>
+        );
+      })()}
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}
       {cartCount > 0 && screen === 'shop' && !loading && !error && (
         <div className="foot"><div className="in">
-          <button className="cta block" onClick={() => setScreen('cart')} type="button" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <button className="cta block" onClick={goCart} type="button" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(cartSubtotal(cart))}</span>
           </button>
         </div></div>
