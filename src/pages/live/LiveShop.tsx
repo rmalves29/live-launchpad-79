@@ -1153,7 +1153,7 @@ export default function LiveShop() {
 
       {!query && kits.map((k) => (
         <div className="kitcard" key={k.id}>
-          <div className="kc-tx"><small>Monte seu kit</small><b>{k.name}</b><span>{k.pieces} peças por {brl(k.price)} · escolha os modelos</span></div>
+          <div className="kc-tx"><small>Monte seu kit</small><b>{k.name}</b><span>{k.pieces} peças por {brl(k.price)} · {k.all ? 'qualquer peça da live' : 'escolha os modelos'}</span></div>
           <button type="button" className="buy" onClick={() => setKitOpen(k)}>Montar</button>
         </div>
       ))}

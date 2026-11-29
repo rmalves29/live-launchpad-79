@@ -703,7 +703,8 @@ async function qtyContext(tenantId: string): Promise<PromoCtx> {
 // Kits ativos com os modelos (produto pai/avulso + variações deles). Falha (ex.: migração não rodada) = nenhum kit.
 async function loadKits(tenantId: string): Promise<Array<Kit & { base_ids?: number[] }>> {
   try {
-    const { data: kits, error } = await sb.from('live_kits').select('id, name, pieces, price, sort')
+    // '*' para não quebrar se a coluna all_products ainda não existir
+    const { data: kits, error } = await sb.from('live_kits').select('*')
       .eq('tenant_id', tenantId).eq('is_active', true).order('sort').order('created_at').limit(20);
     if (error || !kits?.length) return [];
     const { data: links } = await sb.from('live_kit_products').select('kit_id, product_id').eq('tenant_id', tenantId).in('kit_id', kits.map((k: any) => k.id)).limit(5000);
@@ -728,18 +729,32 @@ async function loadKitCards(tenantId: string, affId?: string | null) {
     if (!kits.length) return [];
     const offers = await getActiveFlashes(tenantId, affId);
     const out: any[] = [];
+    let allItems: any[] | null = null; // kit "todos os produtos": a mesma lista da vitrine, montada uma vez só
     for (const k of kits) {
-      const base = (k.base_ids || []).slice(0, 200);
-      if (!base.length) continue;
-      const list = base.join(',');
-      const { data } = await sb.from('products').select(CATALOG_COLS)
-        .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
-        .or(`id.in.(${list}),parent_product_id.in.(${list})`).range(0, 999);
-      const rows = data || [];
-      applyFlash(rows, offers);
-      const items = (await buildItems(rows, tenantId)).filter((i: any) => base.includes(Number(i.id)));
+      let items: any[];
+      if (k.all) {
+        if (!allItems) {
+          const { data } = await sb.from('products').select(CATALOG_COLS)
+            .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+            .order('live_position', { ascending: true, nullsFirst: false }).order('id', { ascending: true }).range(0, 599);
+          const rows = data || [];
+          applyFlash(rows, offers);
+          allItems = await buildItems(rows, tenantId);
+        }
+        items = allItems.slice(0, 120);
+      } else {
+        const base = (k.base_ids || []).slice(0, 200);
+        if (!base.length) continue;
+        const list = base.join(',');
+        const { data } = await sb.from('products').select(CATALOG_COLS)
+          .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+          .or(`id.in.(${list}),parent_product_id.in.(${list})`).range(0, 999);
+        const rows = data || [];
+        applyFlash(rows, offers);
+        items = (await buildItems(rows, tenantId)).filter((i: any) => base.includes(Number(i.id)));
+      }
       if (!items.length) continue;
-      out.push({ id: k.id, name: k.name, pieces: k.pieces, price: k.price, product_ids: k.product_ids, items });
+      out.push({ id: k.id, name: k.name, pieces: k.pieces, price: k.price, product_ids: k.product_ids, ...(k.all ? { all: true } : {}), items });
     }
     return out;
   } catch {

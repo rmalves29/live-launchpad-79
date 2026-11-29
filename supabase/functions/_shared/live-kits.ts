@@ -6,7 +6,8 @@
 // Os grupos pegam as peças MAIS CARAS primeiro e só entram se saírem mais baratos que o preço normal.
 // Kits que dividem modelos: cada peça conta para um kit só, na ordem da lista.
 
-export type Kit = { id: string; name: string; pieces: number; price: number; product_ids: number[] };
+// all = "todos os produtos da live" (vale também para os cadastrados depois); product_ids fica vazio nesse caso.
+export type Kit = { id: string; name: string; pieces: number; price: number; product_ids: number[]; all?: boolean };
 
 /** Linhas do banco -> kits válidos (2 a 20 peças, preço > 0, ao menos 1 modelo). */
 // deno-lint-ignore no-explicit-any
@@ -16,8 +17,9 @@ export function cleanKits(rows: any[]): Kit[] {
     const pieces = Math.floor(Number(r?.pieces));
     const price = Math.round(Number(r?.price) * 100) / 100;
     const ids = Array.from(new Set((Array.isArray(r?.product_ids) ? r.product_ids : []).map(Number).filter((n: number) => Number.isFinite(n) && n > 0))) as number[];
-    if (!r?.id || !(pieces >= 2 && pieces <= 20) || !(price > 0) || !ids.length) continue;
-    out.push({ id: String(r.id), name: String(r.name ?? '').trim().slice(0, 60) || `Kit ${pieces} peças`, pieces, price, product_ids: ids });
+    const all = r?.all_products === true || r?.all === true;
+    if (!r?.id || !(pieces >= 2 && pieces <= 20) || !(price > 0) || (!all && !ids.length)) continue;
+    out.push({ id: String(r.id), name: String(r.name ?? '').trim().slice(0, 60) || `Kit ${pieces} peças`, pieces, price, product_ids: all ? [] : ids, ...(all ? { all: true } : {}) });
   }
   return out;
 }
@@ -45,7 +47,7 @@ export function applyKits(lines: KitLine[], kits: Kit[]): KitResult {
     const pool: Array<{ i: number; c: number }> = [];
     lines.forEach((l, i) => {
       if (l.blocked) return;
-      if (!ids.has(Number(l.product_id)) && !(l.parent_id != null && ids.has(Number(l.parent_id)))) return;
+      if (!kit.all && !ids.has(Number(l.product_id)) && !(l.parent_id != null && ids.has(Number(l.parent_id)))) return;
       for (let k = used[i]; k < qtys[i]; k++) pool.push({ i, c: cents(l.price) });
     });
     pool.sort((a, b) => b.c - a.c || a.i - b.i);
@@ -80,7 +82,7 @@ export function applyKits(lines: KitLine[], kits: Kit[]): KitResult {
 /** Quantas peças faltam para fechar o próximo kit (para o aviso no carrinho). */
 export function kitProgress(lines: KitLine[], kit: Kit): { have: number; missing: number } {
   const ids = new Set(kit.product_ids);
-  const have = lines.reduce((s, l) => (!l.blocked && (ids.has(Number(l.product_id)) || (l.parent_id != null && ids.has(Number(l.parent_id))))
+  const have = lines.reduce((s, l) => (!l.blocked && (kit.all || ids.has(Number(l.product_id)) || (l.parent_id != null && ids.has(Number(l.parent_id))))
     ? s + Math.max(0, Math.floor(Number(l.qty) || 0)) : s), 0);
   const rem = have % kit.pieces;
   return { have, missing: rem === 0 ? (have === 0 ? kit.pieces : 0) : kit.pieces - rem };

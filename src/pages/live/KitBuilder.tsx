@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { brl, type LiveProduct, type LiveVariant } from '@/lib/live-shop';
 
-export type KitCard = { id: string; name: string; pieces: number; price: number; product_ids: number[]; items: LiveProduct[] };
+export type KitCard = { id: string; name: string; pieces: number; price: number; product_ids: number[]; all?: boolean; items: LiveProduct[] };
 export type KitPick = { product: LiveProduct; variant: LiveVariant | null; qty: number };
 
 type Props = { kit: KitCard; onClose: () => void; onConfirm: (picks: KitPick[]) => void; busy?: boolean };

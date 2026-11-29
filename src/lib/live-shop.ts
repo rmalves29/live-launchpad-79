@@ -71,7 +71,7 @@ export interface LiveCatalogMeta {
   /** Selos dinâmicos por card (id do produto pai ou avulso); text = cor do texto já com contraste. */
   badges?: Record<string, Array<{ name: string; color: string; text: string }>>;
   /** Kits com escolha das peças: regra (product_ids = modelos + variações) e cards dos modelos com estoque. */
-  kits?: Array<{ id: string; name: string; pieces: number; price: number; product_ids: number[]; items: LiveProduct[] }>;
+  kits?: Array<{ id: string; name: string; pieces: number; price: number; product_ids: number[]; all?: boolean; items: LiveProduct[] }>;
 }
 
 export interface LiveFeatures {

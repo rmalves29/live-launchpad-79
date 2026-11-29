@@ -72,3 +72,18 @@ test('progresso e limpeza dos kits', () => {
   assert.equal(cleanKits([{ id: 'a', pieces: 1, price: 10, product_ids: [1] }, { id: 'b', pieces: 3, price: 0, product_ids: [1] }, { id: 'c', pieces: 3, price: 9, product_ids: [] }]).length, 0);
   assert.equal(cleanKits([{ id: 'd', pieces: 3, price: 9, product_ids: [1, 1, 'x'] }])[0].product_ids.length, 1);
 });
+
+test('kit "todos os produtos": qualquer peça da live entra, peça bloqueada não; convive com kit de modelos', () => {
+  const ALL = cleanKits([{ id: 'all', name: 'Kit livre', pieces: 2, price: 30, all_products: true }])[0];
+  assert.equal(ALL.all, true);
+  assert.deepEqual(ALL.product_ids, []);
+  const lines = [{ product_id: 1, price: 20, qty: 1 }, { product_id: 2, price: 20, qty: 1 }, { product_id: 3, price: 20, qty: 1, blocked: true }];
+  const r = applyKits(lines, [ALL]);
+  assert.deepEqual(r.kitted, [true, true, false]);
+  assert.equal(r.applied[0].count, 1);
+  assert.deepEqual(kitProgress(lines, ALL), { have: 2, missing: 0 });
+  // kit de modelos primeiro na lista: pega as peças dele; o "todos" fecha com o que sobra
+  const k3 = applyKits([{ product_id: 10, price: 25, qty: 3 }, { product_id: 5, price: 20, qty: 2 }], [K3, ALL]);
+  assert.deepEqual(k3.applied.map((a) => [a.kit_id, a.count]), [['k3', 1], ['all', 1]]);
+  assert.equal(cleanKits([{ id: 'x', pieces: 2, price: 10, product_ids: [] }]).length, 0);
+});

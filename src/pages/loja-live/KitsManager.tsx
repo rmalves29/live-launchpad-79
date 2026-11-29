@@ -12,7 +12,7 @@ import { toast } from '@/hooks/use-toast';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { useLiveFeatures } from './useLiveFeatures';
 
-type KitRow = { id: string; name: string; pieces: number; price: number; is_active: boolean; sort: number };
+type KitRow = { id: string; name: string; pieces: number; price: number; is_active: boolean; sort: number; all_products?: boolean };
 type Prod = { id: number; code: string; name: string };
 
 const db = supabase as any; // tabelas novas ainda fora dos tipos gerados
@@ -35,7 +35,7 @@ export function KitsManager() {
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     const [{ data: k, error }, { data: l }] = await Promise.all([
-      db.from('live_kits').select('id, name, pieces, price, is_active, sort').eq('tenant_id', tenant.id).order('sort').order('created_at'),
+      db.from('live_kits').select('*').eq('tenant_id', tenant.id).order('sort').order('created_at'),
       db.from('live_kit_products').select('kit_id, product_id').eq('tenant_id', tenant.id).limit(5000),
     ]);
     if (error) { toast({ title: 'Não foi possível carregar os kits', description: error.message, variant: 'destructive' }); return; }
@@ -143,7 +143,7 @@ export function KitsManager() {
                 <span className="text-sm text-muted-foreground">peças por</span>
                 <Input key={`v-${k.id}-${k.price}`} className="w-28" type="number" min={0} step="0.01" defaultValue={k.price} aria-label="Valor do kit"
                   onBlur={(e) => { const v = Math.round(Number(e.target.value) * 100) / 100; if (v > 0 && v !== k.price) updateKit(k, { price: v }); }} />
-                <span className="text-sm text-muted-foreground">{(links.get(k.id)?.size || 0)} modelos</span>
+                <span className="text-sm text-muted-foreground">{k.all_products ? 'todos os produtos' : `${links.get(k.id)?.size || 0} modelos`}</span>
                 <Switch checked={k.is_active} onCheckedChange={(v) => updateKit(k, { is_active: v })} aria-label={`Ativar ${k.name}`} />
                 <Button variant={editing === k.id ? 'default' : 'outline'} size="sm" onClick={() => setEditing(editing === k.id ? null : k.id)}>Modelos</Button>
                 <Button variant="ghost" size="icon" onClick={() => removeKit(k)} aria-label={`Excluir ${k.name}`}><Trash2 className="w-4 h-4" /></Button>
@@ -162,7 +162,12 @@ export function KitsManager() {
       {current && (
         <Card className="p-4 space-y-3">
           <h3 className="font-semibold">Modelos do kit "{current.name}" · {current.pieces} peças por {brl(current.price)}</h3>
-          {currentIds.size > 0 ? (
+          <label className="flex items-start gap-3 text-sm">
+            <Switch checked={current.all_products === true} onCheckedChange={(v) => updateKit(current, { all_products: v })} aria-label="Todos os produtos da live" />
+            <span><span className="font-medium">Todos os produtos da live</span><br />
+              <span className="text-xs text-muted-foreground">Qualquer produto da live entra no kit, inclusive os cadastrados depois. Desligue para escolher os modelos um a um.</span></span>
+          </label>
+          {current.all_products ? null : currentIds.size > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {Array.from(currentIds).map((id) => {
                 const p = names.get(id) || { id, code: `#${id}`, name: '' };
@@ -174,6 +179,7 @@ export function KitsManager() {
               })}
             </div>
           ) : <p className="text-sm text-muted-foreground">Nenhum modelo ainda. Busque abaixo e adicione.</p>}
+          {!current.all_products && (<>
           <div className="relative max-w-sm">
             <Search className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input className="pl-8" placeholder="Buscar produto da live por código ou nome" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -191,6 +197,7 @@ export function KitsManager() {
               })}
             </div>
           )}
+          </>)}
           <p className="text-xs text-muted-foreground">As variações do modelo entram junto. Só aparecem na vitrine os modelos que estão na live e com estoque.</p>
         </Card>
       )}
