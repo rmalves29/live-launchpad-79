@@ -255,3 +255,7 @@
 .ls-root .rtrail .rt-next{margin:8px 0 0;font-size:12px;opacity:.9}
 @keyframes ls-pop{0%{transform:scale(.6)}70%{transform:scale(1.15)}100%{transform:scale(1)}}
 @media (prefers-reduced-motion:reduce){.ls-root .rtrail li.on .dot{animation:none}}
+
+/* Preço por quantidade */
+.ls-root .tag.qty{background:#e8f6ee;color:#1d7a46}
+.ls-root .bene.qty{background:#e8f6ee;color:#1d7a46}

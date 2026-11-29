@@ -2,6 +2,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { fetchCustomShippingOptions } from '@/hooks/useCustomShippingOptions';
 import { getActiveShippingIntegrations, shippingProviderLabel, type ActiveShippingIntegration, type ShippingProvider } from '@/lib/shipping-utils';
 import { addDeliveryDays, loadExtraDeliveryDays } from '@/lib/shipping-days';
+import type { QtyFreeShip, QtyPricingConfig } from '@/lib/live-qty-tiers';
 
 // ---------------------------------------------------------------- tipos
 export interface LiveVariant {
@@ -61,6 +62,8 @@ export interface LiveCatalogMeta {
   features?: LiveFeatures;
   /** Roleta: giros extras por unidade, por id do produto ou da variação. */
   roulette_extra?: Record<string, number>;
+  /** Preço por quantidade em "produtos selecionados": ids (produto e variações) que entram na faixa. */
+  qty_tier_ids?: number[];
 }
 
 export interface LiveFeatures {
@@ -68,6 +71,8 @@ export interface LiveFeatures {
   /** só vale com o pré-cadastro ligado */
   numero_sorte?: boolean;
   roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
+  /** preço por quantidade + frete grátis por itens (ver src/lib/live-qty-tiers.ts) */
+  qtd?: QtyPricingConfig;
 }
 
 export interface LiveCustomer {
@@ -366,13 +371,16 @@ export async function calculateLiveShipping(params: {
   onPartial?: (options: ShippingOption[]) => void;
   /** Frete grátis da afiliada: a partir deste valor de carrinho todas as opções ficam sem custo. */
   freeAbove?: number | null;
+  /** Frete grátis por quantidade de itens: a modalidade escolhida pela loja sai por R$ 0 a partir de min_items peças. */
+  freeShip?: QtyFreeShip | null;
 }): Promise<{ options: ShippingOption[]; notice?: string }> {
   const cep = onlyDigits(params.cep);
   if (cep.length !== 8) return { options: [] };
 
   const qty = params.lines.reduce((s, l) => s + l.qty, 0);
   const insurance = params.lines.reduce((s, l) => s + l.price * l.qty, 0);
-  const key = `${params.tenantId}|${cep}|${qty}|${Math.round(insurance * 100)}|${Math.round(params.cartTotal * 100)}|${params.freeAbove ?? ''}`;
+  const fs = params.freeShip?.enabled && qty >= params.freeShip.min_items ? params.freeShip : null;
+  const key = `${params.tenantId}|${cep}|${qty}|${Math.round(insurance * 100)}|${Math.round(params.cartTotal * 100)}|${params.freeAbove ?? ''}|${fs ? `${fs.provider}:${fs.service_id}` : ''}`;
   const hit = shipCacheGet(key);
   if (hit) {
     params.onPartial?.(hit.res.options);
@@ -383,8 +391,22 @@ export async function calculateLiveShipping(params: {
 
   const job = (async () => {
     // frete grátis da afiliada: zera o preço de todas as opções quando o carrinho chega ao valor que ela definiu
-    const free = (list: ShippingOption[]): ShippingOption[] =>
+    const freeAff = (list: ShippingOption[]): ShippingOption[] =>
       params.freeAbove != null && params.cartTotal >= params.freeAbove ? list.map((o) => ({ ...o, price: 0 })) : list;
+    // frete grátis por itens: a modalidade da loja vai para o topo com R$ 0 (se a cotação não trouxe, entra assim mesmo)
+    const free = (list: ShippingOption[]): ShippingOption[] => {
+      const out = freeAff(list);
+      if (!fs) return out;
+      const same = (o: ShippingOption) => (fs.provider ? o.provider === fs.provider && String(o.raw_id ?? '') === fs.service_id : !o.provider && o.id === fs.service_id);
+      const found = out.find(same);
+      if (!found && !fs.provider) return out; // frete da própria loja que não atende este endereço: não inventa
+      const freeOpt: ShippingOption = found
+        ? { ...found, price: 0, name: `Frete grátis · ${found.name}` }
+        : { id: fs.provider ? `${fs.provider}:${fs.service_id}` : fs.service_id, raw_id: fs.provider ? fs.service_id : undefined,
+            provider: (fs.provider || undefined) as ShippingProvider | undefined, name: `Frete grátis · ${fs.service_name}`,
+            company: fs.company || shippingProviderLabel(fs.provider as ShippingProvider), price: 0, delivery_time: '' };
+      return [freeOpt, ...out.filter((o) => !same(o))];
+    };
 
     // Tudo que não depende de uma resposta anterior sai ao mesmo tempo: CEP, integrações ativas e medidas padrão.
     const cepP = lookupCep(cep);

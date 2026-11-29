@@ -6,6 +6,7 @@ import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_share
 import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 import { rateLimitOk } from '../_shared/rate-limit.ts';
 import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
+import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -341,6 +342,9 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     extras.features = await loadFeatures(tenant.id);
     // Roleta: giros extras por produto (id do produto pai ou avulso -> giros por unidade). Falha = sem extras.
     if ((extras.features as any)?.roleta?.enabled) extras.roulette_extra = await loadExtraSpins(tenant.id);
+    // Preço por quantidade em "produtos selecionados": a vitrine recebe os ids (produto e variações) que entram na faixa.
+    const qtd = (extras.features as any)?.qtd as QtyPricingConfig | undefined;
+    if (qtd?.enabled && qtd.scope === 'selected') extras.qty_tier_ids = Array.from(await loadQtyTierIds(tenant.id));
   return extras;
 }
 
@@ -525,10 +529,46 @@ async function findCustomer(tenantId: string, phone: string) {
 async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
-    return liveFeatures(data?.features);
+    return { ...liveFeatures(data?.features), qtd: qtyPricingConfig((data?.features as any)?.qtd) };
   } catch {
-    return liveFeatures(null);
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null) };
   }
+}
+
+// Preço por quantidade, modo "produtos selecionados": ids marcados (products.live_qty_tier) mais as variações deles.
+// Falha (ex.: migração ainda não rodada) = nenhum produto selecionado.
+async function loadQtyTierIds(tenantId: string): Promise<Set<number>> {
+  const out = new Set<number>();
+  try {
+    const { data, error } = await sb.from('products').select('id').eq('tenant_id', tenantId).eq('live_qty_tier', true).limit(2000);
+    if (error) return out;
+    for (const p of data || []) out.add(Number(p.id));
+    if (out.size) {
+      const { data: kids } = await sb.from('products').select('id').eq('tenant_id', tenantId).in('parent_product_id', Array.from(out)).limit(5000);
+      for (const k of kids || []) out.add(Number(k.id));
+    }
+  } catch { /* sem seleção */ }
+  return out;
+}
+
+// Contexto do preço por quantidade para um pedido/cupom: config + ids elegíveis (só busca os ids no modo "selecionados").
+async function qtyContext(tenantId: string): Promise<{ cfg: QtyPricingConfig; ids: Set<number> | null }> {
+  const cfg = (await loadFeatures(tenantId)).qtd;
+  if (!cfg.enabled) return { cfg, ids: null };
+  return { cfg, ids: cfg.scope === 'selected' ? await loadQtyTierIds(tenantId) : null };
+}
+
+// Aplica a faixa nas linhas do pedido: troca unit_price das peças da faixa e marca a linha como promocional
+// (cupom que não vale em promoção não desconta em cima da faixa). Muda as linhas no lugar.
+function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Line }>(rows: T[], ctx: { cfg: QtyPricingConfig; ids: Set<number> | null }) {
+  if (!ctx.cfg.enabled || !rows.length) return;
+  const r = applyQtyTiers(rows.map((l) => ({ price: l.unit, qty: l.qty, eligible: qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers);
+  if (!r.tier) return;
+  rows.forEach((l, i) => {
+    if (!r.tiered[i]) return;
+    l.unit = r.units[i];
+    l.line = { unit_price: r.units[i], qty: l.qty, promotional: true };
+  });
 }
 
 async function loadExtraSpins(tenantId: string): Promise<Record<string, number>> {
@@ -679,11 +719,12 @@ async function couponCheck(body: any, tenant: any, aff: any) {
   if (!coupon) return json({ ok: true, valid: false, message: 'Cupom inválido ou expirado.' });
   const items = sanitizeItems(body.items);
   const products = await loadProducts(tenant.id, items.map((i) => i.product_id), aff?.id);
-  const lines: Line[] = items.filter((i) => products.get(i.product_id)).map((i) => {
+  const rows = items.filter((i) => products.get(i.product_id)).map((i) => {
     const p = products.get(i.product_id);
-    return { unit_price: effectivePrice(p), qty: i.qty, promotional: isPromo(p) };
+    return { p, qty: i.qty, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: i.qty, promotional: isPromo(p) } as Line };
   });
-  const r = computeCoupon(coupon, lines);
+  applyQtyToLines(rows, await qtyContext(tenant.id));
+  const r = computeCoupon(coupon, rows.map((l) => l.line));
   return json({ ok: true, valid: r.ok, discount: r.discount, message: r.message, code: coupon.code });
 }
 
@@ -794,7 +835,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
 
   // itens atuais do pedido (se ja existe)
   let cartId: number | null = order?.cart_id ?? null;
-  const curRows: any[] = cartId ? ((await sb.from('cart_items').select('id, product_id, qty').eq('cart_id', cartId)).data || []) : [];
+  const curRows: any[] = cartId ? ((await sb.from('cart_items').select('id, product_id, qty, unit_price').eq('cart_id', cartId)).data || []) : [];
   const cur = new Map<number, any>(curRows.map((r) => [r.product_id, r]));
 
   // quer entrar um produto que nao esta mais na live: avisa; se ja estava no pedido, sai sozinho
@@ -905,6 +946,15 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
     const p = products.get(pid);
     return { pid, p, qty: q, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: q, promotional: isPromo(p) } as Line };
   });
+  // preço por quantidade: as peças da faixa ganham o preço da faixa no próprio item (pagamento, roleta e ERP leem dali)
+  applyQtyToLines(lines, await qtyContext(tenant.id));
+  for (const l of lines) {
+    if (l.unit === effectivePrice(l.p)) continue;
+    await sb.from('cart_items').update({ unit_price: l.unit }).eq('cart_id', cartId).eq('product_id', l.pid);
+    // a faixa mudou o valor que estava gravado: o link de pagamento antigo não vale mais
+    const before = cur.get(l.pid);
+    if (!before || num(before.unit_price) !== l.unit) changed = true;
+  }
   const subtotal = round2(lines.reduce((sum, l) => sum + l.unit * l.qty, 0));
 
   let couponCode: string | null = null, couponDiscount = 0, couponMessage: string | undefined, couponRow: any = null, couponAuto = false;
@@ -1062,8 +1112,10 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   // ---- valores ----
   const lines = items.map((it) => {
     const p = products.get(it.product_id);
-    return { it, p, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: it.qty, promotional: isPromo(p) } as Line };
+    return { it, p, qty: it.qty, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: it.qty, promotional: isPromo(p) } as Line };
   });
+  // preço por quantidade: as peças da faixa ganham o preço da faixa no próprio item (pagamento, roleta e ERP leem dali)
+  applyQtyToLines(lines, await qtyContext(tenant.id));
   const subtotal = round2(lines.reduce((s, l) => s + l.unit * l.it.qty, 0));
 
   let couponCode: string | null = null, couponDiscount = 0, couponMessage: string | undefined, couponRow: any = null, couponAuto = false;
