@@ -138,9 +138,25 @@ export function normalizeLocalPhone(v: string) {
 let liveRefs: { view: string | null; attr: string | null } = { view: null, attr: null };
 export function setLiveRefs(refs: { view: string | null; attr: string | null }) { liveRefs = refs; }
 
+// Id deste navegador (sem dado pessoal): o servidor usa junto com o IP para limitar as consultas de celular.
+let deviceIdMemo: string | null = null;
+export function liveDeviceId(): string {
+  if (deviceIdMemo) return deviceIdMemo;
+  let id = '';
+  try { id = localStorage.getItem('live_device_id') || ''; } catch { /* sem storage */ }
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) {
+    id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    try { localStorage.setItem('live_device_id', id); } catch { /* sem storage */ }
+  }
+  deviceIdMemo = id;
+  return id;
+}
+
 export async function liveApi<T = any>(action: string, tenantSlug: string, payload: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await supabase.functions.invoke('live-shop', {
-    body: { action, tenant_slug: tenantSlug, ref: liveRefs.view, attr_ref: liveRefs.attr, ...payload },
+    body: { action, tenant_slug: tenantSlug, ref: liveRefs.view, attr_ref: liveRefs.attr, device_id: liveDeviceId(), ...payload },
   });
   if (error) throw new Error(error.message || 'Falha de conexão');
   return data as T;

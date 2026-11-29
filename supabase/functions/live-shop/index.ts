@@ -3,6 +3,7 @@
 // Ações: catalog | customer_lookup | customer_save | coupon_check | reserve | create_order | cancel_order
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_shared/purchase-limit.ts';
+import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -532,6 +533,10 @@ async function recognize(tenant: any, ip: string) {
 async function customerLookup(body: any, tenant: any, ip: string) {
   const phone = normPhone(body.phone);
   if (phone.length < 10 || phone.length > 11) return fail('Informe o celular com DDD.', 'INVALID_PHONE');
+  // Até 5 celulares diferentes a cada 10 min por aparelho (repetir o mesmo celular não conta).
+  if (!(await lookupAllowed(sb, tenant.id, ip, cleanDeviceId(body.device_id), phone))) {
+    return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
   const c = await findCustomer(tenant.id, phone);
   if (!c) return json({ ok: true, found: false, phone });
   if (c.is_blocked) return fail('Não foi possível continuar com este número. Fale com a loja.', 'BLOCKED');
