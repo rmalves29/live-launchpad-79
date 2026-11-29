@@ -422,6 +422,21 @@ export default function LiveShop() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openOrder, customer?.phone]);
 
+  // Cupom da live em destaque: só aparece se o código estiver entre os cupons ativos da live (vindos do servidor).
+  const featuredCfg = meta?.features?.cupom_destaque;
+  const featured = featuredCfg?.enabled ? meta?.coupons.find((c) => c.code === featuredCfg.code) || null : null;
+  const [copiedAt, setCopiedAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!copiedAt) return;
+    const t = setTimeout(() => setCopiedAt(null), 6000);
+    return () => clearTimeout(t);
+  }, [copiedAt]);
+  async function copyFeatured(code: string) {
+    try { await navigator.clipboard.writeText(code); } catch { /* sem acesso à área de transferência: o código já fica no campo do cupom */ }
+    setCouponInput(code);
+    setCopiedAt(Date.now());
+  }
+
   function notMe() {
     try { sessionStorage.setItem(`live_norecognize_${slug}`, '1'); } catch { /* ignora */ }
     writeLS(`live_phone_${slug}`, null);
@@ -977,6 +992,21 @@ export default function LiveShop() {
           <button className="link" onClick={notMe} type="button" style={{ fontSize: 13 }}>Não sou eu</button>
         </div>
       )}
+
+      {featured && (() => {
+        const d = describeCoupon(featured);
+        return (
+          <div className="fcoupon">
+            <div className="fc-tx">
+              <small>Cupom da live</small>
+              <b>{featured.code}</b>
+              <span>{featured.description || `${d.title}${d.rule ? ` · ${d.rule}` : ''}`}</span>
+            </div>
+            <button type="button" className="fc-btn" onClick={() => copyFeatured(featured.code)}>{copiedAt ? 'Copiado' : 'Copiar'}</button>
+            {copiedAt && <div className="fc-note" role="status">Cupom copiado — 5 minutos para usar</div>}
+          </div>
+        );
+      })()}
 
       {meta && (meta.coupons.length > 0 || meta.shipping_hints.length > 0 || meta.gifts.length > 0 || meta.affiliate?.free_ship_min != null) && (() => {
         const freeShip = meta.shipping_hints.filter((h) => h.free_min != null).slice(0, 1);

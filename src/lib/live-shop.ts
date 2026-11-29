@@ -75,6 +75,8 @@ export interface LiveFeatures {
   qtd?: QtyPricingConfig;
   /** prova social: aviso "[nome] comprou [item]" com vendas reais */
   prova_social?: { enabled: boolean; interval_sec: number };
+  /** cupom da live em destaque no topo, com botão Copiar */
+  cupom_destaque?: { enabled: boolean; code: string };
 }
 
 export interface LiveCustomer {

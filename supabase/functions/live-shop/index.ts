@@ -527,13 +527,19 @@ async function findCustomer(tenantId: string, phone: string) {
 
 // Reconhecimento automático: o aparelho (telefone salvo) é verificado no cliente; aqui o IP (vitrine antiga).
 // Interruptores dos recursos da vitrine (live_shop_settings). Sem linha ou erro = tudo desligado.
+// Cupom da live em destaque (features.cupom_destaque): só o código. A vitrine mostra se ele estiver entre os cupons ativos da live.
+function featuredCoupon(raw: any): { enabled: boolean; code: string } {
+  const code = String(raw?.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 40);
+  return { enabled: raw?.enabled === true && !!code, code };
+}
+
 async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
     const f = data?.features as any;
-    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social) };
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque) };
   } catch {
-    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null) };
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null) };
   }
 }
 

@@ -268,3 +268,12 @@
 .ls-root .sproof .sp-off{background:none;border:0;color:var(--muted);font-size:11px;text-decoration:underline;cursor:pointer;padding:4px;white-space:nowrap}
 @keyframes sp-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.ls-root .sproof{animation:none}}
+
+/* Cupom da live em destaque */
+.ls-root .fcoupon{margin:10px 16px 0;display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px dashed var(--accent);background:var(--accent-soft);border-radius:12px;padding:10px 12px}
+.ls-root .fcoupon .fc-tx{flex:1;min-width:0;display:flex;flex-direction:column}
+.ls-root .fcoupon .fc-tx small{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.ls-root .fcoupon .fc-tx b{font-size:18px;letter-spacing:.06em;color:var(--accent);word-break:break-all}
+.ls-root .fcoupon .fc-tx span{font-size:12px;color:var(--ink)}
+.ls-root .fcoupon .fc-btn{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:700;font-size:14px;cursor:pointer}
+.ls-root .fcoupon .fc-note{flex-basis:100%;font-size:13px;font-weight:600;color:var(--accent)}
