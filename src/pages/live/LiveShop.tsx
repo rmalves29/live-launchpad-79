@@ -535,7 +535,8 @@ export default function LiveShop() {
   const itemCount = rawLines.reduce((n, l) => n + l.qty, 0);
   const cartCount = cart.reduce((n, l) => n + l.qty, 0);
   const subtotal = cartSubtotal(lines);
-  const original = cartOriginal(lines);
+  // preço "de" vem de antes da faixa: no preço fixo por peça uma peça pode subir, e isso não pode virar economia
+  const original = cartOriginal(kitLines);
   const coupon: LiveCoupon | undefined = meta?.coupons.find((c) => c.code === couponCode);
   const couponCalc = couponCode ? previewCoupon(coupon, lines) : { ok: false, discount: 0 };
   // Cupom digitado vale primeiro; se não houver, entra sozinho o cupom "automático" de maior desconto.
