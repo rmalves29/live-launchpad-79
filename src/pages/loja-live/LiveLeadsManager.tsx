@@ -13,7 +13,7 @@ import { Download, Search, Trash2 } from 'lucide-react';
 import { formatPhone } from '@/lib/live-shop';
 import { useLiveFeatures } from './useLiveFeatures';
 
-type Lead = { id: string; name: string; phone: string; email: string; created_at: string; updated_at: string };
+type Lead = { id: string; name: string; phone: string; email: string; lucky_number: number | null; created_at: string; updated_at: string };
 
 const PAGE = 1000;
 const fmtDate = (iso: string) => new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso));
@@ -39,7 +39,7 @@ export function LiveLeadsManager() {
     const all: Lead[] = [];
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await supabase.from('live_leads' as any)
-        .select('id, name, phone, email, created_at, updated_at')
+        .select('id, name, phone, email, lucky_number, created_at, updated_at')
         .eq('tenant_id', tenant.id).order('created_at', { ascending: false }).range(from, from + PAGE - 1);
       if (error) { toast({ title: 'Não foi possível carregar os leads', description: error.message, variant: 'destructive' }); break; }
       all.push(...((data as any[]) || []));
@@ -55,14 +55,16 @@ export function LiveLeadsManager() {
     const t = q.trim().toLowerCase();
     const d = t.replace(/\D/g, '');
     if (!t) return leads;
-    return leads.filter((l) => l.name.toLowerCase().includes(t) || l.email.includes(t) || (d && l.phone.includes(d)));
+    return leads.filter((l) => l.name.toLowerCase().includes(t) || l.email.includes(t)
+      || (d && (l.phone.includes(d) || (l.lucky_number != null && String(l.lucky_number).includes(d)))));
   }, [leads, q]);
 
-  async function toggle(on: boolean) {
+  async function toggle(key: 'precadastro' | 'numero_sorte', on: boolean) {
     setSaving(true);
     try {
-      await setFeature('precadastro', on);
-      toast({ title: on ? 'Pré-cadastro ligado' : 'Pré-cadastro desligado' });
+      await setFeature(key, on);
+      const label = key === 'precadastro' ? 'Pré-cadastro' : 'Número da sorte';
+      toast({ title: `${label} ${on ? 'ligado' : 'desligado'}` });
     } catch (e: any) {
       toast({ title: 'Não foi possível salvar', description: e?.message, variant: 'destructive' });
     } finally {
@@ -71,8 +73,8 @@ export function LiveLeadsManager() {
   }
 
   function exportCsv() {
-    const rows = [['Nome', 'Celular', 'E-mail', 'Cadastrado em', 'Atualizado em'].map(csvCell).join(';')];
-    for (const l of filtered) rows.push([l.name, l.phone, l.email, fmtDate(l.created_at), fmtDate(l.updated_at)].map(csvCell).join(';'));
+    const rows = [['Nome', 'Celular', 'E-mail', 'Número da sorte', 'Cadastrado em', 'Atualizado em'].map(csvCell).join(';')];
+    for (const l of filtered) rows.push([l.name, l.phone, l.email, l.lucky_number != null ? String(l.lucky_number).padStart(6, '0') : '', fmtDate(l.created_at), fmtDate(l.updated_at)].map(csvCell).join(';'));
     const blob = new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -99,7 +101,18 @@ export function LiveLeadsManager() {
             Ligado: a cliente informa nome, celular e e-mail (com aceite LGPD) antes de ver as ofertas. Cada cadastro vira um lead aqui embaixo.
           </p>
         </div>
-        <Switch id="ll-precadastro" checked={features.precadastro === true} disabled={loadingFeatures || saving} onCheckedChange={toggle} />
+        <Switch id="ll-precadastro" checked={features.precadastro === true} disabled={loadingFeatures || saving} onCheckedChange={(on) => toggle('precadastro', on)} />
+      </Card>
+
+      <Card className="p-4 flex items-start justify-between gap-4">
+        <div>
+          <Label htmlFor="ll-sorte" className="text-base font-semibold">Número da sorte</Label>
+          <p className="text-sm text-muted-foreground mt-1">
+            Ligado: ao terminar o pré-cadastro a cliente recebe um número de 6 dígitos, único na sua loja e fixo por celular. Use a lista abaixo para fazer o sorteio.
+          </p>
+          {features.precadastro !== true && <p className="text-sm text-amber-600 mt-1">Ligue o pré-cadastro para usar o número da sorte.</p>}
+        </div>
+        <Switch id="ll-sorte" checked={features.precadastro === true && features.numero_sorte === true} disabled={loadingFeatures || saving || features.precadastro !== true} onCheckedChange={(on) => toggle('numero_sorte', on)} />
       </Card>
 
       <Card className="p-4 space-y-3">
@@ -108,7 +121,7 @@ export function LiveLeadsManager() {
           <div className="flex gap-2 items-center">
             <div className="relative">
               <Search className="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              <Input className="pl-8 w-56" placeholder="Buscar nome, celular ou e-mail" value={q} onChange={(e) => setQ(e.target.value)} />
+              <Input className="pl-8 w-56" placeholder="Buscar nome, celular, e-mail ou nº" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
             <Button variant="outline" onClick={exportCsv} disabled={!filtered.length}><Download className="w-4 h-4 mr-2" />Exportar CSV</Button>
           </div>
@@ -121,7 +134,7 @@ export function LiveLeadsManager() {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="text-left text-muted-foreground border-b">
-                <th className="py-2 pr-3">Nome</th><th className="py-2 pr-3">Celular</th><th className="py-2 pr-3">E-mail</th><th className="py-2 pr-3">Cadastro</th><th />
+                <th className="py-2 pr-3">Nome</th><th className="py-2 pr-3">Celular</th><th className="py-2 pr-3">E-mail</th><th className="py-2 pr-3">Nº da sorte</th><th className="py-2 pr-3">Cadastro</th><th />
               </tr></thead>
               <tbody>
                 {filtered.map((l) => (
@@ -129,6 +142,7 @@ export function LiveLeadsManager() {
                     <td className="py-2 pr-3">{l.name}</td>
                     <td className="py-2 pr-3 whitespace-nowrap">{formatPhone(l.phone)}</td>
                     <td className="py-2 pr-3">{l.email}</td>
+                    <td className="py-2 pr-3 font-mono">{l.lucky_number != null ? String(l.lucky_number).padStart(6, '0') : '—'}</td>
                     <td className="py-2 pr-3 whitespace-nowrap">{fmtDate(l.created_at)}</td>
                     <td className="py-2 text-right">
                       <Button variant="ghost" size="icon" onClick={() => remove(l)} aria-label={`Excluir ${l.name}`}><Trash2 className="w-4 h-4" /></Button>

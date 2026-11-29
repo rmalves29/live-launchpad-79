@@ -1520,7 +1520,7 @@ export default function LiveShop() {
         <LeadGate
           slug={slug}
           storeName={meta.tenant.name}
-          onDone={(lead) => { writeLS(`live_lead_${slug}`, lead.phone); setLeadDone(true); }}
+          onDone={(lead) => { writeLS(`live_lead_${slug}`, lead.phone); if (lead.lucky_number != null) writeLS(`live_lucky_${slug}`, lead.lucky_number); setLeadDone(true); }}
         />
       )}
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}

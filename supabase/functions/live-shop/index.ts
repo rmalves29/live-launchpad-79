@@ -5,7 +5,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_shared/purchase-limit.ts';
 import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 import { rateLimitOk } from '../_shared/rate-limit.ts';
-import { LEAD_CONSENT_VERSION, liveFeatures, validateLead } from '../_shared/live-lead.ts';
+import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -548,7 +548,13 @@ async function leadRegister(body: any, tenant: any, ip: string) {
     console.error('[live-shop] lead_register:', error.message);
     return fail('Não foi possível salvar agora. Tente de novo.', 'SAVE_FAILED');
   }
-  return json({ ok: true });
+  // Número da sorte (se ligado): gerado aqui, fixo por celular. Falha não impede a entrada na vitrine.
+  let lucky_number: number | null = null;
+  if (features.numero_sorte) {
+    lucky_number = await assignLuckyNumber(sb, tenant.id, v.lead.phone);
+    if (lucky_number == null) console.error('[live-shop] lead_register: número da sorte não gerado');
+  }
+  return json({ ok: true, lucky_number });
 }
 
 async function recognize(tenant: any, ip: string) {

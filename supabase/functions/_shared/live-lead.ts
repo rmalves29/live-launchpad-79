@@ -29,7 +29,40 @@ export function validateLead(body: any): LeadResult {
 
 /** Interruptores da vitrine (live_shop_settings.features). Chave ausente = desligado. */
 // deno-lint-ignore no-explicit-any
-export function liveFeatures(raw: any): { precadastro: boolean } {
+export function liveFeatures(raw: any): { precadastro: boolean; numero_sorte: boolean } {
   const f = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  return { precadastro: f.precadastro === true };
+  const precadastro = f.precadastro === true;
+  // o número da sorte nasce do pré-cadastro: sem ele, fica desligado
+  return { precadastro, numero_sorte: precadastro && f.numero_sorte === true };
+}
+
+export const LUCKY_MIN = 100000;
+export const LUCKY_MAX = 999999;
+
+/**
+ * Número da sorte do lead (6 dígitos, único por loja). Se o lead já tem, devolve o mesmo.
+ * Sorteia, grava só se o lead ainda não tiver número e tenta de novo em caso de número repetido
+ * (índice único tenant_id + lucky_number). Retorna null se não conseguir.
+ */
+export async function assignLuckyNumber(
+  // deno-lint-ignore no-explicit-any
+  db: any,
+  tenantId: string,
+  phone: string,
+  rand: () => number = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32,
+): Promise<number | null> {
+  const current = async (): Promise<number | null> => {
+    const { data } = await db.from('live_leads').select('lucky_number').eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
+    return data?.lucky_number ?? null;
+  };
+  const existing = await current();
+  if (existing != null) return existing;
+  for (let i = 0; i < 12; i++) {
+    const candidate = LUCKY_MIN + Math.floor(rand() * (LUCKY_MAX - LUCKY_MIN + 1));
+    const { error } = await db.from('live_leads').update({ lucky_number: candidate })
+      .eq('tenant_id', tenantId).eq('phone', phone).is('lucky_number', null);
+    if (!error) return await current();
+    if (error.code !== '23505') return null;
+  }
+  return null;
 }

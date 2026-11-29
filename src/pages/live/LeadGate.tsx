@@ -7,7 +7,7 @@ import { formatPhone, liveApi, normalizeLocalPhone, onlyDigits } from '@/lib/liv
 type Props = {
   slug: string;
   storeName: string;
-  onDone: (lead: { name: string; phone: string; email: string }) => void;
+  onDone: (lead: { name: string; phone: string; email: string; lucky_number?: number | null }) => void;
 };
 
 export default function LeadGate({ slug, storeName, onDone }: Props) {
@@ -17,6 +17,7 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [lucky, setLucky] = useState<number | null>(null);
 
   async function submit() {
     const p = normalizeLocalPhone(phone);
@@ -28,7 +29,12 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
     setError('');
     try {
       const r: any = await liveApi('lead_register', slug, { name: name.trim(), phone: p, email: email.trim(), consent: true });
-      if (r?.ok) { onDone({ name: name.trim(), phone: p, email: email.trim().toLowerCase() }); return; }
+      if (r?.ok) {
+        // Número da sorte: mostra antes de liberar a vitrine.
+        if (typeof r.lucky_number === 'number') { setLucky(r.lucky_number); return; }
+        onDone({ name: name.trim(), phone: p, email: email.trim().toLowerCase() });
+        return;
+      }
       // Recurso desligado no meio do caminho: libera a vitrine sem travar a cliente.
       if (r?.code === 'NOT_ENABLED') { onDone({ name: name.trim(), phone: p, email: email.trim().toLowerCase() }); return; }
       setError(r?.error || 'Não foi possível continuar.');
@@ -37,6 +43,24 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (lucky != null) {
+    return (
+      <>
+        <div className="scrim" />
+        <div className="sheet center" role="dialog" aria-modal="true" aria-labelledby="ls-lucky-title">
+          <p className="note">Cadastro feito! 🍀</p>
+          <h3 id="ls-lucky-title" style={{ marginTop: 6 }}>Seu número da sorte</h3>
+          <div style={{ fontSize: 40, fontWeight: 800, letterSpacing: 4, margin: '12px 0 6px' }} aria-live="polite">{String(lucky).padStart(6, '0')}</div>
+          <p className="note" style={{ marginBottom: 14 }}>Guarde este número: ele vale para o sorteio da live da {storeName}.</p>
+          <button className="cta block" type="button"
+            onClick={() => onDone({ name: name.trim(), phone: normalizeLocalPhone(phone), email: email.trim().toLowerCase(), lucky_number: lucky })}>
+            Ver as ofertas
+          </button>
+        </div>
+      </>
+    );
   }
 
   return (

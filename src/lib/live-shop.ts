@@ -63,6 +63,8 @@ export interface LiveCatalogMeta {
 
 export interface LiveFeatures {
   precadastro?: boolean;
+  /** só vale com o pré-cadastro ligado */
+  numero_sorte?: boolean;
 }
 
 export interface LiveCustomer {
