@@ -4,6 +4,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_shared/purchase-limit.ts';
 import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
+import { rateLimitOk } from '../_shared/rate-limit.ts';
+import { LEAD_CONSENT_VERSION, liveFeatures, validateLead } from '../_shared/live-lead.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -336,6 +338,7 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     extras.settings = { reserve_mode: tenant.live_reserve_mode, cart_minutes: tenant.live_cart_minutes, close_at: tenant.live_shop_close_at || null, open_order: tenant.live_open_order === true };
     extras.affiliate = aff ? { name: aff.name, code: aff.code, free_ship_min: aff.allow_free_shipping && aff.free_ship_min != null ? num(aff.free_ship_min) : null } : null;
     extras.now = nowIso;
+    extras.features = await loadFeatures(tenant.id);
   return extras;
 }
 
@@ -516,6 +519,38 @@ async function findCustomer(tenantId: string, phone: string) {
 }
 
 // Reconhecimento automático: o aparelho (telefone salvo) é verificado no cliente; aqui o IP (vitrine antiga).
+// Interruptores dos recursos da vitrine (live_shop_settings). Sem linha ou erro = tudo desligado.
+async function loadFeatures(tenantId: string) {
+  try {
+    const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
+    return liveFeatures(data?.features);
+  } catch {
+    return liveFeatures(null);
+  }
+}
+
+// Pré-cadastro na entrada da vitrine: um lead por celular por loja (novo envio atualiza).
+async function leadRegister(body: any, tenant: any, ip: string) {
+  const features = await loadFeatures(tenant.id);
+  if (!features.precadastro) return fail('Pré-cadastro desligado.', 'NOT_ENABLED');
+  const v = validateLead(body);
+  if (!v.ok) return fail(v.error, v.code);
+  const ipHash = ip && ip !== 'unknown' ? await sha256Hex(`${tenant.id}:${ip}`) : null;
+  if (!(await rateLimitOk(sb, `live-lead:${ipHash ?? 'unknown'}`, 10, 600))) {
+    return fail('Muitas tentativas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
+  const now = new Date().toISOString();
+  const { error } = await sb.from('live_leads').upsert(
+    { tenant_id: tenant.id, name: v.lead.name, phone: v.lead.phone, email: v.lead.email, consent_at: now, consent_version: LEAD_CONSENT_VERSION, ip_hash: ipHash, updated_at: now },
+    { onConflict: 'tenant_id,phone' },
+  );
+  if (error) {
+    console.error('[live-shop] lead_register:', error.message);
+    return fail('Não foi possível salvar agora. Tente de novo.', 'SAVE_FAILED');
+  }
+  return json({ ok: true });
+}
+
 async function recognize(tenant: any, ip: string) {
   if (!ip || ip === 'unknown') return json({ ok: true, found: false });
   const ipHash = await sha256Hex(`${tenant.id}:${ip}`);
@@ -1077,6 +1112,7 @@ Deno.serve(async (req) => {
           : (async () => json({ ok: true, version: await catalogVersion(tenant, aff) }))());
       }
       case 'recognize': return await recognize(tenant, clientIp(req));
+      case 'lead_register': return await leadRegister(body, tenant, clientIp(req));
       case 'customer_lookup': return await customerLookup(body, tenant, clientIp(req));
       case 'customer_save': return await customerSave(body, tenant, clientIp(req));
       case 'coupon_check': return await couponCheck(body, tenant, aff);

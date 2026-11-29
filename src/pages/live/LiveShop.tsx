@@ -8,6 +8,7 @@ import {
 } from '@/lib/live-shop';
 import './live-shop.css';
 import ImageLightbox from './ImageLightbox';
+import LeadGate from './LeadGate';
 
 type Screen = 'shop' | 'cart' | 'checkout' | 'done';
 type Modal =
@@ -136,6 +137,8 @@ export default function LiveShop() {
   const [screen, setScreen] = useState<Screen>('shop');
   const [modal, setModal] = useState<Modal>(null);
   const [zoomPhoto, setZoomPhoto] = useState<{ src: string; alt: string } | null>(null);
+  // Pré-cadastro (quando a loja liga): feito uma vez por aparelho; o servidor guarda o lead.
+  const [leadDone, setLeadDone] = useState<boolean>(() => !!readLS<string | null>(`live_lead_${slug}`, null));
   const [cart, setCart] = useState<CartLine[]>(() => readLS<CartLine[]>(`live_cart_${slug}`, []));
   const [direct, setDirect] = useState<CartLine[] | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -235,7 +238,7 @@ export default function LiveShop() {
       setError(null);
       if (res.version) versionRef.current = res.version;
       if (res.tenant) {
-        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null });
+        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {} });
         // diferença entre o relógio do servidor e o do aparelho (a contagem da oferta usa o do servidor)
         if (res.flashes?.[0]?.now) clockOffset.current = new Date(res.flashes[0].now).getTime() - Date.now();
         if (!res.payment.pix && res.payment.card) setPay('card');
@@ -244,7 +247,7 @@ export default function LiveShop() {
       setNextOffset(offset + 40);
       if (!opts.append) triedAt.current = -1;
       if (offset === 0 && !opts.q && res.tenant) {
-        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null }, items: res.items, total: res.total || 0 });
+        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {} }, items: res.items, total: res.total || 0 });
       }
       setProducts((prev) => {
         if (!opts.append) return res.items;
@@ -1513,6 +1516,13 @@ export default function LiveShop() {
           : doneView()}
       </div>
       {sheets()}
+      {meta?.features?.precadastro && !leadDone && !loading && !error && (
+        <LeadGate
+          slug={slug}
+          storeName={meta.tenant.name}
+          onDone={(lead) => { writeLS(`live_lead_${slug}`, lead.phone); setLeadDone(true); }}
+        />
+      )}
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}
       {cartCount > 0 && screen === 'shop' && !loading && !error && (
         <div className="foot"><div className="in">

@@ -57,6 +57,12 @@ export interface LiveCatalogMeta {
   affiliate?: { name: string; code: string; free_ship_min: number | null } | null;
   /** Ofertas relâmpago no ar (até 2): o card traz o preço da oferta; "now" é o relógio do servidor (para a contagem não depender do aparelho). */
   flashes?: Array<{ item: LiveProduct; price: number; ends_at: string; now: string }>;
+  /** Liga/desliga dos recursos da vitrine (painel > Loja da Live). Ausente = tudo desligado. */
+  features?: LiveFeatures;
+}
+
+export interface LiveFeatures {
+  precadastro?: boolean;
 }
 
 export interface LiveCustomer {
