@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateLead, liveFeatures, normLeadPhone } from '../supabase/functions/_shared/live-lead.ts';
 
+const OFF = { enabled: false, mode: 'per_order', step: 0, max: 0 };
 const ok = { name: 'Maria Souza', phone: '(31) 99999-0000', email: 'Maria@Email.com', consent: true };
 
 test('cadastro válido normaliza celular e e-mail', () => {
@@ -38,10 +39,10 @@ test('nome comprido é cortado e espaços extras somem', () => {
 });
 
 test('interruptores: ausente ou inválido = desligado', () => {
-  assert.deepEqual(liveFeatures(null), { precadastro: false, numero_sorte: false });
-  assert.deepEqual(liveFeatures([]), { precadastro: false, numero_sorte: false });
-  assert.deepEqual(liveFeatures({ precadastro: 'sim' }), { precadastro: false, numero_sorte: false });
-  assert.deepEqual(liveFeatures({ precadastro: true }), { precadastro: true, numero_sorte: false });
+  assert.deepEqual(liveFeatures(null), { precadastro: false, numero_sorte: false, roleta: OFF });
+  assert.deepEqual(liveFeatures([]), { precadastro: false, numero_sorte: false, roleta: OFF });
+  assert.deepEqual(liveFeatures({ precadastro: 'sim' }), { precadastro: false, numero_sorte: false, roleta: OFF });
+  assert.deepEqual(liveFeatures({ precadastro: true }), { precadastro: true, numero_sorte: false, roleta: OFF });
 });
 
 // ---- número da sorte ------------------------------------------------------------------
@@ -104,6 +105,6 @@ test('o mesmo número pode existir em lojas diferentes', async () => {
 });
 
 test('número da sorte só liga junto com o pré-cadastro', () => {
-  assert.deepEqual(liveFeatures({ numero_sorte: true }), { precadastro: false, numero_sorte: false });
-  assert.deepEqual(liveFeatures({ precadastro: true, numero_sorte: true }), { precadastro: true, numero_sorte: true });
+  assert.deepEqual(liveFeatures({ numero_sorte: true }), { precadastro: false, numero_sorte: false, roleta: OFF });
+  assert.deepEqual(liveFeatures({ precadastro: true, numero_sorte: true, roleta: OFF }), { precadastro: true, numero_sorte: true, roleta: OFF });
 });

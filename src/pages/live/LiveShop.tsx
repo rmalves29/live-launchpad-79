@@ -9,6 +9,9 @@ import {
 import './live-shop.css';
 import ImageLightbox from './ImageLightbox';
 import LeadGate from './LeadGate';
+import RouletteTrail from './RouletteTrail';
+import PrizeLookup from './PrizeLookup';
+import { spinBase, spinsFor } from '@/lib/live-roulette';
 
 type Screen = 'shop' | 'cart' | 'checkout' | 'done';
 type Modal =
@@ -139,6 +142,7 @@ export default function LiveShop() {
   const [zoomPhoto, setZoomPhoto] = useState<{ src: string; alt: string } | null>(null);
   // Pré-cadastro (quando a loja liga): feito uma vez por aparelho; o servidor guarda o lead.
   const [leadDone, setLeadDone] = useState<boolean>(() => !!readLS<string | null>(`live_lead_${slug}`, null));
+  const [prizeOpen, setPrizeOpen] = useState(false);
   const [cart, setCart] = useState<CartLine[]>(() => readLS<CartLine[]>(`live_cart_${slug}`, []));
   const [direct, setDirect] = useState<CartLine[] | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -238,7 +242,7 @@ export default function LiveShop() {
       setError(null);
       if (res.version) versionRef.current = res.version;
       if (res.tenant) {
-        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {} });
+        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {} });
         // diferença entre o relógio do servidor e o do aparelho (a contagem da oferta usa o do servidor)
         if (res.flashes?.[0]?.now) clockOffset.current = new Date(res.flashes[0].now).getTime() - Date.now();
         if (!res.payment.pix && res.payment.card) setPay('card');
@@ -247,7 +251,7 @@ export default function LiveShop() {
       setNextOffset(offset + 40);
       if (!opts.append) triedAt.current = -1;
       if (offset === 0 && !opts.q && res.tenant) {
-        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {} }, items: res.items, total: res.total || 0 });
+        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {} }, items: res.items, total: res.total || 0 });
       }
       setProducts((prev) => {
         if (!opts.append) return res.items;
@@ -444,6 +448,17 @@ export default function LiveShop() {
   const couponIsAuto = !couponCalc.ok && !!autoCoupon;
   const effectiveCode = couponCalc.ok ? couponCode : autoCoupon?.coupon.code || null;
   const couponOff = couponCalc.ok ? couponCalc.discount : autoCoupon?.discount || 0;
+  // Roleta (se ligada): giros previstos do carrinho. O servidor recalcula e sorteia no pagamento.
+  const roulette = meta?.features?.roleta;
+  const rouletteOn = !!roulette?.enabled;
+  const spinLines = lines.map((l) => ({ price: l.price, qty: l.qty, extraSpins: meta?.roulette_extra?.[String(l.product_id)] || 0 }));
+  const spins = rouletteOn ? spinsFor(roulette, spinLines, couponOff) : 0;
+  const spinBaseValue = rouletteOn ? spinBase(spinLines, couponOff) : 0;
+  const prevSpins = useRef(spins);
+  useEffect(() => {
+    if (rouletteOn && spins > prevSpins.current) toast(`${spins} ${spins > 1 ? 'rodadas garantidas' : 'rodada garantida'} na roleta!`);
+    prevSpins.current = spins;
+  }, [spins, rouletteOn, toast]);
   const gift = useMemo(() => {
     const eligible = (meta?.gifts || []).filter((g) => subtotal >= g.minimum_purchase_amount);
     return eligible.sort((a, b) => b.minimum_purchase_amount - a.minimum_purchase_amount)[0] || null;
@@ -922,10 +937,17 @@ export default function LiveShop() {
             <small>{total} peça(s) na live</small>
           </div>
         </div>
-        <button className="cartbtn" onClick={() => setScreen('cart')} aria-label="Abrir carrinho" type="button">
-          <CartIcon />
-          {cartCount > 0 && <span className="badge">{cartCount}</span>}
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {rouletteOn && (
+            <button className="cartbtn" onClick={() => setPrizeOpen(true)} aria-label="Consultar meu prêmio da roleta" type="button">
+              <span aria-hidden="true" style={{ fontSize: 18 }}>🎁</span>
+            </button>
+          )}
+          <button className="cartbtn" onClick={() => setScreen('cart')} aria-label="Abrir carrinho" type="button">
+            <CartIcon />
+            {cartCount > 0 && <span className="badge">{cartCount}</span>}
+          </button>
+        </div>
       </div>
 
       {customer && (
@@ -999,6 +1021,8 @@ export default function LiveShop() {
         </div>
       ) : null}
 
+      {rouletteOn && roulette && <RouletteTrail cfg={roulette} base={spinBaseValue} spins={spins} />}
+
       {!query && flashes.map((flash) => {
         const flashLeft = Math.floor((Date.parse(flash.ends_at) - (tick + clockOffset.current)) / 1000);
         if (flashLeft <= 0) return null;
@@ -1054,6 +1078,9 @@ export default function LiveShop() {
                 <div className="tags">
                   {freeMin != null && p.price >= freeMin && <span className="tag ship">Frete grátis</span>}
                   {p.stock > 0 && p.stock <= 5 && <span className="tag stock">Restam {p.stock}</span>}
+                  {rouletteOn && (meta?.roulette_extra?.[String(p.id)] || 0) > 0 && (
+                    <span className="tag spin">+{meta?.roulette_extra?.[String(p.id)]} {(meta?.roulette_extra?.[String(p.id)] || 0) > 1 ? 'giros' : 'giro'}</span>
+                  )}
                 </div>
                 <div className="bot">
                   <div className="pr">
@@ -1263,6 +1290,7 @@ export default function LiveShop() {
               {original > subtotal && <div className="r sb"><span>Preço original</span><span>{brl(original)}</span></div>}
               {original > subtotal && <div className="r sb"><span>Desconto no produto</span><span className="neg">- {brl(original - subtotal)}</span></div>}
               {couponOff > 0 && <div className="r"><span>Cupom {effectiveCode}</span><span className="neg">- {brl(couponOff)}</span></div>}
+              {rouletteOn && spins > 0 && <div className="r sb"><span>🎡 Rodadas na roleta</span><span>{spins}</span></div>}
               <div className="r"><span>Frete</span><span>{selectedShip ? (shipPrice ? brl(shipPrice) : 'Grátis') : '—'}</span></div>
               <div className="r tot"><span>Total</span><span>{brl(baseTotal)}</span></div>
               {meta?.payment.pix && pixPctMeta > 0 && <div className="r sb"><span>Pagando no Pix: {pixPctMeta}% de desconto</span><span className="neg">{brl(baseTotal - pixDiscountOnBase)}</span></div>}
@@ -1521,6 +1549,14 @@ export default function LiveShop() {
           slug={slug}
           storeName={meta.tenant.name}
           onDone={(lead) => { writeLS(`live_lead_${slug}`, lead.phone); if (lead.lucky_number != null) writeLS(`live_lucky_${slug}`, lead.lucky_number); setLeadDone(true); }}
+        />
+      )}
+      {prizeOpen && (
+        <PrizeLookup
+          slug={slug}
+          defaultOrder={String(readLS<number | string | null>(`live_order_${slug}`, null) ?? '')}
+          defaultPhone={customer?.phone || ''}
+          onClose={() => setPrizeOpen(false)}
         />
       )}
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}

@@ -27,13 +27,26 @@ export function validateLead(body: any): LeadResult {
   return { ok: true, lead: { name, phone, email } };
 }
 
+export type RouletteConfig = { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
+
+/** Roleta (features.roleta). Desligada se faltar algo; "por valor" sem valor válido também desliga. */
+// deno-lint-ignore no-explicit-any
+export function rouletteConfig(raw: any): RouletteConfig {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const mode = r.mode === 'per_value' ? 'per_value' : 'per_order';
+  const step = Number(r.step);
+  const max = Math.max(0, Math.floor(Number(r.max) || 0));
+  const enabled = r.enabled === true && (mode === 'per_order' || (Number.isFinite(step) && step > 0));
+  return { enabled, mode, step: Number.isFinite(step) && step > 0 ? step : 0, max };
+}
+
 /** Interruptores da vitrine (live_shop_settings.features). Chave ausente = desligado. */
 // deno-lint-ignore no-explicit-any
-export function liveFeatures(raw: any): { precadastro: boolean; numero_sorte: boolean } {
+export function liveFeatures(raw: any): { precadastro: boolean; numero_sorte: boolean; roleta: RouletteConfig } {
   const f = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const precadastro = f.precadastro === true;
   // o número da sorte nasce do pré-cadastro: sem ele, fica desligado
-  return { precadastro, numero_sorte: precadastro && f.numero_sorte === true };
+  return { precadastro, numero_sorte: precadastro && f.numero_sorte === true, roleta: rouletteConfig(f.roleta) };
 }
 
 export const LUCKY_MIN = 100000;
