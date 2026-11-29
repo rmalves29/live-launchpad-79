@@ -339,6 +339,8 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     extras.affiliate = aff ? { name: aff.name, code: aff.code, free_ship_min: aff.allow_free_shipping && aff.free_ship_min != null ? num(aff.free_ship_min) : null } : null;
     extras.now = nowIso;
     extras.features = await loadFeatures(tenant.id);
+    // Roleta: giros extras por produto (id do produto pai ou avulso -> giros por unidade). Falha = sem extras.
+    if ((extras.features as any)?.roleta?.enabled) extras.roulette_extra = await loadExtraSpins(tenant.id);
   return extras;
 }
 
@@ -527,6 +529,51 @@ async function loadFeatures(tenantId: string) {
   } catch {
     return liveFeatures(null);
   }
+}
+
+async function loadExtraSpins(tenantId: string): Promise<Record<string, number>> {
+  try {
+    const { data, error } = await sb.from('products').select('id, live_extra_spins')
+      .eq('tenant_id', tenantId).gt('live_extra_spins', 0).limit(2000);
+    if (error) return {};
+    const out: Record<string, number> = {};
+    for (const p of data || []) out[String(p.id)] = Math.max(0, Math.floor(num(p.live_extra_spins)));
+    // Variações herdam os giros do produto pai quando não têm valor próprio (mesma regra do SQL).
+    const parentIds = Object.keys(out).map(Number);
+    if (parentIds.length) {
+      const { data: kids } = await sb.from('products').select('id, parent_product_id')
+        .eq('tenant_id', tenantId).in('parent_product_id', parentIds).limit(5000);
+      for (const k of kids || []) if (!(String(k.id) in out)) out[String(k.id)] = out[String(k.parent_product_id)] || 0;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+// "Consultar meu prêmio": número do pedido + celular da compra. Devolve só os nomes dos prêmios sorteados.
+async function rouletteLookup(body: any, tenant: any, ip: string) {
+  const ipHash = ip && ip !== 'unknown' ? await sha256Hex(`${tenant.id}:${ip}`) : 'unknown';
+  if (!(await rateLimitOk(sb, `live-roulette-lookup:${ipHash}`, 10, 600))) {
+    return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
+  const orderId = Number(String(body.order_id ?? '').replace(/\D/g, ''));
+  const phone = normPhone(body.phone);
+  if (!Number.isSafeInteger(orderId) || orderId <= 0) return fail('Informe o número do pedido.', 'INVALID_ORDER');
+  if (phone.length < 10 || phone.length > 11) return fail('Informe o celular da compra com DDD.', 'INVALID_PHONE');
+  const { data: o } = await sb.from('orders').select('id, customer_phone, is_paid, is_cancelled, source')
+    .eq('tenant_id', tenant.id).eq('id', orderId).maybeSingle();
+  // Mesma resposta para "não existe" e "celular não bate": não revela pedidos de outras pessoas.
+  if (!o || o.source !== 'live_shop' || !phoneVariants(phone).includes(normPhone(o.customer_phone))) {
+    return fail('Não encontramos esse pedido com esse celular.', 'NOT_FOUND');
+  }
+  if (o.is_cancelled) return json({ ok: true, status: 'cancelled', prizes: [] });
+  if (!o.is_paid) return json({ ok: true, status: 'unpaid', prizes: [] });
+  // Completa giros que o gatilho do pagamento não conseguiu sortear (a função nunca duplica).
+  try { await sb.rpc('live_roulette_draw', { p_order_id: orderId }); } catch { /* segue com o que já existe */ }
+  const { data: rs } = await sb.from('live_roulette_results').select('spin_index, prize_name')
+    .eq('tenant_id', tenant.id).eq('order_id', orderId).order('spin_index', { ascending: true });
+  return json({ ok: true, status: 'paid', prizes: (rs || []).map((r: any) => r.prize_name) });
 }
 
 // Pré-cadastro na entrada da vitrine: um lead por celular por loja (novo envio atualiza).
@@ -1119,6 +1166,7 @@ Deno.serve(async (req) => {
       }
       case 'recognize': return await recognize(tenant, clientIp(req));
       case 'lead_register': return await leadRegister(body, tenant, clientIp(req));
+      case 'roulette_lookup': return await rouletteLookup(body, tenant, clientIp(req));
       case 'customer_lookup': return await customerLookup(body, tenant, clientIp(req));
       case 'customer_save': return await customerSave(body, tenant, clientIp(req));
       case 'coupon_check': return await couponCheck(body, tenant, aff);

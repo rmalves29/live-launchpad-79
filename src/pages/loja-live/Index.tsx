@@ -20,6 +20,7 @@ import { LiveProductsManager } from './LiveProductsManager';
 import { LiveOrdersManager } from './LiveOrdersManager';
 import { AffiliatesManager } from './AffiliatesManager';
 import { LiveLeadsManager } from './LiveLeadsManager';
+import { RouletteManager } from './RouletteManager';
 import { AlertTriangle, CalendarClock, CheckCircle2, Copy, ExternalLink, Store } from 'lucide-react';
 import { liveShopUrl } from '@/lib/live-shop';
 
@@ -215,6 +216,7 @@ export default function LojaDaLive() {
           <TabsTrigger value="link">Link e ajustes</TabsTrigger>
           <TabsTrigger value="products">Produtos</TabsTrigger>
           <TabsTrigger value="leads">Pré-cadastro</TabsTrigger>
+          <TabsTrigger value="roulette">Roleta</TabsTrigger>
           <TabsTrigger value="coupons">Cupons</TabsTrigger>
           <TabsTrigger value="gifts">Brindes</TabsTrigger>
           <TabsTrigger value="shipping">Frete</TabsTrigger>
@@ -360,6 +362,7 @@ export default function LojaDaLive() {
         </TabsContent>
 
         <TabsContent value="leads" className="mt-4"><LiveLeadsManager /></TabsContent>
+        <TabsContent value="roulette" className="mt-4"><RouletteManager /></TabsContent>
 
         <TabsContent value="coupons" className="mt-4">
           <p className="text-xs text-muted-foreground mb-3">Cupons criados aqui valem <b>somente na Loja da Live</b>. Eles não aparecem nem funcionam nas compras do bazar.</p>

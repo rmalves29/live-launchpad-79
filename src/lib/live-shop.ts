@@ -59,12 +59,15 @@ export interface LiveCatalogMeta {
   flashes?: Array<{ item: LiveProduct; price: number; ends_at: string; now: string }>;
   /** Liga/desliga dos recursos da vitrine (painel > Loja da Live). Ausente = tudo desligado. */
   features?: LiveFeatures;
+  /** Roleta: giros extras por unidade, por id do produto ou da variação. */
+  roulette_extra?: Record<string, number>;
 }
 
 export interface LiveFeatures {
   precadastro?: boolean;
   /** só vale com o pré-cadastro ligado */
   numero_sorte?: boolean;
+  roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
 }
 
 export interface LiveCustomer {

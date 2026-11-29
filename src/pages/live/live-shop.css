@@ -238,3 +238,20 @@
 .ls-root .lbx-cap small{font-size:12px;opacity:.75}
 @keyframes lbxin{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.ls-root .lbx{animation:none}.ls-root .lbx-stage img{transition:none!important}}
+
+/* Roleta da live */
+.ls-root .tag.spin{background:#fff4d6;color:#8a5a00}
+.ls-root .rtrail{margin:10px 16px 0;border-radius:12px;padding:10px 12px;background:linear-gradient(135deg,#2a1622,#3a1d2b);color:#fff}
+.ls-root .rtrail .rt-head{display:flex;gap:8px;align-items:center;font-size:14px}
+.ls-root .rtrail .rt-track{display:flex;list-style:none;margin:10px 0 0;padding:0;gap:4px;position:relative}
+.ls-root .rtrail .rt-track li{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;opacity:.75;position:relative}
+.ls-root .rtrail .rt-track li::before{content:"";position:absolute;top:10px;left:-50%;width:100%;height:3px;background:rgba(255,255,255,.25);z-index:0}
+.ls-root .rtrail .rt-track li:first-child::before{display:none}
+.ls-root .rtrail .rt-track li.on{opacity:1}
+.ls-root .rtrail .rt-track li.on::before{background:#ffb02e}
+.ls-root .rtrail .dot{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.6);display:grid;place-items:center;font-size:12px;font-weight:700;background:#2a1622;z-index:1}
+.ls-root .rtrail li.on .dot{background:#ffb02e;border-color:#ffb02e;color:#2a1622;animation:ls-pop .35s ease}
+.ls-root .rtrail .lb{font-weight:700}
+.ls-root .rtrail .rt-next{margin:8px 0 0;font-size:12px;opacity:.9}
+@keyframes ls-pop{0%{transform:scale(.6)}70%{transform:scale(1.15)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.ls-root .rtrail li.on .dot{animation:none}}
