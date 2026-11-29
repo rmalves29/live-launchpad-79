@@ -91,3 +91,38 @@ for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
     assert.equal(m.qtyPricingConfig({ free_ship: { enabled: true, min_items: 3, provider: 'melhor_envio', service_id: '1', service_name: 'PAC' } }).free_ship.enabled, true);
   });
 }
+
+for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
+  const P = [{ qty: 2, price: 199 }, { qty: 3, price: 179 }, { qty: 4, price: 165 }, { qty: 5, price: 159 }, { qty: 6, price: 149 }];
+  test(`${name}: valor por peça — config lê unit`, () => {
+    assert.equal(m.qtyPricingConfig({ enabled: true, unit: 'piece', tiers: P }).unit, 'piece');
+    assert.equal(m.qtyPricingConfig({ enabled: true, tiers: P }).unit, 'total');
+  });
+  test(`${name}: valor por peça — 2 a 6 peças, cada uma no preço da faixa`, () => {
+    for (const [n, unit] of [[2, 199], [3, 179], [4, 165], [5, 159], [6, 149]]) {
+      const lines = [L(242, n)];
+      const r = m.applyQtyTiers(lines, P, 'piece');
+      assert.equal(r.tier.qty, n);
+      assert.equal(r.units[0], unit);
+      assert.equal(total(lines, r), unit * n);
+    }
+  });
+  test(`${name}: valor por peça — 8 peças ficam todas na maior faixa`, () => {
+    const lines = [L(242, 5), L(219.9, 3)];
+    const r = m.applyQtyTiers(lines, P, 'piece');
+    assert.equal(r.tier.qty, 6);
+    assert.deepEqual(r.units, [149, 149]);
+    assert.equal(total(lines, r), 149 * 8);
+  });
+  test(`${name}: valor por peça — peça mais barata que a faixa fica com o próprio preço`, () => {
+    const lines = [L(242, 1), L(120, 1)];
+    const r = m.applyQtyTiers(lines, P, 'piece');
+    assert.deepEqual(r.units, [199, 120]);
+    assert.deepEqual(r.tiered, [true, false]);
+    assert.equal(r.saving, 43);
+  });
+  test(`${name}: valor por peça — 1 peça ou nada a economizar não aplica`, () => {
+    assert.equal(m.applyQtyTiers([L(242, 1)], P, 'piece').tier, null);
+    assert.equal(m.applyQtyTiers([L(100, 3)], P, 'piece').tier, null);
+  });
+}

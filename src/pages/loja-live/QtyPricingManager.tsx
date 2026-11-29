@@ -60,7 +60,7 @@ export function QtyPricingManager() {
     if (fs.enabled && (!(fs.min_items >= 1) || !fs.service_id)) { toast({ title: 'Para o frete grátis, informe a quantidade mínima e escolha a modalidade', variant: 'destructive' }); return; }
     setSaving(true);
     try {
-      await setFeature('qtd', { enabled: next.enabled, scope: next.scope, tiers, free_ship: fs });
+      await setFeature('qtd', { enabled: next.enabled, scope: next.scope, unit: next.unit, tiers, free_ship: fs });
       setCfg(next);
       toast({ title: 'Preço por quantidade salvo' });
     } catch (e: any) {
@@ -116,19 +116,29 @@ export function QtyPricingManager() {
           <div>
             <Label htmlFor="qt-on" className="text-base font-semibold">Preço por quantidade</Label>
             <p className="text-sm text-muted-foreground mt-1">
-              Ex.: "3 peças por R$ 99,90". Vale a maior faixa que couber no carrinho, uma vez, e as outras peças saem pelo preço normal.
-              A faixa cobre as peças mais caras e só entra quando sai mais barata que o preço normal.
+              {cfg.unit === 'piece'
+                ? 'Ex.: "2 peças a R$ 199 cada, 3 a R$ 179 cada". Vale a maior faixa que couber e ela pega todas as peças do carrinho; peça que já custa menos fica com o próprio preço.'
+                : 'Ex.: "3 peças por R$ 99,90". Vale a maior faixa que couber no carrinho, uma vez, e as outras peças saem pelo preço normal. A faixa cobre as peças mais caras e só entra quando sai mais barata que o preço normal.'}
             </p>
           </div>
           <Switch id="qt-on" checked={cfg.enabled} disabled={loading || saving} onCheckedChange={(on) => save({ ...cfg, enabled: on })} />
+        </div>
+
+        <div>
+          <Label htmlFor="qt-unit">O valor da faixa é</Label>
+          <select id="qt-unit" className="mt-1 w-full max-w-sm h-10 rounded-md border bg-background px-3 text-sm" value={cfg.unit}
+            onChange={(e) => setCfg({ ...cfg, unit: e.target.value === 'piece' ? 'piece' : 'total' })}>
+            <option value="total">Valor total do combo (ex.: 3 peças por R$ 99,90)</option>
+            <option value="piece">Valor por peça (ex.: 2 peças a R$ 199 cada)</option>
+          </select>
         </div>
 
         <div className="space-y-2">
           {rows.map((r, i) => (
             <div key={i} className="flex items-end gap-2">
               <div className="w-28"><Label htmlFor={`qt-q-${i}`}>Peças</Label><Input id={`qt-q-${i}`} className="mt-1" type="number" min={2} value={r.qty} onChange={(e) => setRows(rows.map((x, k) => (k === i ? { ...x, qty: e.target.value } : x)))} /></div>
-              <div className="w-36"><Label htmlFor={`qt-p-${i}`}>Valor total (R$)</Label><Input id={`qt-p-${i}`} className="mt-1" type="number" min={0} step="0.01" value={r.price} onChange={(e) => setRows(rows.map((x, k) => (k === i ? { ...x, price: e.target.value } : x)))} /></div>
-              <span className="text-sm text-muted-foreground pb-2">{Number(r.qty) >= 2 && Number(r.price) > 0 ? `${brl(Number(r.price) / Number(r.qty))} por peça` : ''}</span>
+              <div className="w-36"><Label htmlFor={`qt-p-${i}`}>{cfg.unit === 'piece' ? 'Valor por peça (R$)' : 'Valor total (R$)'}</Label><Input id={`qt-p-${i}`} className="mt-1" type="number" min={0} step="0.01" value={r.price} onChange={(e) => setRows(rows.map((x, k) => (k === i ? { ...x, price: e.target.value } : x)))} /></div>
+              <span className="text-sm text-muted-foreground pb-2">{Number(r.qty) >= 2 && Number(r.price) > 0 ? (cfg.unit === 'piece' ? `${brl(Number(r.price) * Number(r.qty))} no total` : `${brl(Number(r.price) / Number(r.qty))} por peça`) : ''}</span>
               <Button variant="ghost" size="icon" onClick={() => setRows(rows.filter((_, k) => k !== i))} aria-label="Remover faixa" disabled={rows.length === 1}><Trash2 className="w-4 h-4" /></Button>
             </div>
           ))}

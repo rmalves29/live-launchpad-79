@@ -800,7 +800,7 @@ function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Li
     });
   }
   if (!ctx.cfg.enabled) return;
-  const r = applyQtyTiers(rows.map((l, i) => ({ price: l.unit, qty: l.qty, eligible: i !== up?.index && !kitted.has(i) && qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers);
+  const r = applyQtyTiers(rows.map((l, i) => ({ price: l.unit, qty: l.qty, eligible: i !== up?.index && !kitted.has(i) && qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers, ctx.cfg.unit);
   if (!r.tier) return;
   rows.forEach((l, i) => {
     if (!r.tiered[i]) return;

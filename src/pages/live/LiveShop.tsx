@@ -12,7 +12,7 @@ import LeadGate from './LeadGate';
 import RouletteTrail from './RouletteTrail';
 import SocialProof from './SocialProof';
 import RouletteSpin from './RouletteSpin';
-import { applyQtyTiers, nextQtyTier } from '@/lib/live-qty-tiers';
+import { applyQtyTiers, nextQtyTier, qtyTierPrice } from '@/lib/live-qty-tiers';
 import { applyUpsell } from '@/lib/live-upsell';
 import { applyKits, kitProgress, type Kit } from '@/lib/live-kits';
 import KitBuilder, { type KitCard, type KitPick } from './KitBuilder';
@@ -501,7 +501,7 @@ export default function LiveShop() {
     ? baseLines.map((l, i) => (kitCalc.kitted[i] ? { ...l, price: kitCalc.units[i], was: l.was || l.price } : l))
     : baseLines), [baseLines, kitCalc]);
   const qtyCalc = useMemo(() => (qtdOn
-    ? applyQtyTiers(kitLines.map((l, i) => ({ price: l.price, qty: l.qty, eligible: i !== upsellCalc?.index && !kitCalc?.kitted[i] && (qtd!.scope === 'all' || qtyIds.has(Number(l.product_id))) })), qtd!.tiers)
+    ? applyQtyTiers(kitLines.map((l, i) => ({ price: l.price, qty: l.qty, eligible: i !== upsellCalc?.index && !kitCalc?.kitted[i] && (qtd!.scope === 'all' || qtyIds.has(Number(l.product_id))) })), qtd!.tiers, qtd!.unit)
     : null), [kitLines, kitCalc, upsellCalc, qtdOn, qtd, qtyIds]);
   const lines: CartLine[] = useMemo(() => (qtyCalc?.tier
     ? kitLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: l.was || l.price } : l))
@@ -1308,7 +1308,7 @@ export default function LiveShop() {
                     <span className="tag" key={b.name} style={{ background: b.color, color: b.text }}>{b.name}</span>
                   ))}
                   {qtyMinTier && (isQtyEligible(p.id) || p.variants.some((v) => isQtyEligible(v.id))) && (
-                    <span className="tag qty">Leve {qtyMinTier.qty} por {brl(qtyMinTier.price)}</span>
+                    <span className="tag qty">Leve {qtyMinTier.qty} por {qtyTierPrice(qtyMinTier, qtd!.unit, brl)}</span>
                   )}
                   {rouletteOn && (() => {
                     const ex = meta?.roulette_extra || {};
@@ -1450,8 +1450,8 @@ export default function LiveShop() {
                 ? <div className="bene qty" key={`p-${k.id}`} style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🧩 Falta{pr.missing > 1 ? 'm' : ''} {pr.missing} {pr.missing > 1 ? 'peças' : 'peça'} do {k.name}</div>
                 : null;
             })}
-            {qtyCalc?.tier && <div className="bene qty">🏷 {qtyCalc.tier.qty} peças por {brl(qtyCalc.tier.price)}: você economiza {brl(qtyCalc.saving)}</div>}
-            {qtyNext && <div className="bene qty" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🏷 Falta{qtyNext.missing > 1 ? 'm' : ''} {qtyNext.missing} {qtyNext.missing > 1 ? 'peças' : 'peça'} para levar {qtyNext.tier.qty} por {brl(qtyNext.tier.price)}</div>}
+            {qtyCalc?.tier && <div className="bene qty">🏷 {qtd!.unit === 'piece' && qtyCalc.eligibleQty > qtyCalc.tier.qty ? `${qtyCalc.eligibleQty} peças a ${brl(qtyCalc.tier.price)} cada` : `${qtyCalc.tier.qty} peças por ${qtyTierPrice(qtyCalc.tier, qtd!.unit, brl)}`}: você economiza {brl(qtyCalc.saving)}</div>}
+            {qtyNext && <div className="bene qty" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🏷 Falta{qtyNext.missing > 1 ? 'm' : ''} {qtyNext.missing} {qtyNext.missing > 1 ? 'peças' : 'peça'} para levar {qtyNext.tier.qty} por {qtyTierPrice(qtyNext.tier, qtd!.unit, brl)}</div>}
             {freeShip && (itemCount >= freeShip.min_items
               ? <div className="bene ship">🚚 Você ganhou frete grátis ({freeShip.service_name})!</div>
               : <div className="bene ship" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🚚 Falta{freeShip.min_items - itemCount > 1 ? 'm' : ''} {freeShip.min_items - itemCount} {freeShip.min_items - itemCount > 1 ? 'itens' : 'item'} para o frete grátis</div>)}
