@@ -68,6 +68,8 @@ export interface LiveCatalogMeta {
   upsell_item?: LiveProduct | null;
   /** "Mostrando agora": produto em destaque escolhido no painel (um por vez). */
   showing?: { item: LiveProduct; since: string | null } | null;
+  /** Selos dinâmicos por card (id do produto pai ou avulso); text = cor do texto já com contraste. */
+  badges?: Record<string, Array<{ name: string; color: string; text: string }>>;
 }
 
 export interface LiveFeatures {
@@ -87,6 +89,8 @@ export interface LiveFeatures {
   mostrando_agora?: { enabled: boolean };
   /** barra fixa do rodapé com total e "Você economiza" */
   barra_rodape?: { enabled: boolean };
+  /** selos dinâmicos e o automático "Mais vendido" */
+  selos?: { enabled: boolean; mais_vendido: boolean };
 }
 
 export interface LiveCustomer {

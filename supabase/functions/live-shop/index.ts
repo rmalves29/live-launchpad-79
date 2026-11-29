@@ -7,6 +7,7 @@ import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 import { rateLimitOk } from '../_shared/rate-limit.ts';
 import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
 import { buildProofs, socialProofConfig } from '../_shared/live-social-proof.ts';
+import { badgesConfig, bestSellers, cardBadges, makeBadge, type Badge } from '../_shared/live-badges.ts';
 import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-upsell.ts';
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
 
@@ -350,6 +351,9 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     // Upsell: card do produto da oferta (some se saiu da live ou zerou o estoque)
     const up = (extras.features as any)?.upsell as UpsellConfig | undefined;
     if (up?.enabled) extras.upsell_item = await loadUpsellItem(tenant.id, up.product_id, aff?.id);
+    // Selos dinâmicos: id do card (produto pai ou avulso) -> selos
+    const selos = (extras.features as any)?.selos;
+    if (selos?.enabled) extras.badges = await loadBadges(tenant.id, selos);
     // Mostrando agora: card do produto em destaque (some se saiu da live ou zerou o estoque)
     if ((extras.features as any)?.mostrando_agora?.enabled) {
       const sh = await loadShowing(tenant.id);
@@ -364,12 +368,13 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
 async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   const base = () => sb.from('products').select('updated_at', { count: 'exact' })
     .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0);
-  const [{ count }, { data: last }, offers, showing] = await Promise.all([
+  const [{ count }, { data: last }, offers, showing, bsig] = await Promise.all([
     sb.from('products').select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0),
     base().order('updated_at', { ascending: false }).limit(1),
     getActiveFlashes(tenant.id, aff?.id),
     loadShowing(tenant.id),
+    badgesSig(tenant.id),
   ]);
   // vitrine da afiliada: a escolha de produtos e a ordem dela também mudam a versão
   let affSig = '';
@@ -380,7 +385,7 @@ async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   }
   // as ofertas entram na versão: quando ela começa ou termina, a vitrine aberta recarrega sozinha
   // o produto "Mostrando agora" também: trocar o destaque no painel faz a vitrine aberta recarregar
-  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}`;
+  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}:b${bsig}`;
 }
 
 const CATALOG_COLS = 'id, code, name, price, promotional_price, stock, image_url, color, size, parent_product_id, is_live';
@@ -559,6 +564,70 @@ function featuredCoupon(raw: any): { enabled: boolean; code: string } {
   return { enabled: raw?.enabled === true && !!code, code };
 }
 
+// Selos dinâmicos: os da loja (lidos na hora) + "Mais vendido" (guardado 60 s por loja). Falha = sem selos.
+const bestCache = new Map<string, Entry<number[]>>();
+async function loadBestSellers(tenantId: string): Promise<number[]> {
+  return await cached(bestCache, tenantId, 60_000, async () => {
+    const since = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
+    const { data: orders, error } = await sb.from('orders').select('cart_id')
+      .eq('tenant_id', tenantId).eq('source', 'live_shop').eq('is_paid', true).eq('is_cancelled', false)
+      .gte('paid_at', since).order('paid_at', { ascending: false }).limit(1000);
+    if (error) throw error;
+    const cartIds = Array.from(new Set((orders || []).map((o: any) => o.cart_id).filter(Boolean)));
+    const items: Array<{ product_id: number; qty: number }> = [];
+    for (let i = 0; i < cartIds.length; i += 300) {
+      const { data } = await sb.from('cart_items').select('product_id, qty').in('cart_id', cartIds.slice(i, i + 300)).limit(10000);
+      for (const it of data || []) items.push({ product_id: Number(it.product_id), qty: num(it.qty) });
+    }
+    const ids = Array.from(new Set(items.map((i) => i.product_id)));
+    const parent = new Map<number, number | null>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const { data } = await sb.from('products').select('id, parent_product_id').eq('tenant_id', tenantId).in('id', ids.slice(i, i + 500));
+      for (const p of data || []) parent.set(Number(p.id), p.parent_product_id ? Number(p.parent_product_id) : null);
+    }
+    return bestSellers(items.filter((i) => parent.has(i.product_id)).map((i) => ({ ...i, parent_id: parent.get(i.product_id) ?? null })));
+  }).catch(() => []);
+}
+
+async function loadBadges(tenantId: string, cfg: { enabled: boolean; mais_vendido: boolean }): Promise<Record<string, Badge[]>> {
+  if (!cfg.enabled) return {};
+  try {
+    const [{ data: badges }, { data: links }, best] = await Promise.all([
+      sb.from('live_badges').select('id, name, color, sort').eq('tenant_id', tenantId).order('sort').order('created_at').limit(200),
+      sb.from('live_product_badges').select('product_id, badge_id').eq('tenant_id', tenantId).limit(5000),
+      cfg.mais_vendido ? loadBestSellers(tenantId) : Promise.resolve([] as number[]),
+    ]);
+    const byId = new Map<string, { b: Badge; sort: number }>();
+    (badges || []).forEach((r: any, i: number) => { const b = makeBadge(r.name, r.color); if (b) byId.set(r.id, { b, sort: i }); });
+    const manual = new Map<number, Array<{ b: Badge; sort: number }>>();
+    for (const l of links || []) {
+      const b = byId.get(l.badge_id);
+      if (!b) continue;
+      const id = Number(l.product_id);
+      manual.set(id, [...(manual.get(id) || []), b]);
+    }
+    const sorted = new Map<number, Badge[]>(Array.from(manual, ([id, list]) => [id, list.sort((a, b) => a.sort - b.sort).map((x) => x.b)]));
+    return cardBadges(sorted, best, cfg);
+  } catch {
+    return {};
+  }
+}
+
+// Assinatura dos selos para a versão do catálogo (trocar selo no painel recarrega as vitrines abertas).
+async function badgesSig(tenantId: string): Promise<string> {
+  try {
+    const [{ count }, { data: lastLink }, { data: lastBadge }, { count: nBadges }] = await Promise.all([
+      sb.from('live_product_badges').select('product_id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+      sb.from('live_product_badges').select('created_at').eq('tenant_id', tenantId).order('created_at', { ascending: false }).limit(1),
+      sb.from('live_badges').select('updated_at').eq('tenant_id', tenantId).order('updated_at', { ascending: false }).limit(1),
+      sb.from('live_badges').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+    ]);
+    return `${count ?? 0}.${lastLink?.[0]?.created_at || ''}.${nBadges ?? 0}.${lastBadge?.[0]?.updated_at || ''}`;
+  } catch {
+    return '';
+  }
+}
+
 // "Mostrando agora": produto em destaque escolhido no painel (live_shop_settings.showing_product_id). Falha = nenhum.
 async function loadShowing(tenantId: string): Promise<{ id: number; since: string | null } | null> {
   try {
@@ -574,9 +643,9 @@ async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
     const f = data?.features as any;
-    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell), mostrando_agora: { enabled: f?.mostrando_agora?.enabled === true }, barra_rodape: { enabled: f?.barra_rodape?.enabled === true } };
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell), mostrando_agora: { enabled: f?.mostrando_agora?.enabled === true }, barra_rodape: { enabled: f?.barra_rodape?.enabled === true }, selos: badgesConfig(f?.selos) };
   } catch {
-    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null), mostrando_agora: { enabled: false }, barra_rodape: { enabled: false } };
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null), mostrando_agora: { enabled: false }, barra_rodape: { enabled: false }, selos: badgesConfig(null) };
   }
 }
 
