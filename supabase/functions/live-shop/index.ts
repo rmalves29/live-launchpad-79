@@ -7,6 +7,7 @@ import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
 import { rateLimitOk } from '../_shared/rate-limit.ts';
 import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
 import { buildProofs, socialProofConfig } from '../_shared/live-social-proof.ts';
+import { applyKits, cleanKits, type Kit } from '../_shared/live-kits.ts';
 import { badgesConfig, bestSellers, cardBadges, makeBadge, type Badge } from '../_shared/live-badges.ts';
 import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-upsell.ts';
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
@@ -351,6 +352,8 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     // Upsell: card do produto da oferta (some se saiu da live ou zerou o estoque)
     const up = (extras.features as any)?.upsell as UpsellConfig | undefined;
     if (up?.enabled) extras.upsell_item = await loadUpsellItem(tenant.id, up.product_id, aff?.id);
+    // Kits com escolha das peças: regra (ids de modelos + variações) e os cards dos modelos que têm estoque na live
+    if ((extras.features as any)?.kits?.enabled) extras.kits = await loadKitCards(tenant.id, aff?.id);
     // Selos dinâmicos: id do card (produto pai ou avulso) -> selos
     const selos = (extras.features as any)?.selos;
     if (selos?.enabled) extras.badges = await loadBadges(tenant.id, selos);
@@ -368,13 +371,14 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
 async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   const base = () => sb.from('products').select('updated_at', { count: 'exact' })
     .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0);
-  const [{ count }, { data: last }, offers, showing, bsig] = await Promise.all([
+  const [{ count }, { data: last }, offers, showing, bsig, ksig] = await Promise.all([
     sb.from('products').select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0),
     base().order('updated_at', { ascending: false }).limit(1),
     getActiveFlashes(tenant.id, aff?.id),
     loadShowing(tenant.id),
     badgesSig(tenant.id),
+    kitsSig(tenant.id),
   ]);
   // vitrine da afiliada: a escolha de produtos e a ordem dela também mudam a versão
   let affSig = '';
@@ -385,7 +389,7 @@ async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   }
   // as ofertas entram na versão: quando ela começa ou termina, a vitrine aberta recarrega sozinha
   // o produto "Mostrando agora" também: trocar o destaque no painel faz a vitrine aberta recarregar
-  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}:b${bsig}`;
+  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}:b${bsig}:k${ksig}`;
 }
 
 const CATALOG_COLS = 'id, code, name, price, promotional_price, stock, image_url, color, size, parent_product_id, is_live';
@@ -643,9 +647,9 @@ async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
     const f = data?.features as any;
-    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell), mostrando_agora: { enabled: f?.mostrando_agora?.enabled === true }, barra_rodape: { enabled: f?.barra_rodape?.enabled === true }, selos: badgesConfig(f?.selos) };
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell), mostrando_agora: { enabled: f?.mostrando_agora?.enabled === true }, barra_rodape: { enabled: f?.barra_rodape?.enabled === true }, selos: badgesConfig(f?.selos), kits: { enabled: f?.kits?.enabled === true } };
   } catch {
-    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null), mostrando_agora: { enabled: false }, barra_rodape: { enabled: false }, selos: badgesConfig(null) };
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null), mostrando_agora: { enabled: false }, barra_rodape: { enabled: false }, selos: badgesConfig(null), kits: { enabled: false } };
   }
 }
 
@@ -687,12 +691,75 @@ async function loadQtyTierIds(tenantId: string): Promise<Set<number>> {
 }
 
 // Contexto do preço por quantidade para um pedido/cupom: config + ids elegíveis (só busca os ids no modo "selecionados").
-type PromoCtx = { cfg: QtyPricingConfig; ids: Set<number> | null; upsell: UpsellConfig };
+type PromoCtx = { cfg: QtyPricingConfig; ids: Set<number> | null; upsell: UpsellConfig; kits: Kit[] };
 async function qtyContext(tenantId: string): Promise<PromoCtx> {
   const f = await loadFeatures(tenantId);
   const cfg = f.qtd;
-  if (!cfg.enabled) return { cfg, ids: null, upsell: f.upsell };
-  return { cfg, ids: cfg.scope === 'selected' ? await loadQtyTierIds(tenantId) : null, upsell: f.upsell };
+  const kits = f.kits.enabled ? await loadKits(tenantId) : [];
+  if (!cfg.enabled) return { cfg, ids: null, upsell: f.upsell, kits };
+  return { cfg, ids: cfg.scope === 'selected' ? await loadQtyTierIds(tenantId) : null, upsell: f.upsell, kits };
+}
+
+// Kits ativos com os modelos (produto pai/avulso + variações deles). Falha (ex.: migração não rodada) = nenhum kit.
+async function loadKits(tenantId: string): Promise<Array<Kit & { base_ids?: number[] }>> {
+  try {
+    const { data: kits, error } = await sb.from('live_kits').select('id, name, pieces, price, sort')
+      .eq('tenant_id', tenantId).eq('is_active', true).order('sort').order('created_at').limit(20);
+    if (error || !kits?.length) return [];
+    const { data: links } = await sb.from('live_kit_products').select('kit_id, product_id').eq('tenant_id', tenantId).in('kit_id', kits.map((k: any) => k.id)).limit(5000);
+    const base = Array.from(new Set((links || []).map((l: any) => Number(l.product_id))));
+    const kids = new Map<number, number[]>();
+    for (let i = 0; i < base.length; i += 500) {
+      const { data } = await sb.from('products').select('id, parent_product_id').eq('tenant_id', tenantId).in('parent_product_id', base.slice(i, i + 500)).limit(5000);
+      for (const k of data || []) kids.set(Number(k.parent_product_id), [...(kids.get(Number(k.parent_product_id)) || []), Number(k.id)]);
+    }
+    const baseOf = (kitId: unknown) => (links || []).filter((l: any) => String(l.kit_id) === String(kitId)).map((l: any) => Number(l.product_id));
+    // product_ids = modelos + variações (é o que a regra usa); base_ids = só os modelos (para montar os cards da vitrine)
+    return cleanKits(kits.map((k: any) => ({ ...k, product_ids: baseOf(k.id).flatMap((id: number) => [id, ...(kids.get(id) || [])]) })))
+      .map((k) => ({ ...k, base_ids: baseOf(k.id) }));
+  } catch {
+    return [];
+  }
+}
+
+async function loadKitCards(tenantId: string, affId?: string | null) {
+  try {
+    const kits = await loadKits(tenantId);
+    if (!kits.length) return [];
+    const offers = await getActiveFlashes(tenantId, affId);
+    const out: any[] = [];
+    for (const k of kits) {
+      const base = (k.base_ids || []).slice(0, 200);
+      if (!base.length) continue;
+      const list = base.join(',');
+      const { data } = await sb.from('products').select(CATALOG_COLS)
+        .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+        .or(`id.in.(${list}),parent_product_id.in.(${list})`).range(0, 999);
+      const rows = data || [];
+      applyFlash(rows, offers);
+      const items = (await buildItems(rows, tenantId)).filter((i: any) => base.includes(Number(i.id)));
+      if (!items.length) continue;
+      out.push({ id: k.id, name: k.name, pieces: k.pieces, price: k.price, product_ids: k.product_ids, items });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// Assinatura dos kits para a versão do catálogo.
+async function kitsSig(tenantId: string): Promise<string> {
+  try {
+    const [{ data: lastKit }, { count: nKits }, { count: nLinks }, { data: lastLink }] = await Promise.all([
+      sb.from('live_kits').select('updated_at').eq('tenant_id', tenantId).order('updated_at', { ascending: false }).limit(1),
+      sb.from('live_kits').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+      sb.from('live_kit_products').select('kit_id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+      sb.from('live_kit_products').select('created_at').eq('tenant_id', tenantId).order('created_at', { ascending: false }).limit(1),
+    ]);
+    return `${nKits ?? 0}.${lastKit?.[0]?.updated_at || ''}.${nLinks ?? 0}.${lastLink?.[0]?.created_at || ''}`;
+  } catch {
+    return '';
+  }
 }
 
 // Aplica a faixa nas linhas do pedido: troca unit_price das peças da faixa e marca a linha como promocional
@@ -706,8 +773,19 @@ function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Li
     l.unit = up.unit;
     l.line = { unit_price: up.unit, qty: l.qty, promotional: true };
   }
+  // Kits: grupos completos de peças elegíveis ganham o preço do kit; a linha do upsell fica de fora
+  const kitted = new Set<number>();
+  if (ctx.kits.length) {
+    const k = applyKits(rows.map((l, i) => ({ product_id: l.p.id, parent_id: l.p.parent_product_id, price: l.unit, qty: l.qty, blocked: i === up?.index })), ctx.kits);
+    rows.forEach((l, i) => {
+      if (!k.kitted[i]) return;
+      kitted.add(i);
+      l.unit = k.units[i];
+      l.line = { unit_price: k.units[i], qty: l.qty, promotional: true };
+    });
+  }
   if (!ctx.cfg.enabled) return;
-  const r = applyQtyTiers(rows.map((l, i) => ({ price: l.unit, qty: l.qty, eligible: i !== up?.index && qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers);
+  const r = applyQtyTiers(rows.map((l, i) => ({ price: l.unit, qty: l.qty, eligible: i !== up?.index && !kitted.has(i) && qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers);
   if (!r.tier) return;
   rows.forEach((l, i) => {
     if (!r.tiered[i]) return;

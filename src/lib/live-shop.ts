@@ -70,6 +70,8 @@ export interface LiveCatalogMeta {
   showing?: { item: LiveProduct; since: string | null } | null;
   /** Selos dinâmicos por card (id do produto pai ou avulso); text = cor do texto já com contraste. */
   badges?: Record<string, Array<{ name: string; color: string; text: string }>>;
+  /** Kits com escolha das peças: regra (product_ids = modelos + variações) e cards dos modelos com estoque. */
+  kits?: Array<{ id: string; name: string; pieces: number; price: number; product_ids: number[]; items: LiveProduct[] }>;
 }
 
 export interface LiveFeatures {
@@ -91,6 +93,8 @@ export interface LiveFeatures {
   barra_rodape?: { enabled: boolean };
   /** selos dinâmicos e o automático "Mais vendido" */
   selos?: { enabled: boolean; mais_vendido: boolean };
+  /** kit com escolha das peças */
+  kits?: { enabled: boolean };
 }
 
 export interface LiveCustomer {
