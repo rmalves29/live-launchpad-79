@@ -31,6 +31,11 @@ const EMPTY_CUSTOMER: LiveCustomer = {
   name: '', phone: '', cpf: '', email: '', cep: '', street: '', number: '', complement: '', neighborhood: '', city: '', state: '',
 };
 
+// Juntar Pedidos no Mesmo Frete (mesmo texto do checkout). Nunca vem marcada sozinha: a cliente escolhe.
+const MERGE_SHIP_OPTION: ShippingOption = {
+  id: 'merge_order', name: 'Juntar com pedido anterior', company: 'Frete Grátis', price: 0, delivery_time: 'Mesmo envio do pedido anterior',
+};
+
 const mmss = (s: number) => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
 
 function readLS<T>(key: string, fallback: T): T {
@@ -174,6 +179,7 @@ export default function LiveShop() {
   const [shipId, setShipId] = useState<string>('');
   const [shipLoading, setShipLoading] = useState(false);
   const [shipNotice, setShipNotice] = useState('');
+  const [mergeOk, setMergeOk] = useState(false); // cliente tem pedido pago recente: pode juntar no mesmo frete
   const [pay, setPay] = useState<'pix' | 'card'>('pix');
   // "Pagar na retirada": caixinha marcada pela cliente (só existe com frete Retirada) e tela final desse caso
   const [pickupPay, setPickupPay] = useState(false);
@@ -599,7 +605,8 @@ export default function LiveShop() {
     if (meta?.affiliate?.free_ship_min != null) mins.push(meta.affiliate.free_ship_min);
     return mins.length ? Math.min(...mins) : null;
   }, [meta]);
-  const selectedShip = shipOptions.find((o) => o.id === shipId) || null;
+  const allShipOptions = mergeOk ? [MERGE_SHIP_OPTION, ...shipOptions] : shipOptions;
+  const selectedShip = allShipOptions.find((o) => o.id === shipId) || null;
   const shipIsPickup = !!selectedShip && (selectedShip.company === 'Retirada' || /retir/.test(String(selectedShip.name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')));
   const pickupAvailable = !!meta?.payment.pay_on_pickup && shipIsPickup;
   const pickupOn = pickupAvailable && pickupPay;
@@ -939,6 +946,16 @@ export default function LiveShop() {
   }
 
   const cepForShipping = customer?.cep || '';
+  const phoneForMerge = customer?.phone || '';
+  useEffect(() => {
+    setMergeOk(false);
+    if (screen !== 'checkout' || !meta || !phoneForMerge) return;
+    let alive = true;
+    liveApi('merge_check', slug, { phone: normalizeLocalPhone(phoneForMerge) })
+      .then((r: any) => { if (alive) setMergeOk(!!r?.eligible); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [screen, meta?.tenant.id, phoneForMerge, slug]);
   useEffect(() => {
     if (screen !== 'checkout' || !meta || !cepForShipping || lines.length === 0) {
       // sem o que cotar (ex.: o carrinho esvaziou no meio da consulta): não deixa "Calculando frete…" preso
@@ -954,7 +971,7 @@ export default function LiveShop() {
         // Pré-seleciona a transportadora mais barata; frete cadastrado pela loja (ex.: retirada grátis) só vale se a cliente escolher
         // ou se não houver transportadora.
         setShipId((prev) => {
-          if (options.some((o) => o.id === prev)) return prev;
+          if (prev === MERGE_SHIP_OPTION.id || options.some((o) => o.id === prev)) return prev;
           // entram as transportadoras e as entregas cadastradas pela loja (ex.: Log4, que fica grátis acima do mínimo);
           // retirada na loja nunca vem marcada sozinha
           const carriers = options.filter((o) => !String(o.id).startsWith('custom_') || (o as any).company === 'Envio');
@@ -1036,7 +1053,8 @@ export default function LiveShop() {
           },
           shippingCost: selectedShip.price, shippingData, total: payTotal.toString(),
           coupon_discount: order.coupon_discount || 0, coupon_code: order.coupon_code || null,
-          tenant_id: meta.tenant.id, tenant_slug: meta.tenant.slug, merge_observation: null,
+          tenant_id: meta.tenant.id, tenant_slug: meta.tenant.slug,
+          merge_observation: selectedShip.id === MERGE_SHIP_OPTION.id ? 'Cliente Possui outro Pedido' : null,
           payment_method: method, pix_discount: pixOff,
           return_to: 'live', // a volta do pagamento leva de novo à vitrine da live (onde a roleta abre)
         },
@@ -1518,9 +1536,9 @@ export default function LiveShop() {
           <div className="sec">
             <h3>Frete</h3>
             {shipLoading && <p className="note">Calculando frete…</p>}
-            {!shipLoading && shipOptions.length === 0 && <p className="note">Nenhuma opção de frete disponível para este CEP. Fale com a loja.</p>}
+            {!shipLoading && allShipOptions.length === 0 && <p className="note">Nenhuma opção de frete disponível para este CEP. Fale com a loja.</p>}
             {shipNotice && <p className="note" style={{ marginBottom: 8 }}>{shipNotice}</p>}
-            {shipOptions.map((o) => (
+            {allShipOptions.map((o) => (
               <button className="opt" key={o.id} role="radio" aria-checked={shipId === o.id} onClick={() => setShipId(o.id)} type="button">
                 <span className="dot" />
                 <span className="t"><b>{o.name}</b><small>{o.company} · {o.delivery_time}</small></span>

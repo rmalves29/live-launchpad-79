@@ -921,6 +921,26 @@ async function customerLookup(body: any, tenant: any, ip: string) {
   return json({ ok: true, found: true, complete, customer });
 }
 
+// Juntar Pedidos no Mesmo Frete: mesma regra do checkout (pedido pago, não cancelado, criado dentro do prazo da loja).
+async function mergeCheck(body: any, tenant: any, ip: string) {
+  const phone = normPhone(body.phone);
+  if (phone.length < 10 || phone.length > 11) return fail('Informe o celular com DDD.', 'INVALID_PHONE');
+  if (!(await lookupAllowed(sb, tenant.id, ip, cleanDeviceId(body.device_id), phone))) {
+    return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
+  // devolve 0 quando a loja desligou a opção
+  const { data: days, error: daysErr } = await sb.rpc('get_tenant_order_merge_days', { p_tenant_id: tenant.id });
+  if (daysErr) console.error('[live-shop] merge_check dias:', daysErr.message);
+  if (daysErr || num(days) <= 0) return json({ ok: true, eligible: false });
+  const since = new Date(Date.now() - num(days) * 86_400_000).toISOString();
+  const { data, error } = await sb.from('orders').select('id')
+    .eq('tenant_id', tenant.id).in('customer_phone', phoneVariants(phone))
+    .eq('is_paid', true).not('is_cancelled', 'is', true)
+    .gte('created_at', since).limit(1);
+  if (error) console.error('[live-shop] merge_check:', error.message);
+  return json({ ok: true, eligible: !!data?.length });
+}
+
 async function customerSave(body: any, tenant: any, ip: string) {
   const c = body.customer || {};
   const phone = normPhone(c.phone);
@@ -1470,6 +1490,7 @@ Deno.serve(async (req) => {
       case 'roulette_watch': return await rouletteLookup(body, tenant, clientIp(req), true);
       case 'customer_lookup': return await customerLookup(body, tenant, clientIp(req));
       case 'customer_save': return await customerSave(body, tenant, clientIp(req));
+      case 'merge_check': return await mergeCheck(body, tenant, clientIp(req));
       case 'coupon_check': return await couponCheck(body, tenant, aff);
       case 'reserve': return await reserve(body, tenant, aff);
       case 'create_order': return await createOrder(body, tenant, clientIp(req), aff);
