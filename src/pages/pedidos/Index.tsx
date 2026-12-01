@@ -27,6 +27,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { useAuth } from '@/hooks/useAuth';
 import { formatPhoneForDisplay, normalizeForStorage, normalizeForSending } from '@/lib/phone-utils';
 import { printMultipleThermalReceipts } from '@/components/ThermalReceipt';
+import * as XLSX from 'xlsx';
 
 // "Pagar na retirada": o cliente confirmou o pedido, mas o pagamento só acontece na loja.
 // Fica como alerta (amarelo, "Pago" em vermelho) até o dono marcar o pedido como pago.
@@ -1470,6 +1471,81 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       });
     };
 
+    // Planilha de produtos vendidos: uma linha por produto, respeitando os filtros da tela, ordenada pelo número do pedido.
+    const [exportingProducts, setExportingProducts] = useState(false);
+    const exportProductsXLSX = async () => {
+      const numberOf = (o: Order) => o.tenant_order_number || o.id;
+      const list = filteredOrders
+        .filter(o => filterPaid === 'cancelled' || !o.is_cancelled)
+        .sort((a, b) => numberOf(a) - numberOf(b));
+      if (list.length === 0) {
+        toast({ title: 'Aviso', description: 'Nenhum pedido para exportar com esses filtros', variant: 'destructive' });
+        return;
+      }
+      setExportingProducts(true);
+      try {
+        const cartIds = [...new Set(list.map(o => o.cart_id).filter(Boolean))] as number[];
+        const itemsByCart = new Map<number, any[]>();
+        for (let i = 0; i < cartIds.length; i += 200) {
+          const chunk = cartIds.slice(i, i + 200);
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabaseTenant.raw
+              .from('cart_items')
+              .select('id, cart_id, qty, unit_price, product_name, product_code, product:products!cart_items_product_id_fkey (name, code, color, size)')
+              .in('cart_id', chunk)
+              .order('id')
+              .range(from, from + 999);
+            if (error) throw error;
+            (data || []).forEach((item: any) => {
+              const current = itemsByCart.get(item.cart_id) || [];
+              current.push(item);
+              itemsByCart.set(item.cart_id, current);
+            });
+            if (!data || data.length < 1000) break;
+          }
+        }
+
+        const rows = list.flatMap(order => {
+          const base = {
+            'Pedido': numberOf(order),
+            'Cliente': displayCustomerName(order),
+            'Telefone': formatPhoneForDisplay(order.customer_phone),
+          };
+          const info = {
+            'Pago': order.is_paid ? 'Sim' : 'Não',
+            'Tipo': eventLabel(order.event_type),
+            'Data do pedido': String(order.event_date || '').slice(0, 10).split('-').reverse().join('/'),
+          };
+          const items = (order.cart_id && itemsByCart.get(order.cart_id)) || [];
+          if (items.length === 0) {
+            return [{ ...base, 'Código': '', 'Produto': '(pedido sem itens)', 'Quantidade': 0, 'Valor unitário': 0, ...info }];
+          }
+          return items.map((item: any) => ({
+            ...base,
+            'Código': item.product_code || item.product?.code || '',
+            'Produto': [item.product_name || item.product?.name || '', item.product?.color, item.product?.size].filter(Boolean).join(' - '),
+            'Quantidade': Number(item.qty || 0),
+            'Valor unitário': Number(item.unit_price || 0),
+            ...info,
+          }));
+        });
+
+        const sheet = XLSX.utils.json_to_sheet(rows, {
+          header: ['Pedido', 'Código', 'Produto', 'Quantidade', 'Valor unitário', 'Cliente', 'Telefone', 'Pago', 'Tipo', 'Data do pedido'],
+        });
+        sheet['!cols'] = [10, 14, 60, 11, 14, 32, 18, 6, 10, 14].map(wch => ({ wch }));
+        const book = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(book, sheet, 'Produtos vendidos');
+        XLSX.writeFile(book, `produtos_vendidos_${getBrasiliaDateISO()}.xlsx`);
+        toast({ title: 'Sucesso', description: `${rows.length} linhas de ${list.length} pedidos exportadas` });
+      } catch (error) {
+        console.error('Erro ao exportar produtos:', error);
+        toast({ title: 'Erro', description: 'Não foi possível exportar os produtos', variant: 'destructive' });
+      } finally {
+        setExportingProducts(false);
+      }
+    };
+
     const clearFilters = () => {
       setFilterPaid('all');
       setFilterEventType('all');
@@ -1711,6 +1787,17 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                 >
                   <Download className="h-4 w-4 mr-2 text-[#6b7280]" />
                   Exportar CSV
+                </Button>
+                <Button
+                  onClick={exportProductsXLSX}
+                  variant="outline"
+                  disabled={loading || loadingRest || exportingProducts}
+                  className="h-10 rounded-xl bg-white border-[#e5e7eb] text-[#374151] hover:bg-[#f9fafb] hover:text-[#111827] shadow-none font-medium"
+                >
+                  {exportingProducts
+                    ? <Loader2 className="h-4 w-4 mr-2 animate-spin text-[#6b7280]" />
+                    : <Package className="h-4 w-4 mr-2 text-[#6b7280]" />}
+                  Exportar Produtos
                 </Button>
               </div>
             </div>
