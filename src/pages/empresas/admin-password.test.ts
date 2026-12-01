@@ -1,25 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 import { generateAdminPassword } from './admin-password';
 
-describe('Generated administrator password', () => {
-  test('has exactly 12 characters', () => {
-    for (let index = 0; index < 100; index++) {
-      expect(generateAdminPassword()).toHaveLength(12);
+describe('Senha do administrador (padrão nome + 2 símbolos + 2 números)', () => {
+  test('usa o primeiro nome da responsável', () => {
+    for (let i = 0; i < 100; i++) {
+      expect(generateAdminPassword('Juliana Morbeck Saad', 'Carmelita Joias')).toMatch(/^Juliana[@#$%*+]{2}[0-9]{2}$/);
     }
   });
-  test('always includes uppercase, lowercase and a number', () => {
-    for (let index = 0; index < 100; index++) {
-      const password = generateAdminPassword();
-      expect(password).toMatch(/[A-Z]/);
-      expect(password).toMatch(/[a-z]/);
-      expect(password).toMatch(/[2-9]/);
+  test('sem responsável, usa o nome da loja', () => {
+    for (let i = 0; i < 100; i++) {
+      expect(generateAdminPassword('', 'Carmelita Joias')).toMatch(/^Carmelita[@#$%*+]{2}[0-9]{2}$/);
     }
   });
-  test('excludes ambiguous characters and symbols', () => {
-    for (let index = 0; index < 100; index++) {
-      const password = generateAdminPassword();
-      expect(password).not.toMatch(/[0Ool1I]/);
-      expect(password).toMatch(/^[A-Za-z2-9]+$/);
+  test('tira acento e deixa a inicial maiúscula', () => {
+    expect(generateAdminPassword('  ângela maria', '')).toMatch(/^Angela[@#$%*+]{2}[0-9]{2}$/);
+  });
+  test('sem nome nenhum, gera a senha aleatória de 12 caracteres', () => {
+    for (let i = 0; i < 100; i++) {
+      const p = generateAdminPassword();
+      expect(p).toHaveLength(12);
+      expect(p).toMatch(/^[A-Za-z2-9]+$/);
     }
   });
 });

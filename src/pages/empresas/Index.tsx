@@ -115,6 +115,8 @@ export default function EmpresasIndex() {
   const [formEmail, setFormEmail] = useState('');
   const [formAdminEmail, setFormAdminEmail] = useState('');
   const [formAdminPassword, setFormAdminPassword] = useState('');
+  // Senha no padrão nome + 2 símbolos + 2 números: acompanha o nome digitado até alguém editar a senha à mão.
+  const [passwordAuto, setPasswordAuto] = useState(true);
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [welcomeMessage, setWelcomeMessage] = useState<string | null>(null);
   const [welcomeCopied, setWelcomeCopied] = useState(false);
@@ -194,6 +196,13 @@ export default function EmpresasIndex() {
       logoInputRef.current.value = '';
     }
   };
+
+  // Padrão de senha: enquanto ninguém editar a senha à mão, ela acompanha o nome da responsável / da loja.
+  useEffect(() => {
+    if (editingTenant || !passwordAuto) return;
+    if (!formContactName.trim() && !formName.trim()) return;
+    setFormAdminPassword(generateAdminPassword(formContactName, formName));
+  }, [formContactName, formName, editingTenant, passwordAuto]);
 
   useEffect(() => {
     loadTenants();
@@ -310,6 +319,7 @@ export default function EmpresasIndex() {
       setFormLogoUrl(null);
       setFormAdminEmail('');
       setFormAdminPassword(generateAdminPassword());
+      setPasswordAuto(true);
       setFormContactName('');
       setFormContactPhone('');
       setFormInstagram('');
@@ -1012,12 +1022,12 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                         type={showAdminPassword ? 'text' : 'password'}
                         autoComplete="new-password"
                         value={formAdminPassword}
-                        onChange={(e) => setFormAdminPassword(e.target.value)}
+                        onChange={(e) => { setPasswordAuto(false); setFormAdminPassword(e.target.value); }}
                         placeholder={editingTenant ? "Deixe em branco para manter a atual" : "Senha de acesso"}
                         className="flex-1 min-w-32"
                       />
                       {!editingTenant && (
-                        <Button type="button" variant="outline" onClick={() => setFormAdminPassword(generateAdminPassword())}>
+                        <Button type="button" variant="outline" onClick={() => { setPasswordAuto(true); setFormAdminPassword(generateAdminPassword(formContactName, formName)); }}>
                           <RefreshCw className="h-4 w-4 mr-2" />
                           Gerar nova
                         </Button>
