@@ -15,6 +15,16 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// Conexão da Manuela/Jarvis: é nela que fica o admin token da uazapi usado para criar as conexões das lojas.
+const PLATFORM_UAZAPI_TENANT_ID = "a7a1e5c0-7a2c-4b6e-9a11-0a1a2b3c4d5e";
+
+/** Nome da instância na uazapi: o nome digitado pela loja + o começo do tenant_id (único). */
+export function instanceNameFor(name: unknown, tenantId: string): string {
+  const base = String(name || "loja").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "loja";
+  return `${base}-${String(tenantId).slice(0, 8)}`;
+}
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 }
@@ -48,6 +58,42 @@ Deno.serve(async (req) => {
       : null;
 
     switch (action) {
+      case "provision": {
+        // Conexão automática (02/12/2026): a loja digita um nome e clica em Gerar QR Code; o servidor cria a
+        // instância na uazapi com o admin token da plataforma (guardado na conexão da Manuela/Jarvis, nunca
+        // copiado para a loja), grava a conexão da loja, liga o webhook e já devolve o QR Code.
+        let conn = cfg;
+        if (!conn) {
+          const { data: platform } = await supabase.from("integration_whatsapp")
+            .select("uazapi_url, uazapi_admin_token").eq("tenant_id", PLATFORM_UAZAPI_TENANT_ID).maybeSingle();
+          if (!platform?.uazapi_url || !platform?.uazapi_admin_token) {
+            return json({ error: "Servidor de WhatsApp da plataforma não configurado. Fale com o suporte." }, 500);
+          }
+          const instName = instanceNameFor(body.name, tenant_id);
+          const created = await createInstance({ url: platform.uazapi_url, adminToken: platform.uazapi_admin_token }, instName,
+            String(body.name || instName).slice(0, 60));
+          if (!created.success || !created.token) return json({ error: created.error || "Falha ao criar a conexão" }, 500);
+          const payload = {
+            uazapi_url: String(platform.uazapi_url).replace(/\/+$/, ""),
+            uazapi_token: created.token,
+            provider: "uazapi",
+            is_active: true,
+            updated_at: new Date().toISOString(),
+          };
+          const { error: saveErr } = integration?.id
+            ? await supabase.from("integration_whatsapp").update(payload).eq("id", integration.id)
+            : await supabase.from("integration_whatsapp").insert({
+              tenant_id, ...payload, instance_name: instName, webhook_secret: crypto.randomUUID(),
+            });
+          if (saveErr) return json({ error: `Conexão criada, mas não foi possível salvar: ${saveErr.message}` }, 500);
+          conn = { url: payload.uazapi_url, token: created.token };
+          await setWebhook(conn, `${supabaseUrl}/functions/v1/uazapi-webhook`);
+        }
+        const qr = await connectInstance(conn, body.phone);
+        if (qr.error) return json({ error: qr.error }, 500);
+        return json({ success: true, created: !cfg, qrCode: qr.qrcode, pairCode: qr.paircode, status: qr.status });
+      }
+
       case "save_credentials": {
         const { uazapi_url, uazapi_token, uazapi_admin_token } = body;
         if (!uazapi_url || !uazapi_token) return json({ error: "uazapi_url e uazapi_token são obrigatórios" }, 400);
