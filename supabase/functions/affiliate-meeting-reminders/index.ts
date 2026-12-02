@@ -4,6 +4,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { formatBrt } from "../_shared/affiliate-agenda.ts";
 import { JARVIS_TENANT_ID } from "../_shared/jarvis-agenda.ts";
+import { getUazapiConfig, sendText } from "../_shared/uazapi-api.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -76,7 +77,23 @@ Deno.serve(async (req) => {
         : await send(l.whatsapp, `Olá, ${String(l.nome).split(" ")[0]}! Nossa reunião começa agora 🙂\nEntre por aqui: ${l.meeting_link}`);
       if (err) console.error("[reminders] link:", err); else links++;
     }
-    return new Response(JSON.stringify({ success: true, alerts, links }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    // 3) boas-vindas de empresa nova: link de pagamento 5 min depois do acesso (fila do tenant-welcome)
+    let welcomes = 0;
+    const { data: jobs } = await sb.from("tenant_welcome_jobs")
+      .update({ status: "enviando" })
+      .eq("status", "pendente").lte("send_after", iso(now))
+      .select("id, phone, message");
+    if (jobs?.length) {
+      const { cfg, error: cfgErr } = await getUazapiConfig(sb, JARVIS_TENANT_ID);
+      for (const j of jobs) {
+        const r = cfg ? await sendText(cfg, j.phone, j.message) : { success: false, error: cfgErr };
+        await sb.from("tenant_welcome_jobs").update(r.success
+          ? { status: "enviado", sent_at: iso(Date.now()), error: null }
+          : { status: "erro", error: String(r.error || "envio recusado").slice(0, 300) }).eq("id", j.id);
+        if (r.success) welcomes++; else console.error("[reminders] boas-vindas:", r.error);
+      }
+    }
+    return new Response(JSON.stringify({ success: true, alerts, links, welcomes }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
   } catch (e) {
     console.error("[reminders]", e);
     return new Response(JSON.stringify({ success: false, error: String(e) }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
