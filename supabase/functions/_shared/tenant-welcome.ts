@@ -1,5 +1,5 @@
 // Boas-vindas automáticas da nova empresa pelo WhatsApp da Manuela (01/12/2026).
-// Regras puras, testadas em tenant-welcome_test.ts.
+// Regras puras (senha no padrão, texto do link de pagamento, número com DDI).
 
 export const PAYMENT_DELAY_MS = 5 * 60 * 1000;
 

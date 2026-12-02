@@ -4,7 +4,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { formatBrt } from "../_shared/affiliate-agenda.ts";
 import { JARVIS_TENANT_ID } from "../_shared/jarvis-agenda.ts";
-import { getUazapiConfig, sendText } from "../_shared/uazapi-api.ts";
+import { sendByManuela } from "../_shared/manuela-send.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -83,15 +83,12 @@ Deno.serve(async (req) => {
       .update({ status: "enviando" })
       .eq("status", "pendente").lte("send_after", iso(now))
       .select("id, phone, message");
-    if (jobs?.length) {
-      const { cfg, error: cfgErr } = await getUazapiConfig(sb, JARVIS_TENANT_ID);
-      for (const j of jobs) {
-        const r = cfg ? await sendText(cfg, j.phone, j.message) : { success: false, error: cfgErr };
-        await sb.from("tenant_welcome_jobs").update(r.success
-          ? { status: "enviado", sent_at: iso(Date.now()), error: null }
-          : { status: "erro", error: String(r.error || "envio recusado").slice(0, 300) }).eq("id", j.id);
-        if (r.success) welcomes++; else console.error("[reminders] boas-vindas:", r.error);
-      }
+    for (const j of jobs || []) {
+      const err = await sendByManuela(sb, j.phone, j.message);
+      await sb.from("tenant_welcome_jobs").update(err
+        ? { status: "erro", error: err.slice(0, 300) }
+        : { status: "enviado", sent_at: iso(Date.now()), error: null }).eq("id", j.id);
+      if (err) console.error("[reminders] boas-vindas:", err); else welcomes++;
     }
     return new Response(JSON.stringify({ success: true, alerts, links, welcomes }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
   } catch (e) {

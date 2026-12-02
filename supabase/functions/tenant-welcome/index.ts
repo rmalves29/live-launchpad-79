@@ -7,8 +7,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { welcomeMessage } from "../_shared/tenant-onboarding.ts";
 import { getModulePlan } from "../_shared/plan-modules.ts";
-import { JARVIS_TENANT_ID } from "../_shared/jarvis-agenda.ts";
-import { getUazapiConfig, sendText } from "../_shared/uazapi-api.ts";
+import { sendByManuela as sendManuela } from "../_shared/manuela-send.ts";
 import { patternPassword, paymentMessage, PAYMENT_DELAY_MS, waNumber } from "../_shared/tenant-welcome.ts";
 
 const corsHeaders = {
@@ -23,12 +22,7 @@ const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const sb = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
 
-async function sendByManuela(phone: string, message: string): Promise<string | null> {
-  const { cfg, error } = await getUazapiConfig(sb, JARVIS_TENANT_ID);
-  if (!cfg) return `WhatsApp da Manuela indisponível: ${error}`;
-  const r = await sendText(cfg, phone, message);
-  return r.success ? null : (r.error || "envio recusado pelo WhatsApp");
-}
+const sendByManuela = (phone: string, message: string) => sendManuela(sb, phone, message);
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
