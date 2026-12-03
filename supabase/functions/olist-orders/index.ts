@@ -32,6 +32,8 @@ const digits = (v: unknown) => norm(v).replace(/\D/g, "");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_ATTEMPTS = 5;
 export const OLIST_ORDER_TAG = "Pedido Cartzy";
+// Lojas em que a transportadora vai sempre como Correios PAC/SEDEX (pedido do Rafael, 03/12/2026): Francisca Joias.
+const PAC_SEDEX_TENANTS = new Set(["9a5e66ab-bf83-4ef8-ba8b-cc21109755f6"]);
 const SETTINGS_COLS = "is_active, status, deposit_id, send_orders, auto_send, order_situacao, issue_invoice, invoice_model, sync_tracking, send_from, shipping_map, shipping_default, shipping_catalog, payment_map, update_contacts, auto_create_products";
 
 function validEmail(v: unknown): string {
@@ -213,13 +215,15 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
     const paid = num(order.total_amount) > 0 ? num(order.total_amount) : itemsTotal + frete.valor - num(order.coupon_discount);
     const adj = totalsAdjust(itemsTotal, frete.valor, paid);
     // transportador: ligação do painel > mesmo nome do serviço > padrão; frete grátis vai com a modalidade e valor 0
-    // Regra (03/12/2026): transportadora sempre Correios PAC ou SEDEX. Lista de formas da Olist carregada na hora se ainda não tiver.
+    // Regra (03/12/2026), só nas lojas de PAC_SEDEX_TENANTS: transportadora sempre Correios PAC ou SEDEX.
+    // Lista de formas da Olist carregada na hora se ainda não tiver.
+    const pacSedex = PAC_SEDEX_TENANTS.has(tenantId);
     let formasOlist: any[] = Array.isArray(cfg.shipping_catalog) ? cfg.shipping_catalog : [];
-    if (frete.nome && !formasOlist.length) {
+    if (pacSedex && frete.nome && !formasOlist.length) {
       const t = await loadTinyShipping(supabase, tenantId);
       if (t.formas.length) { formasOlist = t.formas; cfg.shipping_catalog = t.formas; await supabase.from("integration_olist").update({ shipping_catalog: t.formas }).eq("tenant_id", tenantId); }
     }
-    const transportador = pickCorreiosPacSedex(frete.nome, formasOlist)
+    const transportador = (pacSedex ? pickCorreiosPacSedex(frete.nome, formasOlist) : null)
       || pickTransportador(order, cleanShipMap(cfg.shipping_map), formasOlist,
         cfg.shipping_default && num(cfg.shipping_default.forma_envio_id) ? { forma_envio_id: num(cfg.shipping_default.forma_envio_id), forma_frete_id: num(cfg.shipping_default.forma_frete_id) || null } : null);
     // pagamento: forma de recebimento escolhida para o meio do pedido, com as parcelas

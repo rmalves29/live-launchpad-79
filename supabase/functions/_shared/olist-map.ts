@@ -87,7 +87,7 @@ export function pickCorreiosPacSedex(
   const ordered = [...formas].sort((a, b) => Number(/correio/.test(normName(b.nome))) - Number(/correio/.test(normName(a.nome))));
   for (const f of ordered) {
     const hit = (f.formasFrete || []).find((x) => normName(x.nome) === want)
-      || (f.formasFrete || []).find((x) => new RegExp(`(^|\\W)${want}(\\W|$)`).test(normName(x.nome)) && !(want === "sedex" && /10|12|hoje/.test(normName(x.nome))));
+      || (f.formasFrete || []).find((x) => new RegExp(`(^|\\W)${want}(\\W|$)`).test(normName(x.nome)) && !(want === "sedex" && /sedex\s*(10|12|hoje)/.test(normName(x.nome))));
     if (hit) return { formaEnvio: { id: f.id }, formaFrete: { id: hit.id }, fretePorConta: "R", via: "pac_sedex", servico };
   }
   return null;
