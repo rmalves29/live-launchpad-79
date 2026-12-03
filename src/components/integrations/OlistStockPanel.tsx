@@ -18,7 +18,7 @@ import { toast } from 'sonner';
 import { Loader2, Search, Download, RefreshCw, AlertTriangle, Warehouse } from 'lucide-react';
 
 type Deposit = { id: number; nome: string; padrao: boolean; desconsidera_saldo: boolean };
-type Row = { olist_id: number; sku: string; nome: string; preco: number; preco_promocional?: number; tipo: string; variacao: string; saldo: number; status: 'novo' | 'existe' | 'vinculado'; cartzy_id: number | null };
+type Row = { olist_id: number; sku: string; nome: string; preco: number; preco_promocional?: number; tipo: string; variacao: string; ativo?: boolean; saldo: number; status: 'novo' | 'existe' | 'vinculado'; cartzy_id: number | null };
 
 type SyncState = { mode: 'full' | 'incremental'; phase: 'stock' | 'products' | 'details' | 'done'; offset: number; stock_total: number; products_total: number; kept: number; error: string | null };
 type SyncInfo = { running: boolean; state: SyncState | null; rows: number };
@@ -37,6 +37,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
   const [progress, setProgress] = useState('');
   const [search, setSearch] = useState('');
   const [withZero, setWithZero] = useState(false); // trazer também os produtos sem estoque na Olist
+  const [withInactive, setWithInactive] = useState(false); // trazer também os produtos inativos na Olist
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [importing, setImporting] = useState(false);
@@ -245,7 +246,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
       setProgress('Lendo os produtos da Olist…');
       const list: Row[] = [];
       for (let off = 0, i = 0; i < MAX_LOOPS && !cancelRef.current; i++) {
-        const r = await call({ action: 'products_page', offset: off });
+        const r = await call({ action: 'products_page', offset: off, include_inactive: withInactive });
         if (i === 0 && Number(r.total) > BIG_CATALOG) {
           toast.error(`A conta tem ${Number(r.total).toLocaleString('pt-BR')} produtos: ler pelo navegador não termina (a Olist limita a 60 leituras por minuto). Use "Sincronizar em segundo plano".`);
           return;
@@ -313,7 +314,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
       let created = 0, linked = 0, failed = 0;
       const done = new Set<number>();
       for (const part of chunk(items, 40)) {
-        const r = await call({ action: 'import', sale_type: 'AMBOS', items: part.map((p) => ({ olist_id: p.olist_id, sku: p.sku, nome: p.nome, preco: p.preco, preco_promocional: p.preco_promocional ?? 0, saldo: p.saldo })) });
+        const r = await call({ action: 'import', sale_type: 'AMBOS', items: part.map((p) => ({ olist_id: p.olist_id, sku: p.sku, nome: p.nome, preco: p.preco, preco_promocional: p.preco_promocional ?? 0, saldo: p.saldo, ativo: p.ativo !== false })) });
         for (const x of r.results as any[]) {
           if (x.status === 'criado') { created++; done.add(x.olist_id); }
           else if (x.status === 'vinculado' || x.status === 'ja_vinculado') { linked++; done.add(x.olist_id); }
@@ -418,6 +419,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
             )}
             {!sync?.running && sync?.state?.error && <span className="text-sm text-destructive">{sync.state.error}</span>}
             <label className="flex items-center gap-2 text-sm"><Checkbox checked={withZero} onCheckedChange={(v) => setWithZero(v === true)} disabled={loading} />Trazer também produtos sem estoque</label>
+            <label className="flex items-center gap-2 text-sm"><Checkbox checked={withInactive} onCheckedChange={(v) => setWithInactive(v === true)} disabled={loading} />Incluir produtos inativos (entram inativos no Cartzy)</label>
             {rows.length > 0 && !loading && <Button variant="outline" onClick={applyStock}>Atualizar estoque no Cartzy</Button>}
             {!loading && <Button variant="outline" onClick={syncImages}>Buscar fotos dos produtos</Button>}
             {!loading && (

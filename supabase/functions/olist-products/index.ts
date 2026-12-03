@@ -215,7 +215,9 @@ Deno.serve(async (req) => {
     // ---------------- produtos (uma página) ----------------
     if (action === "products_page") {
       const offset = Math.max(0, Math.floor(num(body.offset)));
-      const r = await olistRequest(supabase, tenantId, "GET", `/produtos?limit=${PAGE}&offset=${offset}&situacao=A`);
+      // só ativos (padrão); com "Incluir produtos inativos" vem também os inativos (excluídos nunca)
+      const situacao = body.include_inactive === true ? "" : "&situacao=A";
+      const r = await olistRequest(supabase, tenantId, "GET", `/produtos?limit=${PAGE}&offset=${offset}${situacao}`);
       if (!r.ok) return json({ success: false, status: r.status, error: olistErrorMessage(r.status, r.data, "os produtos") });
       const itens: any[] = r.data?.itens || [];
       const rows = itens.map((p) => ({
@@ -226,7 +228,9 @@ Deno.serve(async (req) => {
         preco_promocional: promoOf(p.precos?.precoPromocional, p.precos?.preco),
         tipo: norm(p.tipo),               // K kit, S simples, V com variações, F fabricado, M matéria-prima
         variacao: norm(p.tipoVariacao),   // N normal, P pai (sem estoque próprio), V variação
+        ativo: norm(p.situacao) !== "I",
       }));
+      if (body.include_inactive === true) { const keep = rows.filter((_, k) => norm(itens[k]?.situacao) !== "E"); rows.length = 0; rows.push(...keep); }
       const total = num(r.data?.paginacao?.total);
       return json({ success: true, rows, offset, has_more: itens.length >= PAGE && (total ? offset + PAGE < total : true), total });
     }
@@ -314,7 +318,7 @@ Deno.serve(async (req) => {
     // ---------------- importação ----------------
     if (action === "import") {
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 100)
-        .map((i: any) => ({ olist_id: num(i?.olist_id), sku: norm(i?.sku), nome: norm(i?.nome), preco: num(i?.preco), promo: promoOf(i?.preco_promocional, i?.preco), saldo: Math.max(0, Math.floor(num(i?.saldo))) }))
+        .map((i: any) => ({ olist_id: num(i?.olist_id), sku: norm(i?.sku), nome: norm(i?.nome), preco: num(i?.preco), promo: promoOf(i?.preco_promocional, i?.preco), saldo: Math.max(0, Math.floor(num(i?.saldo))), ativo: i?.ativo !== false }))
         .filter((i: any) => i.olist_id > 0 && i.nome);
       if (!items.length) return json({ success: false, error: "Nenhum produto selecionado." });
       const saleType = ["BAZAR", "LIVE", "AMBOS"].includes(norm(body.sale_type)) ? norm(body.sale_type) : "AMBOS";
@@ -393,7 +397,7 @@ Deno.serve(async (req) => {
             }
           }
           const { data: novo, error } = await insertWithFreshCode(supabase, nextCode, {
-            tenant_id: tenantId, name: i.nome.slice(0, 200), price: i.preco, promotional_price: i.promo > 0 ? i.promo : null, stock: i.saldo, is_active: true,
+            tenant_id: tenantId, name: i.nome.slice(0, 200), price: i.preco, promotional_price: i.promo > 0 ? i.promo : null, stock: i.saldo, is_active: i.ativo,
             sale_type: saleType, olist_product_id: i.olist_id, sku_erp: i.sku || null,
           });
           if (error || !novo) results.push({ olist_id: i.olist_id, status: "erro", error: error?.message || "Falha ao criar o produto" });
