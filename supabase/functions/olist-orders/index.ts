@@ -31,6 +31,7 @@ const norm = (v: unknown) => String(v ?? "").trim();
 const digits = (v: unknown) => norm(v).replace(/\D/g, "");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_ATTEMPTS = 5;
+export const OLIST_ORDER_TAG = "Pedido Cartzy";
 const SETTINGS_COLS = "is_active, status, deposit_id, send_orders, auto_send, order_situacao, issue_invoice, invoice_model, sync_tracking, send_from, shipping_map, shipping_default, shipping_catalog, payment_map, update_contacts, auto_create_products";
 
 function validEmail(v: unknown): string {
@@ -254,6 +255,9 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
       olist_order_id: r.data.id, olist_order_number: norm(r.data.numeroPedido), olist_sync_status: "synced", olist_sync_error: null,
       olist_attempts: attempts, olist_last_attempt_at: new Date().toISOString(),
     }).eq("id", orderId);
+    // Marcador "Pedido Cartzy" em todo pedido enviado (todas as lojas). Se a Olist recusar, o pedido segue enviado.
+    const tag = await olistRequest(supabase, tenantId, "POST", `/pedidos/${r.data.id}/marcadores`, [{ descricao: OLIST_ORDER_TAG }], 1);
+    if (!tag.ok) console.warn(`[olist-orders] marcador não aplicado no pedido ${orderId}:`, JSON.stringify(tag.data).slice(0, 200));
     return { ok: true, olist_order_id: Number(r.data.id) };
   } catch (e) {
     const msg = (e as Error).message || "Erro inesperado";
