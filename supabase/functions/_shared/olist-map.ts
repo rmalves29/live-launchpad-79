@@ -73,6 +73,26 @@ export function pickTransportador(
   return null;
 }
 
+/** Regra do Rafael (03/12/2026): na Olist a transportadora é sempre Correios, só PAC ou SEDEX.
+ *  SEDEX quando o frete do Cartzy fala em Sedex; PAC em todos os outros (frete grátis e transportadoras incluídos).
+ *  Retirada na loja não leva transportadora. Sem Correios/PAC/SEDEX cadastrados na Olist, devolve null. */
+export function pickCorreiosPacSedex(
+  freightName: unknown,
+  formas: TinyForma[],
+): { formaEnvio: { id: number }; formaFrete: { id: number }; fretePorConta: "R"; via: "pac_sedex"; servico: "PAC" | "SEDEX" } | null {
+  const nome = normName(clean(freightName));
+  if (!nome || /retirad|retirar|pickup|buscar na loja/.test(nome)) return null;
+  const servico: "PAC" | "SEDEX" = /sedex/.test(nome) ? "SEDEX" : "PAC";
+  const want = normName(servico);
+  const ordered = [...formas].sort((a, b) => Number(/correio/.test(normName(b.nome))) - Number(/correio/.test(normName(a.nome))));
+  for (const f of ordered) {
+    const hit = (f.formasFrete || []).find((x) => normName(x.nome) === want)
+      || (f.formasFrete || []).find((x) => new RegExp(`(^|\\W)${want}(\\W|$)`).test(normName(x.nome)) && !(want === "sedex" && /10|12|hoje/.test(normName(x.nome))));
+    if (hit) return { formaEnvio: { id: f.id }, formaFrete: { id: hit.id }, fretePorConta: "R", via: "pac_sedex", servico };
+  }
+  return null;
+}
+
 // ------------------------------ pagamento ------------------------------
 export type PayMap = Partial<Record<"pix" | "credit_card" | "debit_card" | "boleto" | "other", number>>;
 

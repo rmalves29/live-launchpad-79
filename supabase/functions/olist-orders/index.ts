@@ -15,7 +15,7 @@ import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
 import { olistRequest, olistErrorMessage } from "../_shared/olist.ts";
 import {
-  addressDiffers, buildParcelas, cleanPayMap, cleanShipMap, formaRecebimentoFor, freightKey, parseFreightNote, pickTransportador, serviceName, totalsAdjust,
+  addressDiffers, buildParcelas, cleanPayMap, cleanShipMap, formaRecebimentoFor, freightKey, parseFreightNote, pickCorreiosPacSedex, pickTransportador, serviceName, totalsAdjust,
 } from "../_shared/olist-map.ts";
 import { linkOrCreateOlistProduct, loadTinyShipping } from "../_shared/olist-push.ts";
 
@@ -213,8 +213,15 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
     const paid = num(order.total_amount) > 0 ? num(order.total_amount) : itemsTotal + frete.valor - num(order.coupon_discount);
     const adj = totalsAdjust(itemsTotal, frete.valor, paid);
     // transportador: ligação do painel > mesmo nome do serviço > padrão; frete grátis vai com a modalidade e valor 0
-    const transportador = pickTransportador(order, cleanShipMap(cfg.shipping_map), Array.isArray(cfg.shipping_catalog) ? cfg.shipping_catalog : [],
-      cfg.shipping_default && num(cfg.shipping_default.forma_envio_id) ? { forma_envio_id: num(cfg.shipping_default.forma_envio_id), forma_frete_id: num(cfg.shipping_default.forma_frete_id) || null } : null);
+    // Regra (03/12/2026): transportadora sempre Correios PAC ou SEDEX. Lista de formas da Olist carregada na hora se ainda não tiver.
+    let formasOlist: any[] = Array.isArray(cfg.shipping_catalog) ? cfg.shipping_catalog : [];
+    if (frete.nome && !formasOlist.length) {
+      const t = await loadTinyShipping(supabase, tenantId);
+      if (t.formas.length) { formasOlist = t.formas; cfg.shipping_catalog = t.formas; await supabase.from("integration_olist").update({ shipping_catalog: t.formas }).eq("tenant_id", tenantId); }
+    }
+    const transportador = pickCorreiosPacSedex(frete.nome, formasOlist)
+      || pickTransportador(order, cleanShipMap(cfg.shipping_map), formasOlist,
+        cfg.shipping_default && num(cfg.shipping_default.forma_envio_id) ? { forma_envio_id: num(cfg.shipping_default.forma_envio_id), forma_frete_id: num(cfg.shipping_default.forma_frete_id) || null } : null);
     // pagamento: forma de recebimento escolhida para o meio do pedido, com as parcelas
     const formaId = formaRecebimentoFor(order.payment_method, cleanPayMap(cfg.payment_map));
     const dataPedido = new Date(order.paid_at || order.created_at || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
