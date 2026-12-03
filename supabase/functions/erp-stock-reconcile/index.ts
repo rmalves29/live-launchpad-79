@@ -19,6 +19,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { blingGet, depositBalances, effectiveDepositId, pendingQty, touchErpState, validToken } from "../_shared/bling-product-sync.ts";
 import { olistRequest } from "../_shared/olist.ts";
+import { depositSaldo, stockDepositIds } from "../_shared/olist-map.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -154,8 +155,8 @@ async function reconcileOlist(ctx: Ctx, integ: any): Promise<Record<string, any>
     if (!r.ok) return { cursor: String(offset), changes_last_run: changed, linked_last_run: linked, deposit_source: depSource, last_error: `A Olist respondeu ${r.status} ao ler o estoque.` };
     const itens: any[] = r.data?.itens || [];
     const rows = itens.map((i) => {
-      const d = (i.depositos || []).find((x: any) => num(x.id) === depId);
-      return { olist_id: num(i.idProduto), sku: norm(i.sku), saldo: d ? Math.max(0, Math.floor(num(d.disponivel ?? d.saldo))) : null };
+      // multiempresas: soma o principal + os depósitos extras marcados na integração
+      return { olist_id: num(i.idProduto), sku: norm(i.sku), saldo: depositSaldo(i.depositos, stockDepositIds(depId, integ.extra_deposit_ids)) };
     }).filter((x) => x.olist_id > 0 && x.saldo !== null);
     const res = await matchAndApply(ctx, rows.map((x) => ({ ext: x.olist_id, sku: x.sku, saldo: x.saldo as number })), "olist_product_id");
     changed += res.changed; linked += res.linked;
@@ -262,7 +263,7 @@ async function loadIntegrations(supabase: any, only?: { tenant_id: string; erp?:
     for (const i of (await q).data || []) jobs.push({ tenantId: i.tenant_id, erp: "bling", integ: i });
   }
   if (want("olist")) {
-    let q = supabase.from("integration_olist").select("tenant_id, deposit_id, is_active").eq("is_active", true);
+    let q = supabase.from("integration_olist").select("tenant_id, deposit_id, extra_deposit_ids, is_active").eq("is_active", true);
     if (only) q = q.eq("tenant_id", only.tenant_id);
     for (const i of (await q).data || []) jobs.push({ tenantId: i.tenant_id, erp: "olist", integ: i });
   }

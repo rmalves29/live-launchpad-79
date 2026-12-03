@@ -20,6 +20,7 @@ import { makeProductCodeAllocator, insertWithFreshCode } from "../_shared/next-p
 import { olistRequest, olistErrorMessage } from "../_shared/olist.ts";
 import { variationFromGrade } from "../_shared/variation.ts";
 import { runCatalogSync, newSyncState } from "../_shared/olist-catalog-sync.ts";
+import { depositSaldo, stockDepositIds } from "../_shared/olist-map.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -97,7 +98,7 @@ Deno.serve(async (req) => {
 
     const { data: integ } = await supabase
       .from("integration_olist")
-      .select("is_active, status, deposit_id, deposit_name")
+      .select("is_active, status, deposit_id, deposit_name, extra_deposit_ids")
       .eq("tenant_id", tenantId)
       .maybeSingle();
     if (!integ?.is_active) return json({ success: false, error: "A Olist não está conectada para esta empresa. Autorize em Integrações > Olist ERP." });
@@ -110,6 +111,7 @@ Deno.serve(async (req) => {
       if (curErr) return json({ success: false, error: "O banco ainda não recebeu a atualização da sincronização em segundo plano. Publique o sistema e tente de novo." });
       if (cur?.catalog_sync_running) return json({ success: true, already_running: true, state: cur.catalog_sync });
       const state = newSyncState(Number(integ.deposit_id), cur?.catalog_sync || null, cur?.last_catalog_sync_at || null, body.full === true);
+      state.extra_deposit_ids = stockDepositIds(0, integ.extra_deposit_ids);
       await supabase.from("integration_olist")
         .update({ catalog_sync: state, catalog_sync_running: true, catalog_sync_lock_at: null, catalog_sync_last_at: null }).eq("tenant_id", tenantId);
       return json({ success: true, state });
@@ -137,7 +139,48 @@ Deno.serve(async (req) => {
         success: true,
         deposits: lista.map((d) => ({ id: num(d.id), nome: norm(d.descricao), padrao: !!d.padrao, desconsidera_saldo: !!d.desconsideraSaldo })),
         selected: integ.deposit_id ? { id: Number(integ.deposit_id), nome: integ.deposit_name } : null,
+        extra_ids: stockDepositIds(0, integ.extra_deposit_ids),
       });
+    }
+
+    // Multiempresas (03/12/2026): depósitos extras cujo disponível soma no estoque do Cartzy (o principal sempre conta).
+    if (action === "set_extra_deposits") {
+      const want = stockDepositIds(0, body.deposit_ids).filter((id) => id !== Number(integ.deposit_id)).slice(0, 20);
+      if (want.length) {
+        const r = await olistRequest(supabase, tenantId, "GET", "/depositos");
+        if (!r.ok) return json({ success: false, status: r.status, error: olistErrorMessage(r.status, r.data, "os depósitos") });
+        const lista: any[] = Array.isArray(r.data) ? r.data : r.data?.itens || r.data?.data || [];
+        const known = new Set(lista.map((d) => num(d.id)));
+        const unknown = want.filter((id) => !known.has(id));
+        if (unknown.length) return json({ success: false, error: `Depósito(s) que não existem na Olist: ${unknown.join(", ")}` });
+      }
+      const { error } = await supabase.from("integration_olist").update({ extra_deposit_ids: want }).eq("tenant_id", tenantId);
+      if (error) return json({ success: false, error: "O banco ainda não recebeu a atualização dos depósitos extras. Publique o sistema e tente de novo." });
+      return json({ success: true, extra_ids: want });
+    }
+
+    // Localização do produto na Olist (campo "Localização" do estoque) -> products.location, para o romaneio.
+    // Lê o detalhe de cada produto ligado; primeiro os nunca lidos, depois os mais antigos. Até 40 por chamada.
+    if (action === "sync_locations") {
+      const { data: prods, error: pErr } = await supabase.from("products").select("id, olist_product_id")
+        .eq("tenant_id", tenantId).not("olist_product_id", "is", null)
+        .order("location_synced_at", { ascending: true, nullsFirst: true }).limit(40);
+      if (pErr) return json({ success: false, error: "O banco ainda não recebeu o campo de localização. Publique o sistema e tente de novo." });
+      let updated = 0, read = 0, failed = 0; let lastError = "";
+      const started = Date.now();
+      for (const p of prods || []) {
+        if (Date.now() - started > 45_000) break;
+        const r = await olistRequest(supabase, tenantId, "GET", `/produtos/${num(p.olist_product_id)}`, undefined, 2);
+        await sleep(300);
+        if (!r.ok) { failed++; lastError = olistErrorMessage(r.status, r.data, "o produto"); if (r.status === 401 || r.status === 403) break; continue; }
+        read++;
+        const loc = norm(r.data?.estoque?.localizacao).slice(0, 120) || null;
+        const { error } = await supabase.from("products").update({ location: loc, location_synced_at: new Date().toISOString() }).eq("id", p.id).eq("tenant_id", tenantId);
+        if (!error && loc) updated++;
+      }
+      const { count: pending } = await supabase.from("products").select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId).not("olist_product_id", "is", null).is("location_synced_at", null);
+      return json({ success: failed === 0 || read > 0, read, updated, failed, pending: pending ?? 0, error: lastError || undefined });
     }
 
     if (action === "set_deposit") {
@@ -161,9 +204,8 @@ Deno.serve(async (req) => {
       const itens: any[] = r.data?.itens || [];
       const dep = Number(integ.deposit_id);
       const rows = itens.map((i) => {
-        const d = (i.depositos || []).find((x: any) => num(x.id) === dep);
-        // "disponivel" já desconta o reservado; se faltar, usa o saldo
-        const saldo = d ? (d.disponivel ?? d.saldo) : 0;
+        // "disponivel" já desconta o reservado; soma o principal + os depósitos extras (multiempresas)
+        const saldo = depositSaldo(i.depositos, stockDepositIds(dep, integ.extra_deposit_ids)) ?? 0;
         return { olist_id: num(i.idProduto), sku: norm(i.sku), nome: norm(i.nome), saldo: Math.max(0, Math.floor(num(saldo))) };
       });
       const total = num(r.data?.paginacao?.total);

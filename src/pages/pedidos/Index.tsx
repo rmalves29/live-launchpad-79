@@ -154,7 +154,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
               code,
               image_url,
               color,
-              size
+              size,
+              location
             )
           `)
           .eq('cart_id', order.cart_id)
@@ -1081,7 +1082,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                   code,
                   image_url,
                   color,
-                  size
+                  size,
+                  location
                 )
               `)
               .in('cart_id', cartIds)
@@ -1491,7 +1493,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           for (let from = 0; ; from += 1000) {
             const { data, error } = await supabaseTenant.raw
               .from('cart_items')
-              .select('id, cart_id, qty, unit_price, product_name, product_code, product:products!cart_items_product_id_fkey (name, code, color, size)')
+              .select('id, cart_id, qty, unit_price, product_name, product_code, product:products!cart_items_product_id_fkey (name, code, color, size, location)')
               .in('cart_id', chunk)
               .order('id')
               .range(from, from + 999);

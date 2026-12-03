@@ -7,6 +7,7 @@
 // A Olist só é LIDA aqui.
 // deno-lint-ignore-file no-explicit-any
 import { olistRequest, olistErrorMessage } from "./olist.ts";
+import { depositSaldo, stockDepositIds } from "./olist-map.ts";
 
 export const PAGE = 100;
 export const REQ_BUDGET = 45; // abaixo dos 60/min da Olist, deixando folga para a tela e para os pedidos
@@ -20,6 +21,7 @@ export type SyncState = {
   started_at: string;
   since: string | null;
   deposit_id: number;
+  extra_deposit_ids?: number[];
   stock_total: number;
   products_total: number;
   kept: number;
@@ -84,8 +86,7 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
       const itens: any[] = r.data?.itens || [];
       const total = num(r.data?.paginacao?.total);
       const stock = itens.map((i) => {
-        const d = (i.depositos || []).find((x: any) => num(x.id) === Number(st.deposit_id));
-        const saldo = d ? (d.disponivel ?? d.saldo) : 0;
+        const saldo = depositSaldo(i.depositos, stockDepositIds(st.deposit_id, st.extra_deposit_ids)) ?? 0;
         return { olist_id: num(i.idProduto), sku: norm(i.sku), nome: norm(i.nome), saldo: Math.max(0, Math.floor(num(saldo))) };
       }).filter((x) => x.olist_id > 0);
       const ids = stock.map((x) => x.olist_id);

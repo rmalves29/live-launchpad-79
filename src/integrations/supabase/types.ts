@@ -3116,6 +3116,7 @@ export type Database = {
           tenant_id: string
           token_expires_at: string | null
           updated_at: string
+          extra_deposit_ids: number[]
         }
         Insert: {
           access_token?: string | null
@@ -3154,6 +3155,7 @@ export type Database = {
           tenant_id: string
           token_expires_at?: string | null
           updated_at?: string
+          extra_deposit_ids?: number[]
         }
         Update: {
           access_token?: string | null
@@ -3192,6 +3194,7 @@ export type Database = {
           tenant_id?: string
           token_expires_at?: string | null
           updated_at?: string
+          extra_deposit_ids?: number[]
         }
         Relationships: [
           {
@@ -5164,6 +5167,8 @@ export type Database = {
           stock: number
           tenant_id: string
           updated_at: string | null
+          location: string | null
+          location_synced_at: string | null
         }
         Insert: {
           bagy_product_id?: number | null
@@ -5192,6 +5197,8 @@ export type Database = {
           stock?: number
           tenant_id: string
           updated_at?: string | null
+          location?: string | null
+          location_synced_at?: string | null
         }
         Update: {
           bagy_product_id?: number | null
@@ -5220,6 +5227,8 @@ export type Database = {
           stock?: number
           tenant_id?: string
           updated_at?: string | null
+          location?: string | null
+          location_synced_at?: string | null
         }
         Relationships: [
           {

@@ -43,6 +43,11 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
   const [savingDeposit, setSavingDeposit] = useState(false);
   const [depositPick, setDepositPick] = useState('');
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
+  // Multiempresas: depósitos extras que somam no estoque (o principal sempre conta)
+  const [extraPick, setExtraPick] = useState<Set<number> | null>(null);
+  const [savingExtras, setSavingExtras] = useState(false);
+  const [locBusy, setLocBusy] = useState(false);
+  const [locInfo, setLocInfo] = useState('');
   const cancelRef = useRef(false);
 
   async function call(body: Record<string, unknown>): Promise<any> {
@@ -54,7 +59,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
 
   const { data: dep, isLoading: depLoading, error: depError, refetch: refetchDep } = useQuery({
     queryKey: ['olist-deposits', tenantId],
-    queryFn: async () => (await call({ action: 'deposits' })) as { deposits: Deposit[]; selected: { id: number; nome: string } | null },
+    queryFn: async () => (await call({ action: 'deposits' })) as { deposits: Deposit[]; selected: { id: number; nome: string } | null; extra_ids?: number[] },
     enabled: !!tenantId,
     retry: false,
   });
@@ -145,6 +150,37 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
       await refetchDep();
       queryClient.invalidateQueries({ queryKey: ['olist-status-v3', tenantId] });
     } catch (e: any) { toast.error(e?.message || 'Erro ao salvar o depósito'); } finally { setSavingDeposit(false); }
+  }
+
+  const extras = extraPick ?? new Set(dep?.extra_ids || []);
+  function toggleExtra(id: number) {
+    const next = new Set(extras);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setExtraPick(next);
+  }
+  async function saveExtras() {
+    setSavingExtras(true);
+    try {
+      await call({ action: 'set_extra_deposits', deposit_ids: [...extras] });
+      toast.success(extras.size ? 'Depósitos extras salvos: o estoque passa a somar todos os marcados.' : 'Estoque volta a usar só o depósito principal.');
+      setExtraPick(null);
+      await refetchDep();
+    } catch (e: any) { toast.error(e?.message || 'Erro ao salvar os depósitos extras'); } finally { setSavingExtras(false); }
+  }
+
+  // Localização de cada produto na Olist -> campo Localização do Cartzy (sai no romaneio). Lotes de até 40.
+  async function syncLocations() {
+    setLocBusy(true);
+    let total = 0, comLoc = 0;
+    try {
+      for (let i = 0; i < 200; i++) {
+        const r = await call({ action: 'sync_locations' });
+        total += r.read || 0; comLoc += r.updated || 0;
+        setLocInfo(`${total} produto(s) lido(s), ${comLoc} com localização. Faltam ${r.pending}.`);
+        if (!r.pending || !r.read) break;
+      }
+      toast.success('Localizações atualizadas.');
+    } catch (e: any) { toast.error(e?.message || 'Erro ao buscar as localizações'); } finally { setLocBusy(false); }
   }
 
   // Atualiza o estoque do Cartzy (só dos produtos que já existem, pelo código ERP) com o saldo já lido.
@@ -324,6 +360,26 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
               {dep.selected && <Badge variant="secondary">Atual: {dep.selected.nome}</Badge>}
             </div>
           )}
+          {dep?.selected && dep.deposits.length > 1 && (
+            <div className="space-y-2 rounded-md border p-3">
+              <p className="text-sm font-medium">Estoque multiempresas</p>
+              <p className="text-xs text-muted-foreground">
+                Marque outros depósitos para somar o disponível deles ao estoque do Cartzy (ex.: depósitos compartilhados com outras empresas).
+                Os pedidos continuam saindo do depósito principal.
+              </p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {dep.deposits.filter((d) => d.id !== dep.selected!.id).map((d) => (
+                  <label key={d.id} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={extras.has(d.id)} onChange={() => toggleExtra(d.id)} />
+                    {d.nome}{d.desconsidera_saldo ? ' — não conta saldo' : ''}
+                  </label>
+                ))}
+              </div>
+              <Button size="sm" variant="outline" onClick={saveExtras} disabled={savingExtras || extraPick === null}>
+                {savingExtras && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Salvar depósitos extras
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -364,6 +420,12 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
             <label className="flex items-center gap-2 text-sm"><Checkbox checked={withZero} onCheckedChange={(v) => setWithZero(v === true)} disabled={loading} />Trazer também produtos sem estoque</label>
             {rows.length > 0 && !loading && <Button variant="outline" onClick={applyStock}>Atualizar estoque no Cartzy</Button>}
             {!loading && <Button variant="outline" onClick={syncImages}>Buscar fotos dos produtos</Button>}
+            {!loading && (
+              <Button variant="outline" onClick={syncLocations} disabled={locBusy}>
+                {locBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Buscar localizações
+              </Button>
+            )}
+            {locInfo && <span className="text-xs text-muted-foreground">{locInfo}</span>}
             {loading && <Button variant="outline" onClick={() => { cancelRef.current = true; }}>Parar</Button>}
             {loading && <span className="text-sm text-muted-foreground">{progress}</span>}
             {!loading && syncedAt && rows.length > 0 && <span className="text-sm text-muted-foreground">Catálogo guardado em {new Date(syncedAt).toLocaleString('pt-BR')}</span>}

@@ -173,3 +173,24 @@ export function productBody(p: { code?: unknown; sku_erp?: unknown; name?: unkno
     ...(/^https:\/\//i.test(img) ? { anexos: [{ url: img, externo: true }] } : {}),
   };
 }
+
+// ------------------------------ estoque ------------------------------
+/** Saldo disponível somado nos depósitos escolhidos (o principal + os extras, ex. multiempresas).
+ *  "disponivel" já desconta o reservado; sem ele, usa "saldo". Nenhum dos depósitos na resposta = null. */
+export function depositSaldo(depositos: unknown, ids: number[]): number | null {
+  const want = new Set(ids.map(Number).filter((n) => n > 0));
+  let found = false, total = 0;
+  for (const d of Array.isArray(depositos) ? depositos : []) {
+    if (!want.has(Number((d as any)?.id))) continue;
+    found = true;
+    const v = Number((d as any)?.disponivel ?? (d as any)?.saldo);
+    if (Number.isFinite(v)) total += v;
+  }
+  return found ? Math.max(0, Math.floor(total)) : null;
+}
+
+/** Depósitos que contam no estoque: o principal + os extras marcados na integração, sem repetir. */
+export function stockDepositIds(main: unknown, extras: unknown): number[] {
+  const out = [Number(main) || 0, ...(Array.isArray(extras) ? extras.map(Number) : [])].filter((n) => n > 0);
+  return [...new Set(out)];
+}
