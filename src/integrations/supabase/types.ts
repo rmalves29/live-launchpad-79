@@ -3293,6 +3293,7 @@ export type Database = {
           token_expires_at: string | null
           update_contacts: boolean
           updated_at: string
+          use_multiempresa: boolean
         }
         ComputedFields: never
         Insert: {
@@ -3340,6 +3341,7 @@ export type Database = {
           token_expires_at?: string | null
           update_contacts?: boolean
           updated_at?: string
+          use_multiempresa?: boolean
         }
         Update: {
           access_token?: string | null
@@ -3386,6 +3388,7 @@ export type Database = {
           token_expires_at?: string | null
           update_contacts?: boolean
           updated_at?: string
+          use_multiempresa?: boolean
         }
         Relationships: [
           {

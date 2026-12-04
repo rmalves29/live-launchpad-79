@@ -20,7 +20,7 @@ import { makeProductCodeAllocator, insertWithFreshCode } from "../_shared/next-p
 import { olistRequest, olistErrorMessage } from "../_shared/olist.ts";
 import { variationFromGrade } from "../_shared/variation.ts";
 import { runCatalogSync, newSyncState } from "../_shared/olist-catalog-sync.ts";
-import { depositSaldo, stockDepositIds } from "../_shared/olist-map.ts";
+import { olistItemSaldo, stockDepositIds } from "../_shared/olist-map.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -121,7 +121,7 @@ Deno.serve(async (req) => {
 
     const { data: integ } = await supabase
       .from("integration_olist")
-      .select("is_active, status, deposit_id, deposit_name, extra_deposit_ids")
+      .select("is_active, status, deposit_id, deposit_name, extra_deposit_ids, use_multiempresa")
       .eq("tenant_id", tenantId)
       .maybeSingle();
     if (!integ?.is_active) return json({ success: false, error: "A Olist não está conectada para esta empresa. Autorize em Integrações > Olist ERP." });
@@ -135,6 +135,7 @@ Deno.serve(async (req) => {
       if (cur?.catalog_sync_running) return json({ success: true, already_running: true, state: cur.catalog_sync });
       const state = newSyncState(Number(integ.deposit_id), cur?.catalog_sync || null, cur?.last_catalog_sync_at || null, body.full === true);
       state.extra_deposit_ids = stockDepositIds(0, integ.extra_deposit_ids);
+      state.use_multiempresa = !!integ.use_multiempresa;
       await supabase.from("integration_olist")
         .update({ catalog_sync: state, catalog_sync_running: true, catalog_sync_lock_at: null, catalog_sync_last_at: null }).eq("tenant_id", tenantId);
       return json({ success: true, state });
@@ -162,10 +163,17 @@ Deno.serve(async (req) => {
         deposits: all.lista.map((d) => ({ ...d, nome: d.empresa ? `${d.nome} (${d.empresa})` : d.nome })),
         selected: integ.deposit_id ? { id: Number(integ.deposit_id), nome: integ.deposit_name } : null,
         extra_ids: stockDepositIds(0, integ.extra_deposit_ids),
+        use_multiempresa: !!integ.use_multiempresa,
       });
     }
 
     // Multiempresas (03/12/2026): depósitos extras cujo disponível soma no estoque do Cartzy (o principal sempre conta).
+    if (action === "set_multiempresa") {
+      const { error } = await supabase.from("integration_olist").update({ use_multiempresa: body.enabled === true }).eq("tenant_id", tenantId);
+      if (error) return json({ success: false, error: error.message });
+      return json({ success: true, use_multiempresa: body.enabled === true });
+    }
+
     if (action === "set_extra_deposits") {
       const want = stockDepositIds(0, body.deposit_ids).filter((id) => id !== Number(integ.deposit_id)).slice(0, 20);
       if (want.length) {
@@ -228,7 +236,7 @@ Deno.serve(async (req) => {
       const dep = Number(integ.deposit_id);
       const rows = itens.map((i) => {
         // "disponivel" já desconta o reservado; soma o principal + os depósitos extras (multiempresas)
-        const saldo = depositSaldo(i.depositos, stockDepositIds(dep, integ.extra_deposit_ids)) ?? 0;
+        const saldo = olistItemSaldo(i, stockDepositIds(dep, integ.extra_deposit_ids), !!integ.use_multiempresa) ?? 0;
         return { olist_id: num(i.idProduto), sku: norm(i.sku), nome: norm(i.nome), saldo: Math.max(0, Math.floor(num(saldo))) };
       });
       const total = num(r.data?.paginacao?.total);

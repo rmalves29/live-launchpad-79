@@ -60,7 +60,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
 
   const { data: dep, isLoading: depLoading, error: depError, refetch: refetchDep } = useQuery({
     queryKey: ['olist-deposits', tenantId],
-    queryFn: async () => (await call({ action: 'deposits' })) as { deposits: Deposit[]; selected: { id: number; nome: string } | null; extra_ids?: number[] },
+    queryFn: async () => (await call({ action: 'deposits' })) as { deposits: Deposit[]; selected: { id: number; nome: string } | null; extra_ids?: number[]; use_multiempresa?: boolean },
     enabled: !!tenantId,
     retry: false,
   });
@@ -159,6 +159,16 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     if (next.has(id)) next.delete(id); else next.add(id);
     setExtraPick(next);
   }
+  const [savingMulti, setSavingMulti] = useState(false);
+  async function toggleMulti(enabled: boolean) {
+    setSavingMulti(true);
+    try {
+      await call({ action: 'set_multiempresa', enabled });
+      await refetchDep();
+      toast.success(enabled ? 'Estoque multiempresas ligado. Clique em "Refazer do zero" para atualizar os saldos.' : 'Estoque multiempresas desligado.');
+    } catch (e: any) { toast.error(e.message); } finally { setSavingMulti(false); }
+  }
+
   async function saveExtras() {
     setSavingExtras(true);
     try {
@@ -360,6 +370,18 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
               <Button variant="ghost" size="icon" onClick={() => refetchDep()} aria-label="Atualizar depósitos"><RefreshCw className="h-4 w-4" /></Button>
               {dep.selected && <Badge variant="secondary">Atual: {dep.selected.nome}</Badge>}
             </div>
+          )}
+          {dep?.selected && (
+            <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
+              <input type="checkbox" className="mt-1" checked={!!dep.use_multiempresa} disabled={savingMulti} onChange={(e) => toggleMulti(e.target.checked)} />
+              <span>
+                <span className="font-medium">Usar estoque multiempresas (Olist)</span>
+                <span className="block text-xs text-muted-foreground">
+                  Usa o "disponível multiempresa" do produto. Quando ele estiver zerado, usa o saldo do depósito escolhido.
+                  Na Olist, deixe "Considerar estoque para API" em "Todas as empresas do grupo".
+                </span>
+              </span>
+            </label>
           )}
           {dep?.selected && dep.deposits.length > 1 && (
             <div className="space-y-2 rounded-md border p-3">
