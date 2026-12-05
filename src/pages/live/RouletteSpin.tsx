@@ -2,6 +2,8 @@
 // Os prêmios JÁ foram sorteados no banco quando o pagamento confirmou (live_roulette_draw); a roda só revela, um por toque,
 // o que está gravado no pedido. "Não foi dessa vez" também é um resultado gravado (prêmios esgotados).
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { NO_LUCK, rouletteSegments } from '@/lib/live-roulette';
+import RouletteWheel from './RouletteWheel';
 
 type Props = {
   orderId: number | string;
@@ -11,10 +13,11 @@ type Props = {
   onSeen: (n: number) => void;
   onClose: () => void;
   celebrate?: boolean;
+  /** cores da loja (opcional) */
+  colors?: string[];
+  ring?: string;
 };
 
-const NO_LUCK = 'Não foi dessa vez';
-const COLORS = ['#f2557a', '#7c3aed', '#1b97bd', '#f0a13a', '#22a06b', '#e5325a', '#5b5bd6', '#d9780f'];
 const CONFETTI = ['#f2557a', '#7c3aed', '#1b97bd', '#f0a13a', '#22c55e', '#ffd43b'];
 const SPIN_MS = 4200;
 
@@ -22,15 +25,8 @@ function reducedMotion() {
   try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
 }
 
-export default function RouletteSpin({ orderId, prizes, wheel, seen, onSeen, onClose, celebrate }: Props) {
-  // fatias: nomes da roda; "Não foi dessa vez" sempre presente (e repetido se a roda for pequena, para ficar bonita)
-  const segs = useMemo(() => {
-    const base = Array.from(new Set([...wheel.filter((n) => n && n !== NO_LUCK), ...prizes.filter((n) => n !== NO_LUCK)])).slice(0, 9);
-    const unit = [...base, NO_LUCK];
-    let out = [...unit];
-    while (out.length < 6) out = out.concat(unit);
-    return out.slice(0, Math.max(6, unit.length));
-  }, [wheel, prizes]);
+export default function RouletteSpin({ orderId, prizes, wheel, seen, onSeen, onClose, celebrate, colors, ring }: Props) {
+  const segs = useMemo(() => rouletteSegments(wheel, prizes), [wheel, prizes]);
   const N = segs.length;
   const A = 360 / N;
 
@@ -95,25 +91,6 @@ export default function RouletteSpin({ orderId, prizes, wheel, seen, onSeen, onC
     }, fast ? 300 : SPIN_MS + 100);
   }
 
-  const svg = useMemo(() => segs.map((s, i) => {
-    const a0 = ((i * A - 90) * Math.PI) / 180;
-    const a1 = (((i + 1) * A - 90) * Math.PI) / 180;
-    const p = `M0 0 L${100 * Math.cos(a0)} ${100 * Math.sin(a0)} A100 100 0 ${A > 180 ? 1 : 0} 1 ${100 * Math.cos(a1)} ${100 * Math.sin(a1)} Z`;
-    const fill = s === NO_LUCK ? (i % 2 ? '#b8b2c2' : '#9b95a6') : COLORS[i % COLORS.length];
-    const words = s.split(' ');
-    const lines = s.length > 12 ? [words.slice(0, Math.ceil(words.length / 2)).join(' '), words.slice(Math.ceil(words.length / 2)).join(' ')] : [s];
-    return (
-      <g key={i}>
-        <path d={p} fill={fill} stroke="#fff" strokeWidth="1.5" />
-        <g transform={`rotate(${(i + 0.5) * A}) translate(0 -62)`}>
-          <text textAnchor="middle" fill="#fff" fontSize={N > 8 ? 8 : 10} fontWeight={800}>
-            {lines.map((l, k) => <tspan key={k} x="0" dy={k ? 11 : 0}>{l.length > 16 ? `${l.slice(0, 15)}…` : l}</tspan>)}
-          </text>
-        </g>
-      </g>
-    );
-  }), [segs, A, N]);
-
   const won = prizes.slice(0, done);
   return (
     <>
@@ -124,7 +101,7 @@ export default function RouletteSpin({ orderId, prizes, wheel, seen, onSeen, onC
         <p className="note">Pedido #{orderId} · você ganhou {prizes.length} {prizes.length > 1 ? 'giros' : 'giro'} na roleta</p>
         <div className="rs-box">
           <div className="rs-pointer" aria-hidden="true" />
-          <svg className="rs-wheel" viewBox="-100 -100 200 200" style={{ transform: `rotate(${rot}deg)`, transitionDuration: reducedMotion() ? '0.2s' : `${SPIN_MS}ms` }} aria-hidden="true">{svg}</svg>
+          <RouletteWheel segs={segs} colors={colors} ring={ring} rot={rot} durationMs={reducedMotion() ? 200 : SPIN_MS} />
           <div className="rs-hub" aria-hidden="true">🎁</div>
         </div>
         <div className="rs-count">{left > 0 ? (done === 0 ? `Você tem ${left} ${left > 1 ? 'giros' : 'giro'}` : `Faltam ${left} ${left > 1 ? 'giros' : 'giro'}`) : 'Você usou todos os giros'}</div>

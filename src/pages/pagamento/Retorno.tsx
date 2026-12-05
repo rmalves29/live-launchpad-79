@@ -39,7 +39,7 @@ const Retorno = () => {
   const canWatch = fromLive && (status === "success" || status === "pending") && !!orderId && phone.length >= 10;
 
   const [phase, setPhase] = useState<Phase>(canWatch ? "checking" : fromLive && status === "success" ? "approved" : "static");
-  const [spin, setSpin] = useState<{ prizes: string[]; wheel: string[] } | null>(null);
+  const [spin, setSpin] = useState<{ prizes: string[]; wheel: string[]; colors?: string[]; ring?: string } | null>(null);
   const started = useRef(Date.now());
 
   // espera a confirmação do gateway (só consulta o pedido; nada aqui marca pagamento)
@@ -56,7 +56,7 @@ const Retorno = () => {
         writeLS(watchKey, null); // a vitrine não precisa mais acompanhar
         const prizes: string[] = Array.isArray(r.prizes) ? r.prizes : [];
         const seen = Number(readLS<number>(`live_roulette_seen_${tenantSlug}_${orderId}`, 0)) || 0;
-        if (prizes.length && seen < prizes.length) { setSpin({ prizes, wheel: Array.isArray(r.wheel) ? r.wheel : [] }); setPhase("roulette"); }
+        if (prizes.length && seen < prizes.length) { setSpin({ prizes, wheel: Array.isArray(r.wheel) ? r.wheel : [], colors: Array.isArray(r.colors) ? r.colors : undefined, ring: typeof r.ring === 'string' ? r.ring : undefined }); setPhase("roulette"); }
         else setPhase("approved");
         return;
       }
@@ -106,6 +106,8 @@ const Retorno = () => {
           orderId={orderId}
           prizes={spin.prizes}
           wheel={spin.wheel}
+          colors={spin.colors}
+          ring={spin.ring}
           celebrate
           seen={Number(readLS<number>(`live_roulette_seen_${tenantSlug}_${orderId}`, 0)) || 0}
           onSeen={(n) => writeLS(`live_roulette_seen_${tenantSlug}_${orderId}`, n)}

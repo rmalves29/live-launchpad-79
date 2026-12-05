@@ -27,7 +27,7 @@ export function validateLead(body: any): LeadResult {
   return { ok: true, lead: { name, phone, email } };
 }
 
-export type RouletteConfig = { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
+export type RouletteConfig = { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number; colors?: string[]; ring?: string };
 
 /** Roleta (features.roleta). Desligada se faltar algo; "por valor" sem valor válido também desliga. */
 // deno-lint-ignore no-explicit-any
@@ -37,7 +37,11 @@ export function rouletteConfig(raw: any): RouletteConfig {
   const step = Number(r.step);
   const max = Math.max(0, Math.floor(Number(r.max) || 0));
   const enabled = r.enabled === true && (mode === 'per_order' || (Number.isFinite(step) && step > 0));
-  return { enabled, mode, step: Number.isFinite(step) && step > 0 ? step : 0, max };
+  // cores da roda (opcionais): só "#rrggbb" vale; com menos de 2 cores a loja usa as cores padrão
+  const hex = /^#[0-9a-f]{6}$/i;
+  const colors = Array.isArray(r.colors) ? r.colors.filter((c: unknown): c is string => typeof c === 'string' && hex.test(c)).slice(0, 8) : [];
+  const ring = typeof r.ring === 'string' && hex.test(r.ring) ? r.ring : undefined;
+  return { enabled, mode, step: Number.isFinite(step) && step > 0 ? step : 0, max, ...(colors.length >= 2 ? { colors } : {}), ...(ring ? { ring } : {}) };
 }
 
 /** Interruptores da vitrine (live_shop_settings.features). Chave ausente = desligado. */

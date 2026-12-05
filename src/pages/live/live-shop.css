@@ -322,7 +322,7 @@
 .ls-root .rspin h3{margin:2px 0 2px;font-size:20px}
 .ls-root .rs-box{position:relative;width:min(270px,72vw);aspect-ratio:1;margin:10px auto}
 .ls-root .rs-pointer{position:absolute;left:50%;top:-6px;transform:translateX(-50%);border-left:14px solid transparent;border-right:14px solid transparent;border-top:26px solid var(--ink);z-index:3;filter:drop-shadow(0 2px 2px rgba(0,0,0,.3))}
-.ls-root .rs-wheel{width:100%;height:100%;border-radius:50%;transition-property:transform;transition-timing-function:cubic-bezier(.12,.75,.12,1);box-shadow:0 0 0 6px #fff,0 0 0 9px #f2557a,0 10px 24px rgba(229,50,90,.35);font-family:inherit}
+.ls-root .rs-wheel{width:100%;height:100%;border-radius:50%;transition-property:transform;transition-timing-function:cubic-bezier(.12,.75,.12,1);box-shadow:0 0 0 6px #fff,0 0 0 9px var(--rs-ring,#f2557a),0 10px 24px rgba(0,0,0,.28);font-family:inherit}
 .ls-root .rs-hub{position:absolute;left:50%;top:50%;width:20%;aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;background:#fff;display:grid;place-items:center;font-size:22px;box-shadow:0 2px 8px rgba(0,0,0,.25);z-index:2}
 .ls-root .rs-count{display:inline-block;background:#fff0f3;color:#b31f45;font-weight:700;font-size:13px;border-radius:999px;padding:4px 12px;margin:4px 0 6px}
 .ls-root .rs-res{min-height:26px;margin:4px 0 10px;font-weight:800;font-size:17px;opacity:0;transform:translateY(6px);transition:all .3s}

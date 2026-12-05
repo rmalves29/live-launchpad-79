@@ -860,7 +860,8 @@ async function rouletteLookup(body: any, tenant: any, ip: string, watch = false)
   const prizes = (rs || []).map((r: any) => r.prize_name);
   // fatias da roda: prêmios ativos + os que saíram para ela + "Não foi dessa vez" (só nomes; quem decide é o sorteio já feito)
   const wheel = Array.from(new Set([...(active || []).map((p: any) => String(p.name)), ...prizes, 'Não foi dessa vez'])).slice(0, 12);
-  return json({ ok: true, status: 'paid', prizes, wheel });
+  const look = (await loadFeatures(tenant.id)).roleta;
+  return json({ ok: true, status: 'paid', prizes, wheel, colors: look.colors ?? null, ring: look.ring ?? null });
 }
 
 // Pré-cadastro na entrada da vitrine: um lead por celular por loja (novo envio atualiza).

@@ -78,7 +78,7 @@ export interface LiveFeatures {
   precadastro?: boolean;
   /** só vale com o pré-cadastro ligado */
   numero_sorte?: boolean;
-  roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
+  roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number; colors?: string[]; ring?: string };
   /** preço por quantidade + frete grátis por itens (ver src/lib/live-qty-tiers.ts) */
   qtd?: QtyPricingConfig;
   /** prova social: aviso "[nome] comprou [item]" com vendas reais */

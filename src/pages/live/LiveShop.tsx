@@ -1838,6 +1838,8 @@ export default function LiveShop() {
           orderId={spinData.orderId}
           prizes={spinData.prizes}
           wheel={spinData.wheel}
+          colors={roulette?.colors}
+          ring={roulette?.ring}
           celebrate={spinData.celebrate}
           seen={Number(readLS<number>(`live_roulette_seen_${slug}_${spinData.orderId}`, 0)) || 0}
           onSeen={(n) => writeLS(`live_roulette_seen_${slug}_${spinData.orderId}`, n)}

@@ -11,6 +11,9 @@ import { Switch } from '@/components/ui/switch';
 import { toast } from '@/hooks/use-toast';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { useLiveFeatures } from './useLiveFeatures';
+import RouletteWheel from '../live/RouletteWheel';
+import '../live/live-shop.css';
+import { NO_LUCK, ROULETTE_DEFAULT_COLORS, ROULETTE_DEFAULT_RING, ROULETTE_PRESETS, rouletteColors, rouletteRing, rouletteSegments } from '@/lib/live-roulette';
 
 type Prize = { id: string; name: string; weight: number; quantity: number | null; awarded_count: number; is_active: boolean; sort: number };
 type Result = { id: string; order_id: number; spin_index: number; prize_name: string; created_at: string };
@@ -25,6 +28,12 @@ export function RouletteManager() {
   const { tenant } = useTenant();
   const { features, loading: loadingFeatures, setFeature } = useLiveFeatures();
   const [cfg, setCfg] = useState<Cfg>(DEFAULT_CFG);
+  // aparência: cores das fatias e da borda (a prévia muda na hora; só vale para a cliente depois de "Salvar cores")
+  const [colors, setColors] = useState<string[]>(ROULETTE_DEFAULT_COLORS);
+  const [ring, setRing] = useState<string>(ROULETTE_DEFAULT_RING);
+  const [savingColors, setSavingColors] = useState(false);
+  const [previewRot, setPreviewRot] = useState(0);
+  const [previewSpinning, setPreviewSpinning] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
   const [prizes, setPrizes] = useState<Prize[]>([]);
   const [results, setResults] = useState<Result[]>([]);
@@ -35,6 +44,8 @@ export function RouletteManager() {
   useEffect(() => {
     const r = features.roleta;
     if (r) setCfg({ enabled: r.enabled === true, mode: r.mode === 'per_order' ? 'per_order' : 'per_value', step: Number(r.step) || 0, max: Number(r.max) || 0 });
+    setColors(rouletteColors(r?.colors));
+    setRing(rouletteRing(r?.ring));
   }, [features.roleta]);
 
   const loadPrizes = useCallback(async () => {
@@ -73,7 +84,8 @@ export function RouletteManager() {
     }
     setSavingCfg(true);
     try {
-      await setFeature('roleta', { enabled: next.enabled, mode: next.mode, step: Math.round(next.step * 100) / 100, max: Math.max(0, Math.floor(next.max)) });
+      // mantém as cores já salvas (gravar a regra não pode apagá-las)
+      await setFeature('roleta', { enabled: next.enabled, mode: next.mode, step: Math.round(next.step * 100) / 100, max: Math.max(0, Math.floor(next.max)), colors: features.roleta?.colors, ring: features.roleta?.ring });
       setCfg(next);
       toast({ title: 'Roleta salva' });
     } catch (e: any) {
@@ -81,6 +93,25 @@ export function RouletteManager() {
     } finally {
       setSavingCfg(false);
     }
+  }
+
+  async function saveColors() {
+    setSavingColors(true);
+    try {
+      await setFeature('roleta', { ...cfg, step: Math.round(cfg.step * 100) / 100, max: Math.max(0, Math.floor(cfg.max)), colors, ring });
+      toast({ title: 'Cores da roleta salvas' });
+    } catch (e: any) {
+      toast({ title: 'Não foi possível salvar', description: e?.message, variant: 'destructive' });
+    } finally {
+      setSavingColors(false);
+    }
+  }
+
+  function testSpin() {
+    if (previewSpinning) return;
+    setPreviewSpinning(true);
+    setPreviewRot((r) => r + 360 * 4 + Math.floor(Math.random() * 360));
+    window.setTimeout(() => setPreviewSpinning(false), 3300);
   }
 
   async function addPrize() {
@@ -116,6 +147,10 @@ export function RouletteManager() {
     toast({ title: v ? `${p.code}: +${v} ${v > 1 ? 'giros' : 'giro'} por unidade` : `${p.code}: sem giros extras` });
   }
 
+  const wheelNames = prizes.filter((p) => p.is_active).map((p) => p.name);
+  const previewSegs = rouletteSegments(wheelNames.length ? wheelNames : ['Prêmio 1', 'Prêmio 2', 'Prêmio 3', 'Prêmio 4'], []);
+  const colorsChanged = JSON.stringify(colors) !== JSON.stringify(rouletteColors(features.roleta?.colors)) || ring !== rouletteRing(features.roleta?.ring);
+  const setColorAt = (i: number, v: string) => setColors((cur) => cur.map((c, k) => (k === i ? v : c)));
   const totalWeight = prizes.filter((p) => p.is_active && (p.quantity == null || p.awarded_count < p.quantity)).reduce((s, p) => s + p.weight, 0);
 
   return (
@@ -189,6 +224,58 @@ export function RouletteManager() {
           <Button onClick={addPrize}><Plus className="w-4 h-4 mr-1" />Adicionar</Button>
         </div>
         {cfg.enabled && totalWeight === 0 && <p className="text-sm text-amber-600">Nenhum prêmio disponível: os pedidos pagos não vão girar até você cadastrar um.</p>}
+      </Card>
+
+      <Card className="p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="font-semibold">Aparência da roleta</h3>
+            <p className="text-sm text-muted-foreground">É assim que a roleta aparece para a cliente depois do pagamento. Escolha as cores e veja a prévia na hora.</p>
+          </div>
+        </div>
+        <div className="grid gap-5 md:grid-cols-[minmax(0,260px)_1fr] items-start">
+          <div className="ls-root" style={{ minHeight: 0, background: 'transparent' }}>
+            <div className="rs-box" style={{ margin: '12px auto 6px' }}>
+              <div className="rs-pointer" aria-hidden="true" />
+              <RouletteWheel segs={previewSegs} colors={colors} ring={ring} rot={previewRot} durationMs={3200} />
+              <div className="rs-hub" aria-hidden="true">🎁</div>
+            </div>
+            <p className="text-xs text-muted-foreground text-center">{wheelNames.length ? 'Com os seus prêmios ativos.' : 'Exemplo: cadastre prêmios para ver os nomes reais.'}{' '}O prêmio que sai de verdade é o sorteado no pagamento.</p>
+            <div className="text-center mt-2"><Button type="button" variant="outline" size="sm" onClick={testSpin} disabled={previewSpinning}>{previewSpinning ? 'Girando…' : 'Girar para testar'}</Button></div>
+          </div>
+          <div className="space-y-4">
+            <div>
+              <Label>Combinações prontas</Label>
+              <div className="flex flex-wrap gap-2 mt-1">
+                {ROULETTE_PRESETS.map((pr) => (
+                  <Button key={pr.name} type="button" variant="outline" size="sm" onClick={() => { setColors(pr.colors); setRing(pr.ring); }}>
+                    <span className="inline-flex mr-2">{pr.colors.slice(0, 4).map((c) => <span key={c} style={{ background: c, width: 10, height: 14, display: 'inline-block' }} />)}</span>{pr.name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <Label>Cores das fatias</Label>
+              <p className="text-xs text-muted-foreground mb-2">As fatias usam as cores em ordem e voltam ao começo se houver mais prêmios que cores. "{NO_LUCK}" fica sempre cinza.</p>
+              <div className="flex flex-wrap gap-3">
+                {colors.map((c, i) => (
+                  <label key={i} className="flex flex-col items-center gap-1 text-xs text-muted-foreground">
+                    <input type="color" value={c} onChange={(e) => setColorAt(i, e.target.value)} aria-label={`Cor da fatia ${i + 1}`} style={{ width: 44, height: 36, padding: 0, border: '1px solid #ddd', borderRadius: 6, cursor: 'pointer', background: 'none' }} />
+                    {i + 1}
+                  </label>
+                ))}
+                <label className="flex flex-col items-center gap-1 text-xs text-muted-foreground">
+                  <input type="color" value={ring} onChange={(e) => setRing(e.target.value)} aria-label="Cor da borda" style={{ width: 44, height: 36, padding: 0, border: '1px solid #ddd', borderRadius: 6, cursor: 'pointer', background: 'none' }} />
+                  Borda
+                </label>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={saveColors} disabled={savingColors || !colorsChanged}>Salvar cores</Button>
+              <Button variant="outline" onClick={() => { setColors(ROULETTE_DEFAULT_COLORS); setRing(ROULETTE_DEFAULT_RING); }}>Voltar ao padrão</Button>
+            </div>
+          </div>
+        </div>
       </Card>
 
       <Card className="p-4 space-y-3">
