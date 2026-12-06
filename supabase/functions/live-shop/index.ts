@@ -11,6 +11,7 @@ import { applyKits, cleanKits, type Kit } from '../_shared/live-kits.ts';
 import { badgesConfig, bestSellers, cardBadges, makeBadge, type Badge } from '../_shared/live-badges.ts';
 import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-upsell.ts';
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
+import { cancelLiveOrder } from '../_shared/live-order-cancellation.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -1034,14 +1035,8 @@ async function reserve(body: any, tenant: any, aff: any) {
 }
 
 async function cancelPending(tenantId: string, orderId: number, phone: string) {
-  const { data: o } = await sb.from('orders').select('id, customer_phone, is_paid, is_cancelled, source, payment_method').eq('tenant_id', tenantId).eq('id', orderId).maybeSingle();
-  if (!o || o.is_paid || o.is_cancelled || o.source !== 'live_shop') return false;
-  // "Pagar na retirada" já confirmado: quem cancela é a loja, não a vitrine
-  if ((o as any).payment_method === 'pay_on_pickup') return false;
-  if (!phoneVariants(phone).includes(digits(o.customer_phone))) return false;
-  await sb.rpc('restore_order_stock', { p_order_id: orderId });
-  await sb.from('orders').update({ is_cancelled: true, cancellation_reason: 'Pedido da Loja da Live substituído ou cancelado pelo cliente' }).eq('id', orderId).eq('is_paid', false);
-  return true;
+  const result = await cancelLiveOrder(sb, { tenantId, orderId, phone });
+  return result.cancelled;
 }
 
 async function cancelOrder(body: any, tenant: any) {
@@ -1065,20 +1060,9 @@ async function findOpenLiveOrder(tenantId: string, phone: string) {
 }
 
 // Carrinho esvaziado: devolve o estoque e tira o pedido. Se nunca houve link de pagamento, apaga de vez; senao, cancela (fica o historico).
-async function dropOpenOrder(order: any) {
-  await sb.rpc('restore_order_stock', { p_order_id: order.id });
-  let deleted = false;
-  if (!order.payment_link) {
-    const { error } = await sb.from('orders').delete().eq('id', order.id).eq('is_paid', false);
-    if (!error) {
-      await sb.from('cart_items').delete().eq('cart_id', order.cart_id);
-      await sb.from('carts').delete().eq('id', order.cart_id);
-      deleted = true;
-    }
-  }
-  if (!deleted) {
-    await sb.from('orders').update({ is_cancelled: true, cancellation_reason: 'Carrinho da Loja da Live esvaziado pelo cliente' }).eq('id', order.id).eq('is_paid', false);
-  }
+async function dropOpenOrder(order: any, tenantId: string, phone: string) {
+  const result = await cancelLiveOrder(sb, { tenantId, orderId: Number(order.id), phone, discard: true });
+  if (!result.cancelled) throw new Error('O pedido mudou. Atualize o carrinho antes de continuar.');
 }
 
 async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any) {
@@ -1094,7 +1078,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
 
   // carrinho vazio: sai tudo
   if (!items.length) {
-    if (order) await dropOpenOrder(order);
+    if (order) await dropOpenOrder(order, tenant.id, phone);
     return json({ ok: true, order_id: null, items_state: [] });
   }
 
@@ -1117,7 +1101,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
     want.set(it.product_id, it.qty);
   }
   if (!want.size) {
-    if (order) await dropOpenOrder(order);
+    if (order) await dropOpenOrder(order, tenant.id, phone);
     return json({ ok: true, order_id: null, items_state: [] });
   }
 
@@ -1286,7 +1270,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
       { product_id: problem.product_id, stock: problem.stock, max_qty: problem.max_qty, items_state: itemsState });
   }
   if (!lines.length) {
-    await dropOpenOrder(order);
+    await dropOpenOrder(order, tenant.id, phone);
     return json({ ok: true, order_id: null, items_state: [] });
   }
   return json({
