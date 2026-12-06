@@ -3,6 +3,7 @@
 // Atualiza endereço/frete dos pedidos antes de gerar o link, igual create-payment.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { paymentReturnUrl } from "../_shared/payment-return.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolvePixDiscount } from "../_shared/pix-discount.ts";
 import { carregarPedidosParaCobranca, calcularDescontoDoServidor, repartirCobranca, itensDaCobranca } from "../_shared/cobranca-pedidos.ts";
@@ -53,6 +54,8 @@ type Body = {
   merge_observation?: string | null;
   payment_method?: string | null;
   pix_discount?: number;
+  /** "live" = pedido da Loja da Live (a volta do pagamento leva à vitrine da live) */
+  return_to?: string;
 };
 
 function isUuid(v: string) {
@@ -242,8 +245,10 @@ serve(async (req) => {
     // 5) Gerar order_nsu único (defesa contra spoofing — handle é público)
     const orderNsu = `ozp-${body.tenant_id.slice(0, 8)}-${orderIds.join("-")}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
 
-    const tenantParam = body.tenant_slug ? `&tenant=${body.tenant_slug}` : "";
-    const redirectUrl = `${appBaseUrl}/pagamento/retorno?status=success&provider=infinitepay${tenantParam}&order_nsu=${orderNsu}`;
+    const redirectUrl = paymentReturnUrl(appBaseUrl, {
+      status: "success", tenantSlug: body.tenant_slug, live: body.return_to === "live", orderId: orderIds[0],
+      extra: { provider: "infinitepay", order_nsu: orderNsu },
+    });
     const webhookUrl = `${supabaseUrl}/functions/v1/infinitepay-webhook?tenant_id=${body.tenant_id}&order_nsu=${orderNsu}`;
 
     // 6) Chamar API do InfinitePay

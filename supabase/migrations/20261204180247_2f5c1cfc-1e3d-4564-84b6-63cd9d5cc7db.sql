@@ -1,0 +1,1 @@
+ALTER TABLE public.integration_olist ADD COLUMN IF NOT EXISTS use_multiempresa boolean NOT NULL DEFAULT false;

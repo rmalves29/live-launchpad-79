@@ -1,118 +1,134 @@
-import { useEffect, useState } from "react";
-import { useSearchParams, Link } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
-import { useToast } from "@/hooks/use-toast";
-import { CheckCircle, Clock, XCircle, ShoppingBag } from "lucide-react";
+// Volta do pagamento (todos os gateways: ver supabase/functions/_shared/payment-return.ts).
+// Esta página SÓ MOSTRA a situação: quem confirma o pagamento é o aviso (webhook) do gateway, nunca o navegador.
+// Pedido da Loja da Live (live=1): espera a confirmação; com roleta, abre a roleta aqui e depois volta à vitrine;
+// sem roleta, mostra "Pagamento aprovado" e volta à vitrine em 3 segundos.
+import { useEffect, useRef, useState } from "react";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
+import { CheckCircle, Clock, XCircle, ShoppingBag, Loader2 } from "lucide-react";
+import { liveApi } from "@/lib/live-shop";
+import RouletteSpin from "@/pages/live/RouletteSpin";
+import "@/pages/live/live-shop.css";
+
+const REDIRECT_MS = 3000;
+const WAIT_MS = 60_000;
+const POLL_MS = 3000;
+
+function readLS<T>(key: string, fallback: T): T {
+  try { const raw = localStorage.getItem(key); return raw ? (JSON.parse(raw) as T) : fallback; } catch { return fallback; }
+}
+function writeLS(key: string, value: unknown) {
+  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(value)); } catch { /* segue */ }
+}
+
+type Phase = "checking" | "roulette" | "approved" | "static";
 
 const Retorno = () => {
   const [params] = useSearchParams();
+  const navigate = useNavigate();
   const status = (params.get("status") || "").toLowerCase();
-  const preferenceId = params.get("preference_id");
   const tenantSlug = params.get("tenant");
-  const [isUpdating, setIsUpdating] = useState(false);
-  const { toast } = useToast();
+  const fromLive = params.get("live") === "1" && !!tenantSlug;
+  const liveLink = tenantSlug ? `/t/${tenantSlug}/live` : "/";
+  const catalogLink = tenantSlug ? (fromLive ? liveLink : `/t/${tenantSlug}`) : "/";
+
+  // pedido + celular guardados pela vitrine antes de ir para o pagamento (mesmo aparelho)
+  const watchKey = tenantSlug ? `live_paid_watch_${tenantSlug}` : "";
+  const watch = fromLive ? readLS<{ order_id: number; phone: string } | null>(watchKey, null) : null;
+  const orderId = Number(params.get("order")) || Number(watch?.order_id) || 0;
+  const phone = watch?.phone || (tenantSlug ? String(readLS<string | null>(`live_phone_${tenantSlug}`, null) || "") : "");
+  const canWatch = fromLive && (status === "success" || status === "pending") && !!orderId && phone.length >= 10;
+
+  const [phase, setPhase] = useState<Phase>(canWatch ? "checking" : fromLive && status === "success" ? "approved" : "static");
+  const [spin, setSpin] = useState<{ prizes: string[]; wheel: string[]; colors?: string[]; ring?: string } | null>(null);
+  const started = useRef(Date.now());
+
+  // espera a confirmação do gateway (só consulta o pedido; nada aqui marca pagamento)
+  useEffect(() => {
+    if (phase !== "checking" || !tenantSlug) return;
+    let stop = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (stop) return;
+      if (Date.now() - started.current > WAIT_MS) { setPhase("approved"); return; }
+      const r: any = await liveApi("roulette_watch", tenantSlug, { order_id: orderId, phone }).catch(() => null);
+      if (stop) return;
+      if (r?.ok && r.status === "paid") {
+        writeLS(watchKey, null); // a vitrine não precisa mais acompanhar
+        const prizes: string[] = Array.isArray(r.prizes) ? r.prizes : [];
+        const seen = Number(readLS<number>(`live_roulette_seen_${tenantSlug}_${orderId}`, 0)) || 0;
+        if (prizes.length && seen < prizes.length) { setSpin({ prizes, wheel: Array.isArray(r.wheel) ? r.wheel : [], colors: Array.isArray(r.colors) ? r.colors : undefined, ring: typeof r.ring === 'string' ? r.ring : undefined }); setPhase("roulette"); }
+        else setPhase("approved");
+        return;
+      }
+      if (r && !r.ok && r.code !== "RATE_LIMITED") { setPhase("approved"); return; }
+      timer = window.setTimeout(tick, POLL_MS);
+    };
+    tick();
+    return () => { stop = true; if (timer) window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // sem roleta (ou confirmação demorando): mostra a mensagem e volta à vitrine da live em 3 s
+  useEffect(() => {
+    if (phase !== "approved" || !fromLive) return;
+    const t = window.setTimeout(() => navigate(liveLink, { replace: true }), REDIRECT_MS);
+    return () => window.clearTimeout(t);
+  }, [phase, fromLive, liveLink, navigate]);
 
   const statusConfig: Record<string, { title: string; desc: string; icon: typeof CheckCircle; color: string; bg: string }> = {
     success: {
       title: "Pagamento aprovado! ✅",
-      desc: "Seu pagamento foi confirmado com sucesso. Estamos preparando seu pedido.",
-      icon: CheckCircle,
-      color: "text-green-600",
-      bg: "bg-green-50 border-green-200",
+      desc: fromLive ? "Recebemos seu pagamento. Voltando para a vitrine em instantes..." : "Recebemos seu pagamento. Estamos preparando seu pedido.",
+      icon: CheckCircle, color: "text-green-600", bg: "bg-green-50 border-green-200",
     },
     failure: {
       title: "Pagamento não aprovado",
       desc: "Não conseguimos aprovar o pagamento. Tente novamente ou use outro método de pagamento.",
-      icon: XCircle,
-      color: "text-red-600",
-      bg: "bg-red-50 border-red-200",
+      icon: XCircle, color: "text-red-600", bg: "bg-red-50 border-red-200",
     },
     pending: {
       title: "Pagamento em análise ⏳",
-      desc: "Recebemos seu pedido e o pagamento está sendo processado. Você será notificado assim que for confirmado.",
-      icon: Clock,
-      color: "text-amber-600",
-      bg: "bg-amber-50 border-amber-200",
+      desc: fromLive
+        ? "O pagamento está sendo processado. Voltando para a vitrine: quando confirmar, você recebe o aviso."
+        : "Recebemos seu pedido e o pagamento está sendo processado. Você será notificado assim que for confirmado.",
+      icon: Clock, color: "text-amber-600", bg: "bg-amber-50 border-amber-200",
     },
   };
-
-  const config = statusConfig[status] || {
-    title: "Retorno de pagamento",
-    desc: "Recebemos o retorno do gateway de pagamento.",
-    icon: Clock,
-    color: "text-gray-600",
-    bg: "bg-gray-50 border-gray-200",
-  };
-
+  const config = statusConfig[status] || { title: "Retorno de pagamento", desc: "Recebemos o retorno do pagamento.", icon: Clock, color: "text-gray-600", bg: "bg-gray-50 border-gray-200" };
   const Icon = config.icon;
 
-  const updateOrderStatus = async () => {
-    if (status !== "success" || !preferenceId || isUpdating) return;
+  useEffect(() => { document.title = `${config.title} | Pagamento`; }, [config.title]);
 
-    setIsUpdating(true);
-    try {
-      const { data: orders, error: fetchError } = await supabase
-        .from("orders")
-        .select("*")
-        .ilike("payment_link", `%${preferenceId}%`);
+  if (phase === "roulette" && spin && tenantSlug) {
+    return (
+      <div className="ls-root" style={{ minHeight: "100vh" }}>
+        <RouletteSpin
+          orderId={orderId}
+          prizes={spin.prizes}
+          wheel={spin.wheel}
+          colors={spin.colors}
+          ring={spin.ring}
+          celebrate
+          seen={Number(readLS<number>(`live_roulette_seen_${tenantSlug}_${orderId}`, 0)) || 0}
+          onSeen={(n) => writeLS(`live_roulette_seen_${tenantSlug}_${orderId}`, n)}
+          onClose={() => navigate(liveLink, { replace: true })}
+        />
+      </div>
+    );
+  }
 
-      if (fetchError) {
-        console.error("Error fetching order:", fetchError);
-        return;
-      }
-
-      if (orders && orders.length > 0) {
-        const order = orders[0];
-        if (order.is_paid) return;
-
-        const { error: updateError } = await supabase
-          .from("orders")
-          .update({ is_paid: true })
-          .eq("id", order.id);
-
-        if (!updateError) {
-          toast({ title: "Pagamento confirmado", description: `Pedido #${order.id} marcado como pago.` });
-
-          // Send WhatsApp confirmation
-          try {
-            await supabase.functions.invoke("zapi-send-paid-order", {
-              body: { tenant_id: order.tenant_id, order_id: order.id, customer_phone: order.customer_phone, total: Number(order.total_amount || 0) },
-            });
-          } catch (err) {
-            console.error("Erro ao enviar confirmação WhatsApp:", err);
-          }
-
-          // Bling sync
-          try {
-            const { data: blingIntegration } = await supabase
-              .from("integration_bling")
-              .select("is_active, sync_orders, access_token")
-              .eq("tenant_id", order.tenant_id)
-              .maybeSingle();
-
-            if (blingIntegration?.is_active && blingIntegration?.sync_orders && blingIntegration?.access_token) {
-              await supabase.functions.invoke("bling-sync-orders", {
-                body: { action: "send_order", order_id: order.id, tenant_id: order.tenant_id },
-              });
-            }
-          } catch (err) {
-            console.error("Erro ao sincronizar com Bling:", err);
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Error updating payment status:", error);
-    } finally {
-      setIsUpdating(false);
-    }
-  };
-
-  useEffect(() => {
-    document.title = `${config.title} | Pagamento`;
-    updateOrderStatus();
-  }, [status, preferenceId]);
-
-  const catalogLink = tenantSlug ? `/t/${tenantSlug}` : "/";
+  if (phase === "checking") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <div className="max-w-md w-full rounded-xl border-2 p-8 text-center bg-gray-50 border-gray-200">
+          <Loader2 className="mx-auto h-12 w-12 mb-4 animate-spin text-muted-foreground" />
+          <h1 className="text-xl font-bold mb-2">Confirmando seu pagamento…</h1>
+          <p className="text-muted-foreground">Isso leva só alguns segundos.</p>
+          <Link to={liveLink} className="inline-block mt-6 text-sm underline text-muted-foreground">Voltar para a vitrine</Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -121,17 +137,15 @@ const Retorno = () => {
           <Icon className={`mx-auto h-16 w-16 mb-4 ${config.color}`} />
           <h1 className="text-2xl font-bold mb-2">{config.title}</h1>
           <p className="text-muted-foreground mb-6">{config.desc}</p>
-
           <div className="flex flex-col gap-3">
             <Link
               to={catalogLink}
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary text-primary-foreground px-6 py-3 font-medium hover:opacity-90 transition"
             >
               <ShoppingBag className="h-5 w-5" />
-              Voltar ao catálogo
+              {fromLive ? "Voltar para a vitrine" : "Voltar ao catálogo"}
             </Link>
-
-            {status === "failure" && (
+            {status === "failure" && !fromLive && (
               <Link
                 to={tenantSlug ? `/t/${tenantSlug}/checkout` : catalogLink}
                 className="inline-flex items-center justify-center rounded-lg border border-border px-6 py-3 font-medium hover:bg-accent transition"
@@ -141,10 +155,7 @@ const Retorno = () => {
             )}
           </div>
         </div>
-
-        <p className="text-xs text-center text-muted-foreground mt-4">
-          Em caso de dúvidas, entre em contato com a loja.
-        </p>
+        <p className="text-xs text-center text-muted-foreground mt-4">Em caso de dúvidas, entre em contato com a loja.</p>
       </div>
     </div>
   );

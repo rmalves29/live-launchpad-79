@@ -14,6 +14,10 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
 import { olistRequest, olistErrorMessage } from "../_shared/olist.ts";
+import {
+  addressDiffers, buildParcelas, cleanPayMap, cleanShipMap, formaRecebimentoFor, freightKey, parseFreightNote, pickCorreiosPacSedex, pickTransportador, serviceName, totalsAdjust,
+} from "../_shared/olist-map.ts";
+import { linkOrCreateOlistProduct, loadTinyShipping } from "../_shared/olist-push.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -27,7 +31,10 @@ const norm = (v: unknown) => String(v ?? "").trim();
 const digits = (v: unknown) => norm(v).replace(/\D/g, "");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_ATTEMPTS = 5;
-const SETTINGS_COLS = "is_active, status, deposit_id, send_orders, auto_send, order_situacao, issue_invoice, invoice_model, sync_tracking, send_from";
+export const OLIST_ORDER_TAG = "Pedido Cartzy";
+// Lojas em que a transportadora vai sempre como Correios PAC/SEDEX (pedido do Rafael, 03/12/2026): Francisca Joias.
+const PAC_SEDEX_TENANTS = new Set(["9a5e66ab-bf83-4ef8-ba8b-cc21109755f6"]);
+const SETTINGS_COLS = "is_active, status, deposit_id, send_orders, auto_send, order_situacao, issue_invoice, invoice_model, sync_tracking, send_from, shipping_map, shipping_default, shipping_catalog, payment_map, update_contacts, auto_create_products";
 
 function validEmail(v: unknown): string {
   const e = norm(v).toLowerCase();
@@ -36,18 +43,6 @@ function validEmail(v: unknown): string {
 function uf(v: unknown): string {
   const s = norm(v).toUpperCase();
   return /^[A-Z]{2}$/.test(s) ? s : "";
-}
-function money(s: string): number {
-  const t = s.replace(/[^\d.,]/g, "");
-  if (!t) return 0;
-  const n = t.includes(",") ? Number(t.replace(/\./g, "").replace(",", ".")) : Number(t);
-  return Number.isFinite(n) ? n : 0;
-}
-// o frete do pedido vem na observação: "[FRETE] Nome | R$ 12,50"
-function parseFreight(obs: string): { nome: string; valor: number } {
-  const m = obs.match(/\[FRETE\]\s*([^|]+?)\s*\|\s*R\$\s*([\d.,]+)/i);
-  if (m) return { nome: m[1].trim(), valor: money(m[2]) };
-  return { nome: "", valor: 0 };
 }
 const errText = (r: { status: number; data: any }, what: string) => {
   const det = Array.isArray(r.data?.detalhes) ? r.data.detalhes.map((d: any) => d?.mensagem || d?.campo).filter(Boolean).join("; ") : "";
@@ -61,8 +56,38 @@ async function loadSettings(supabase: any, tenantId: string) {
 }
 
 // ---- contato (cliente) na Olist: acha pelo CPF/CNPJ, senão cria ----
-async function ensureContact(supabase: any, tenantId: string, order: any, customer: any): Promise<{ id?: number; error?: string }> {
-  if (customer?.olist_contact_id) return { id: Number(customer.olist_contact_id) };
+function contactAddress(order: any, customer: any) {
+  return {
+    endereco: norm(order.customer_street || customer?.street),
+    numero: norm(order.customer_number || customer?.number) || "S/N",
+    complemento: norm(order.customer_complement || customer?.complement),
+    bairro: norm(order.customer_neighborhood || customer?.neighborhood),
+    municipio: norm(order.customer_city || customer?.city),
+    cep: digits(order.customer_cep || customer?.cep),
+    uf: uf(order.customer_state || customer?.state),
+  };
+}
+
+// Cliente que já existe no Tiny: com "atualizar endereço" ligado, confere e corrige o endereço (igual ao Bling).
+// Falha aqui não trava o pedido: o endereço de entrega do pedido já vai certo.
+async function maybeUpdateContact(supabase: any, tenantId: string, contactId: number, order: any, customer: any, cfg: any) {
+  if (!cfg?.update_contacts) return;
+  try {
+    const want = contactAddress(order, customer);
+    const cur = await olistRequest(supabase, tenantId, "GET", `/contatos/${contactId}`);
+    if (!cur.ok || !addressDiffers(cur.data, want)) return;
+    const r = await olistRequest(supabase, tenantId, "PUT", `/contatos/${contactId}`, { endereco: { ...(cur.data?.endereco || {}), ...want } });
+    if (!r.ok) console.warn("[olist-orders] endereço do contato não atualizado:", contactId, r.status);
+  } catch (e) {
+    console.warn("[olist-orders] endereço do contato:", (e as Error).message);
+  }
+}
+
+async function ensureContact(supabase: any, tenantId: string, order: any, customer: any, cfg?: any): Promise<{ id?: number; error?: string }> {
+  if (customer?.olist_contact_id) {
+    await maybeUpdateContact(supabase, tenantId, Number(customer.olist_contact_id), order, customer, cfg);
+    return { id: Number(customer.olist_contact_id) };
+  }
   const doc = digits(customer?.cpf);
   const validDoc = doc.length === 11 || doc.length === 14 ? doc : "";
   if (validDoc) {
@@ -70,6 +95,7 @@ async function ensureContact(supabase: any, tenantId: string, order: any, custom
     const found = f.ok ? (f.data?.itens || [])[0] : null;
     if (found?.id) {
       if (customer?.id) await supabase.from("customers").update({ olist_contact_id: found.id }).eq("id", customer.id);
+      await maybeUpdateContact(supabase, tenantId, Number(found.id), order, customer, cfg);
       return { id: Number(found.id) };
     }
   }
@@ -81,15 +107,7 @@ async function ensureContact(supabase: any, tenantId: string, order: any, custom
     ...(validDoc ? { cpfCnpj: validDoc } : {}),
     ...(phone ? { celular: phone, telefone: phone } : {}),
     ...(validEmail(customer?.email) ? { email: validEmail(customer?.email) } : {}),
-    endereco: {
-      endereco: norm(order.customer_street || customer?.street),
-      numero: norm(order.customer_number || customer?.number) || "S/N",
-      complemento: norm(order.customer_complement || customer?.complement),
-      bairro: norm(order.customer_neighborhood || customer?.neighborhood),
-      municipio: norm(order.customer_city || customer?.city),
-      cep: digits(order.customer_cep || customer?.cep),
-      uf: uf(order.customer_state || customer?.state),
-    },
+    endereco: contactAddress(order, customer),
   };
   const c = await olistRequest(supabase, tenantId, "POST", "/contatos", body);
   if (!c.ok || !c.data?.id) return { error: errText(c, "o cadastro do cliente") };
@@ -150,7 +168,7 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
     }
 
     // já existe na Olist? (evita duplicar se uma tentativa anterior caiu depois de criar)
-    const ecom = String(order.unique_order_id || order.id);
+    const ecom = `${order.unique_order_id || order.id}${num(order.olist_resend_count) > 0 ? `-R${num(order.olist_resend_count)}` : ""}`;
     const dup = await olistRequest(supabase, tenantId, "GET", `/pedidos?numeroPedidoEcommerce=${encodeURIComponent(ecom)}&limit=1`);
     const existing = dup.ok ? (dup.data?.itens || [])[0] : null;
     if (existing?.id) {
@@ -163,13 +181,19 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
     // produtos
     const itens: any[] = [];
     const semVinculo: string[] = [];
+    const criados: string[] = [];
     for (const it of items) {
-      const pid = await resolveProductId(supabase, tenantId, it);
+      let pid = await resolveProductId(supabase, tenantId, it);
+      // sem vínculo: com "cadastrar produto que não existir" ligado, cria no Tiny (produto simples, sem estoque inicial)
+      if (!pid && cfg.auto_create_products && it.product_id) {
+        const c = await linkOrCreateOlistProduct(supabase, tenantId, Number(it.product_id), true);
+        if (c.id) { pid = c.id; if (c.created) criados.push(norm(it.products?.sku_erp || it.products?.code || it.product_code)); }
+      }
       if (!pid) { semVinculo.push(norm(it.products?.sku_erp || it.products?.code || it.product_code || it.product_name)); continue; }
       itens.push({ produto: { id: pid, tipo: "P" }, quantidade: num(it.qty) || 1, valorUnitario: num(it.unit_price) });
     }
     if (semVinculo.length) {
-      const msg = `Produto(s) sem vínculo com a Olist: ${semVinculo.join(", ")}. Importe ou vincule pelo código ERP.`;
+      const msg = `Produto(s) sem vínculo com a Olist: ${semVinculo.join(", ")}. ${cfg.auto_create_products ? "Não foi possível cadastrar no Olist." : "Importe, vincule pelo código ERP ou ligue \"cadastrar produto que não existir\"."}`;
       await markError(supabase, tenantId, orderId, msg, attempts);
       return { ok: false, error: msg };
     }
@@ -182,20 +206,42 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
         .or(`phone.eq.${phone},phone.like.%${phone.slice(-9)}%`).limit(1).maybeSingle();
       customer = data;
     }
-    const contact = await ensureContact(supabase, tenantId, order, customer);
+    const contact = await ensureContact(supabase, tenantId, order, customer, cfg);
     if (!contact.id) { await markError(supabase, tenantId, orderId, contact.error || "Não foi possível cadastrar o cliente na Olist", attempts); return { ok: false, error: contact.error }; }
 
-    const frete = parseFreight(norm(order.observation));
-    const desconto = num(order.coupon_discount);
+    const frete = parseFreightNote(order.observation);
+    // total igual ao pago: desconto (cupom + Pix + acertos) ou outras despesas fecham a diferença
+    const itemsTotal = itens.reduce((s, i) => s + num(i.valorUnitario) * num(i.quantidade), 0);
+    const paid = num(order.total_amount) > 0 ? num(order.total_amount) : itemsTotal + frete.valor - num(order.coupon_discount);
+    const adj = totalsAdjust(itemsTotal, frete.valor, paid);
+    // transportador: ligação do painel > mesmo nome do serviço > padrão; frete grátis vai com a modalidade e valor 0
+    // Regra (03/12/2026), só nas lojas de PAC_SEDEX_TENANTS: transportadora sempre Correios PAC ou SEDEX.
+    // Lista de formas da Olist carregada na hora se ainda não tiver.
+    const pacSedex = PAC_SEDEX_TENANTS.has(tenantId);
+    let formasOlist: any[] = Array.isArray(cfg.shipping_catalog) ? cfg.shipping_catalog : [];
+    if (pacSedex && frete.nome && !formasOlist.length) {
+      const t = await loadTinyShipping(supabase, tenantId);
+      if (t.formas.length) { formasOlist = t.formas; cfg.shipping_catalog = t.formas; await supabase.from("integration_olist").update({ shipping_catalog: t.formas }).eq("tenant_id", tenantId); }
+    }
+    const transportador = (pacSedex ? pickCorreiosPacSedex(frete.nome, formasOlist) : null)
+      || pickTransportador(order, cleanShipMap(cfg.shipping_map), formasOlist,
+        cfg.shipping_default && num(cfg.shipping_default.forma_envio_id) ? { forma_envio_id: num(cfg.shipping_default.forma_envio_id), forma_frete_id: num(cfg.shipping_default.forma_frete_id) || null } : null);
+    // pagamento: forma de recebimento escolhida para o meio do pedido, com as parcelas
+    const formaId = formaRecebimentoFor(order.payment_method, cleanPayMap(cfg.payment_map));
+    const dataPedido = new Date(order.paid_at || order.created_at || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
     const payload: any = {
       idContato: contact.id,
       // data no horário de Brasília (em UTC um pedido pago às 22h já caía no dia seguinte)
-      data: new Date(order.paid_at || order.created_at || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }),
+      data: dataPedido,
       situacao: [0, 3, 4, 1, 7].includes(num(cfg.order_situacao)) ? num(cfg.order_situacao) : 3,
       itens,
       valorFrete: frete.valor,
-      ...(desconto > 0 ? { valorDesconto: desconto } : {}),
-      observacoes: `Pedido Cartzy #${order.id}${order.event_type ? ` (${order.event_type})` : ""}`,
+      ...(adj.desconto > 0 ? { valorDesconto: adj.desconto } : {}),
+      ...(adj.outras > 0 ? { valorOutrasDespesas: adj.outras } : {}),
+      ...(transportador ? { transportador: { fretePorConta: transportador.fretePorConta, formaEnvio: transportador.formaEnvio, ...(transportador.formaFrete ? { formaFrete: transportador.formaFrete } : {}) } } : {}),
+      ...(formaId ? { pagamento: { formaRecebimento: { id: formaId }, parcelas: buildParcelas(paid, order.payment_installments, dataPedido, formaId) } } : {}),
+      observacoes: `Pedido Cartzy #${order.id}${order.event_type ? ` (${order.event_type})` : ""}${frete.nome ? ` | Frete: ${frete.nome}` : ""}`,
+      ...(criados.length ? { observacoesInternas: `Produto(s) cadastrado(s) pelo Cartzy neste envio: ${criados.join(", ")}` } : {}),
       ecommerce: { numeroPedidoEcommerce: ecom },
       ...(cfg.deposit_id ? { deposito: { id: Number(cfg.deposit_id) } } : {}),
       enderecoEntrega: {
@@ -220,6 +266,9 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
       olist_order_id: r.data.id, olist_order_number: norm(r.data.numeroPedido), olist_sync_status: "synced", olist_sync_error: null,
       olist_attempts: attempts, olist_last_attempt_at: new Date().toISOString(),
     }).eq("id", orderId);
+    // Marcador "Pedido Cartzy" em todo pedido enviado (todas as lojas). Se a Olist recusar, o pedido segue enviado.
+    const tag = await olistRequest(supabase, tenantId, "POST", `/pedidos/${r.data.id}/marcadores`, [{ descricao: OLIST_ORDER_TAG }], 1);
+    if (!tag.ok) console.warn(`[olist-orders] marcador não aplicado no pedido ${orderId}:`, JSON.stringify(tag.data).slice(0, 200));
     return { ok: true, olist_order_id: Number(r.data.id) };
   } catch (e) {
     const msg = (e as Error).message || "Erro inesperado";
@@ -372,9 +421,49 @@ Deno.serve(async (req) => {
       if (body.send_history === true) patch.send_from = null;
       if (patch.send_orders === false) patch.auto_send = false;
       if (patch.auto_send === true && !(patch.send_orders ?? cfg.send_orders)) patch.send_orders = true;
+      for (const k of ["update_contacts", "auto_create_products"]) if (typeof s[k] === "boolean") patch[k] = s[k];
+      if (s.shipping_map !== undefined) patch.shipping_map = cleanShipMap(s.shipping_map);
+      if (s.payment_map !== undefined) patch.payment_map = cleanPayMap(s.payment_map);
+      if (s.shipping_default !== undefined) {
+        const e = Math.floor(num(s.shipping_default?.forma_envio_id));
+        const f = Math.floor(num(s.shipping_default?.forma_frete_id));
+        patch.shipping_default = e > 0 ? { forma_envio_id: e, ...(f > 0 ? { forma_frete_id: f } : {}) } : null;
+      }
       const { error } = await supabase.from("integration_olist").update(patch).eq("tenant_id", tenantId);
       if (error) return json({ success: false, error: "Não foi possível salvar" });
       return json({ success: true, settings: await loadSettings(supabase, tenantId) });
+    }
+
+    // Formas de envio do Tiny (guardadas para o envio automático achar pelo nome) + fretes que o Cartzy já usou.
+    if (action === "shipping_options") {
+      const t = await loadTinyShipping(supabase, tenantId);
+      if (t.error && !t.formas.length) return json({ success: false, error: t.error });
+      await supabase.from("integration_olist").update({ shipping_catalog: t.formas }).eq("tenant_id", tenantId);
+      const since = new Date(Date.now() - 90 * 86400000).toISOString();
+      const { data: rows } = await supabase.from("orders").select("shipping_provider, observation")
+        .eq("tenant_id", tenantId).gte("created_at", since).like("observation", "%[FRETE]%").order("id", { ascending: false }).limit(1000);
+      const seen = new Map<string, { key: string; label: string; provider: string; count: number }>();
+      for (const r of rows || []) {
+        const fr = parseFreightNote(r.observation);
+        if (!fr.nome) continue;
+        const key = freightKey(r.shipping_provider, fr.nome);
+        const cur = seen.get(key);
+        if (cur) cur.count++;
+        else seen.set(key, { key, label: `${norm(r.shipping_provider) || "Frete da loja"} · ${serviceName(fr.nome)}`, provider: norm(r.shipping_provider), count: 1 });
+      }
+      const { data: custom } = await supabase.from("custom_shipping_options").select("name").eq("tenant_id", tenantId).eq("is_active", true).limit(100);
+      for (const c of custom || []) {
+        const key = freightKey(null, c.name);
+        if (!seen.has(key)) seen.set(key, { key, label: `Frete da loja · ${norm(c.name)}`, provider: "", count: 0 });
+      }
+      return json({ success: true, formas: t.formas, cartzy: Array.from(seen.values()).sort((a, b) => b.count - a.count), warning: t.error || null });
+    }
+
+    if (action === "payment_options") {
+      const r = await olistRequest(supabase, tenantId, "GET", "/formas-recebimento?limit=100");
+      if (!r.ok) return json({ success: false, error: errText(r, "a leitura das formas de recebimento") });
+      const formas = (r.data?.itens || []).filter((f: any) => String(f?.situacao ?? "1") !== "2").map((f: any) => ({ id: num(f.id), nome: norm(f.nome) }));
+      return json({ success: true, formas });
     }
 
     if (action === "status") {
@@ -410,6 +499,29 @@ Deno.serve(async (req) => {
         await sleep(400);
       }
       return json({ success: true, found: ids.length, sent, failed, errors: errors.slice(0, 5) });
+    }
+
+    // Reenvio: cancela o pedido antigo no Tiny e cria de novo (número do e-commerce com "-R1", "-R2"...). Com nota emitida, não.
+    if (action === "resend_order") {
+      const id = num(body.order_id);
+      if (!id) return json({ success: false, error: "order_id é obrigatório" }, 400);
+      const { data: o } = await supabase.from("orders").select("id, olist_order_id, olist_invoice_status, olist_resend_count, is_paid, is_cancelled")
+        .eq("id", id).eq("tenant_id", tenantId).maybeSingle();
+      if (!o) return json({ success: false, error: "Pedido não encontrado" });
+      if (!o.is_paid || o.is_cancelled) return json({ success: false, error: "Só dá para reenviar pedido pago e não cancelado" });
+      if (o.olist_invoice_status === "issued") return json({ success: false, error: "Este pedido já tem nota fiscal emitida no Olist: cancele a nota lá antes de reenviar" });
+      if (o.olist_order_id) {
+        const c = await olistRequest(supabase, tenantId, "PUT", `/pedidos/${o.olist_order_id}/situacao`, { situacao: 2 });
+        if (!c.ok && c.status !== 404) return json({ success: false, error: errText(c, "o cancelamento do pedido antigo no Olist") });
+      }
+      await supabase.from("orders").update({
+        olist_order_id: null, olist_order_number: null, olist_sync_status: null, olist_sync_error: null, olist_attempts: 0,
+        olist_invoice_id: null, olist_invoice_status: null, olist_invoice_error: null, olist_resend_count: num(o.olist_resend_count) + 1,
+      }).eq("id", id).eq("tenant_id", tenantId);
+      const r = await sendOrder(supabase, tenantId, id, cfg);
+      let invoice: any = null;
+      if (r.ok && !r.skipped && cfg.issue_invoice) invoice = await issueInvoice(supabase, tenantId, id, cfg);
+      return json({ success: r.ok, ...r, invoice, resent: true });
     }
 
     if (action === "invoice") {

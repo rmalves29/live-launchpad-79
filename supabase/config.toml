@@ -41,6 +41,9 @@ verify_jwt = false
 [functions.olist-orders]
 verify_jwt = false
 
+[functions.olist-push-products]
+verify_jwt = false
+
 [functions.fretebarato-shipping]
 verify_jwt = false
 
@@ -51,4 +54,7 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.erp-stock-reconcile]
+verify_jwt = false
+
+[functions.sorteio-grupos]
 verify_jwt = false

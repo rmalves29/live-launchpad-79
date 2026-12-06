@@ -9,6 +9,16 @@ import {
 import './live-shop.css';
 import ImageLightbox from './ImageLightbox';
 import { computeOrderTotals, pixDiscountPerOrder } from '../../../supabase/functions/_shared/order-totals.ts';
+import LeadGate from './LeadGate';
+import RouletteTrail from './RouletteTrail';
+import SocialProof from './SocialProof';
+import RouletteSpin from './RouletteSpin';
+import { applyQtyTiers, nextQtyTier, qtyTierPrice } from '@/lib/live-qty-tiers';
+import { applyUpsell } from '@/lib/live-upsell';
+import { applyKits, kitProgress, type Kit } from '@/lib/live-kits';
+import KitBuilder, { type KitCard, type KitPick } from './KitBuilder';
+import PrizeLookup from './PrizeLookup';
+import { spinBase, spinsFor } from '@/lib/live-roulette';
 
 type Screen = 'shop' | 'cart' | 'checkout' | 'done';
 type Modal =
@@ -20,6 +30,11 @@ type Modal =
 
 const EMPTY_CUSTOMER: LiveCustomer = {
   name: '', phone: '', cpf: '', email: '', cep: '', street: '', number: '', complement: '', neighborhood: '', city: '', state: '',
+};
+
+// Juntar Pedidos no Mesmo Frete (mesmo texto do checkout). Nunca vem marcada sozinha: a cliente escolhe.
+const MERGE_SHIP_OPTION: ShippingOption = {
+  id: 'merge_order', name: 'Juntar com pedido anterior', company: 'Frete Grátis', price: 0, delivery_time: 'Mesmo envio do pedido anterior',
 };
 
 const mmss = (s: number) => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
@@ -137,6 +152,12 @@ export default function LiveShop() {
   const [screen, setScreen] = useState<Screen>('shop');
   const [modal, setModal] = useState<Modal>(null);
   const [zoomPhoto, setZoomPhoto] = useState<{ src: string; alt: string } | null>(null);
+  // Pré-cadastro (quando a loja liga): feito uma vez por aparelho; o servidor guarda o lead.
+  const [leadDone, setLeadDone] = useState<boolean>(() => !!readLS<string | null>(`live_lead_${slug}`, null));
+  const [prizeOpen, setPrizeOpen] = useState(false);
+  // Roleta depois do pagamento: dados do pedido pago (prêmios já sorteados) e se o pop-up está aberto
+  const [spinData, setSpinData] = useState<{ orderId: number; prizes: string[]; wheel: string[]; celebrate: boolean } | null>(null);
+  const [spinOpen, setSpinOpen] = useState(false);
   const [cart, setCart] = useState<CartLine[]>(() => readLS<CartLine[]>(`live_cart_${slug}`, []));
   const [direct, setDirect] = useState<CartLine[] | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -159,6 +180,7 @@ export default function LiveShop() {
   const [shipId, setShipId] = useState<string>('');
   const [shipLoading, setShipLoading] = useState(false);
   const [shipNotice, setShipNotice] = useState('');
+  const [mergeOk, setMergeOk] = useState(false); // cliente tem pedido pago recente: pode juntar no mesmo frete
   const [pay, setPay] = useState<'pix' | 'card'>('pix');
   // "Pagar na retirada": caixinha marcada pela cliente (só existe com frete Retirada) e tela final desse caso
   const [pickupPay, setPickupPay] = useState(false);
@@ -236,7 +258,7 @@ export default function LiveShop() {
       setError(null);
       if (res.version) versionRef.current = res.version;
       if (res.tenant) {
-        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null });
+        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [] });
         // diferença entre o relógio do servidor e o do aparelho (a contagem da oferta usa o do servidor)
         if (res.flashes?.[0]?.now) clockOffset.current = new Date(res.flashes[0].now).getTime() - Date.now();
         if (!res.payment.pix && res.payment.card) setPay('card');
@@ -245,7 +267,7 @@ export default function LiveShop() {
       setNextOffset(offset + 40);
       if (!opts.append) triedAt.current = -1;
       if (offset === 0 && !opts.q && res.tenant) {
-        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null }, items: res.items, total: res.total || 0 });
+        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [] }, items: res.items, total: res.total || 0 });
       }
       setProducts((prev) => {
         if (!opts.append) return res.items;
@@ -414,6 +436,35 @@ export default function LiveShop() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openOrder, customer?.phone]);
 
+  // Cupom da live em destaque: só aparece se o código estiver entre os cupons ativos da live (vindos do servidor).
+  const featuredCfg = meta?.features?.cupom_destaque;
+  const featured = featuredCfg?.enabled ? meta?.coupons.find((c) => c.code === featuredCfg.code) || null : null;
+  // Contagem de 5 minutos depois de copiar (só visual; guardada no aparelho para continuar se a página recarregar).
+  const COPY_WINDOW_MS = 5 * 60_000;
+  const copyKey = `live_coupon_timer_${slug}`;
+  const [copyUntil, setCopyUntil] = useState<number | null>(() => {
+    const saved = readLS<{ code: string; until: number } | null>(copyKey, null);
+    return saved && saved.until > Date.now() ? saved.until : null;
+  });
+  const copyLeft = copyUntil ? Math.max(0, Math.ceil((copyUntil - tick) / 1000)) : 0;
+  useEffect(() => {
+    if (copyUntil && copyLeft <= 0) { setCopyUntil(null); writeLS(copyKey, null); }
+  }, [copyUntil, copyLeft, copyKey]);
+  async function copyFeatured(code: string) {
+    try { await navigator.clipboard.writeText(code); } catch { /* sem acesso à área de transferência: o código já fica no campo do cupom */ }
+    setCouponInput(code);
+    const until = Date.now() + COPY_WINDOW_MS;
+    setCopyUntil(until);
+    setTick(Date.now());
+    writeLS(copyKey, { code, until });
+  }
+
+  // Guarda o pedido que acabou de ir para o pagamento: a vitrine acompanha e abre a roleta quando pagar.
+  function rememberPaidWatch(orderId: unknown, phone: string) {
+    if (!meta?.features?.roleta?.enabled || !orderId) return;
+    writeLS(`live_paid_watch_${slug}`, { order_id: Number(orderId), phone, at: Date.now() });
+  }
+
   function notMe() {
     try { sessionStorage.setItem(`live_norecognize_${slug}`, '1'); } catch { /* ignora */ }
     writeLS(`live_phone_${slug}`, null);
@@ -431,10 +482,68 @@ export default function LiveShop() {
   }
 
   // ------------------------------------------------ cálculos
-  const lines = direct ?? cart;
+  // Preço por quantidade (se ligado): as peças da faixa já entram com o preço da faixa. O servidor recalcula igual.
+  const qtd = meta?.features?.qtd;
+  const qtdOn = !!qtd?.enabled;
+  const qtyIds = useMemo(() => new Set((meta?.qty_tier_ids || []).map(Number)), [meta?.qty_tier_ids]);
+  const isQtyEligible = (id: number) => qtdOn && (qtd!.scope === 'all' || qtyIds.has(Number(id)));
+  const rawLines = direct ?? cart;
+  // Upsell (se ligado): 1 unidade do produto da oferta com desconto, só com outro produto no carrinho. Vem antes da faixa.
+  const upsellCfg = meta?.features?.upsell;
+  const upsellItem = upsellCfg?.enabled ? meta?.upsell_item || null : null;
+  const upsellIds = useMemo(() => new Set(upsellItem ? [upsellItem.id, ...upsellItem.variants.map((v) => v.id)] : []), [upsellItem]);
+  const upsellCalc = useMemo(() => (upsellItem && upsellCfg
+    ? applyUpsell(rawLines.map((l) => ({ product_id: l.product_id, parent_id: upsellIds.has(l.product_id) ? upsellItem.id : null, price: l.price, qty: l.qty })), upsellCfg)
+    : null), [rawLines, upsellItem, upsellCfg, upsellIds]);
+  const baseLines: CartLine[] = useMemo(() => (upsellCalc
+    ? rawLines.map((l, i) => (i === upsellCalc.index ? { ...l, price: upsellCalc.unit, was: l.was || l.price } : l))
+    : rawLines), [rawLines, upsellCalc]);
+  // Kits (se ligados): grupos completos de peças elegíveis com o preço do kit; a linha do upsell fica de fora.
+  const kitsOn = meta?.features?.kits?.enabled === true;
+  const kits: KitCard[] = useMemo(() => (kitsOn ? meta?.kits || [] : []), [kitsOn, meta?.kits]);
+  const kitCalc = useMemo(() => (kits.length
+    ? applyKits(baseLines.map((l, i) => ({ product_id: l.product_id, price: l.price, qty: l.qty, blocked: i === upsellCalc?.index })), kits as Kit[])
+    : null), [baseLines, kits, upsellCalc]);
+  const kitLines: CartLine[] = useMemo(() => (kitCalc && kitCalc.applied.length
+    ? baseLines.map((l, i) => (kitCalc.kitted[i] ? { ...l, price: kitCalc.units[i], was: l.was || l.price } : l))
+    : baseLines), [baseLines, kitCalc]);
+  const qtyCalc = useMemo(() => (qtdOn
+    ? applyQtyTiers(kitLines.map((l, i) => ({ price: l.price, qty: l.qty, eligible: i !== upsellCalc?.index && !kitCalc?.kitted[i] && (qtd!.scope === 'all' || qtyIds.has(Number(l.product_id))) })), qtd!.tiers, qtd!.unit)
+    : null), [kitLines, kitCalc, upsellCalc, qtdOn, qtd, qtyIds]);
+  const lines: CartLine[] = useMemo(() => (qtyCalc?.tier
+    ? kitLines.map((l, i) => (qtyCalc.tiered[i] ? { ...l, price: qtyCalc.units[i], was: qtyCalc.units[i] < l.price ? (l.was || l.price) : (l.was && l.was > qtyCalc.units[i] ? l.was : null) } : l))
+    : kitLines), [kitLines, qtyCalc]);
+  const [kitOpen, setKitOpen] = useState<KitCard | null>(null);
+  // Barra fixa do rodapé com total já com descontos e "Você economiza" (se ligada). Na vitrine, direct é null: lines = carrinho.
+  const barOn = meta?.features?.barra_rodape?.enabled === true && !direct;
+  // Oferta "só aparece uma vez" antes de abrir o carrinho (marcada por aparelho)
+  const upsellKey = upsellItem ? `live_upsell_${slug}_${upsellItem.id}` : '';
+  const [upsellOpen, setUpsellOpen] = useState(false);
+  function goCart() {
+    const inCart = cart.some((l) => upsellIds.has(l.product_id));
+    if (upsellItem && cart.length > 0 && !inCart && !readLS<string | null>(upsellKey, null)) {
+      writeLS(upsellKey, '1');
+      setUpsellOpen(true);
+      return;
+    }
+    setScreen('cart');
+  }
+  function acceptUpsell() {
+    setUpsellOpen(false);
+    if (!upsellItem) return;
+    if (upsellItem.variants.length > 0) { onAdd(upsellItem, 'cart'); return; }
+    if (openOrder) { withCustomer(() => { addLine(upsellItem, null, 1).then((ok) => ok && setScreen('cart')); }); return; }
+    addLine(upsellItem, null, 1).then((ok) => ok && setScreen('cart'));
+  }
+  const qtyNext = qtdOn && qtyCalc ? nextQtyTier(qtd!.tiers, qtyCalc.eligibleQty) : null;
+  const qtyMinTier = qtdOn ? qtd!.tiers[0] : null;
+  // Frete grátis por quantidade de itens (modalidade escolhida pela loja)
+  const freeShip = qtd?.free_ship?.enabled ? qtd.free_ship : null;
+  const itemCount = rawLines.reduce((n, l) => n + l.qty, 0);
   const cartCount = cart.reduce((n, l) => n + l.qty, 0);
   const subtotal = cartSubtotal(lines);
-  const original = cartOriginal(lines);
+  // preço "de" vem de antes da faixa: no preço fixo por peça uma peça pode subir, e isso não pode virar economia
+  const original = cartOriginal(kitLines);
   const coupon: LiveCoupon | undefined = meta?.coupons.find((c) => c.code === couponCode);
   const couponCalc = couponCode ? previewCoupon(coupon, lines) : { ok: false, discount: 0 };
   // Cupom digitado vale primeiro; se não houver, entra sozinho o cupom "automático" de maior desconto.
@@ -442,6 +551,52 @@ export default function LiveShop() {
   const couponIsAuto = !couponCalc.ok && !!autoCoupon;
   const effectiveCode = couponCalc.ok ? couponCode : autoCoupon?.coupon.code || null;
   const couponOff = couponCalc.ok ? couponCalc.discount : autoCoupon?.discount || 0;
+  // Roleta (se ligada): giros previstos do carrinho. O servidor recalcula e sorteia no pagamento.
+  const roulette = meta?.features?.roleta;
+  const rouletteOn = !!roulette?.enabled;
+  // Depois de pagar: a vitrine acompanha o pedido (até 3 h) e abre a roleta sozinha quando o pagamento confirma.
+  const watchKey = `live_paid_watch_${slug}`;
+  useEffect(() => {
+    if (!rouletteOn || !meta) return;
+    const w = readLS<{ order_id: number; phone: string; at: number } | null>(watchKey, null);
+    if (!w?.order_id || !w.phone || Date.now() - Number(w.at || 0) > 3 * 3600_000) { if (w) writeLS(watchKey, null); return; }
+    let stop = false;
+    let tries = 0;
+    const check = async () => {
+      if (stop || document.visibilityState !== 'visible') return;
+      tries += 1;
+      if (tries > 80) { stop = true; return; }
+      const r: any = await liveApi('roulette_watch', slug, { order_id: w.order_id, phone: w.phone }).catch(() => null);
+      if (!r || stop) return;
+      if (!r.ok) { if (r.code === 'NOT_FOUND') { stop = true; writeLS(watchKey, null); } return; }
+      if (r.status === 'cancelled') { stop = true; writeLS(watchKey, null); return; }
+      if (r.status !== 'paid') return;
+      stop = true;
+      writeLS(watchKey, null);
+      const prizes: string[] = Array.isArray(r.prizes) ? r.prizes : [];
+      if (!prizes.length) return;
+      const seen = Number(readLS<number>(`live_roulette_seen_${slug}_${w.order_id}`, 0)) || 0;
+      setSpinData({ orderId: Number(w.order_id), prizes, wheel: Array.isArray(r.wheel) ? r.wheel : [], celebrate: seen === 0 });
+      if (seen < prizes.length) setSpinOpen(true);
+    };
+    check();
+    const t = setInterval(check, 15_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rouletteOn, !!meta, slug]);
+  const spinLines = lines.map((l) => ({ price: l.price, qty: l.qty, extraSpins: meta?.roulette_extra?.[String(l.product_id)] || 0 }));
+  const spins = rouletteOn ? spinsFor(roulette, spinLines, couponOff) : 0;
+  const spinBaseValue = rouletteOn ? spinBase(spinLines, couponOff) : 0;
+  // Avisa quando a cliente sobe de faixa. Começa a comparar só depois que a vitrine carregou
+  // (carrinho salvo não dispara aviso ao abrir a página).
+  const prevSpins = useRef<number | null>(null);
+  useEffect(() => {
+    if (!meta) return;
+    if (rouletteOn && prevSpins.current != null && spins > prevSpins.current) toast(`${spins} ${spins > 1 ? 'rodadas garantidas' : 'rodada garantida'} na roleta!`);
+    prevSpins.current = spins;
+  }, [spins, rouletteOn, toast, meta]);
   const gift = useMemo(() => {
     const eligible = (meta?.gifts || []).filter((g) => subtotal >= g.minimum_purchase_amount);
     return eligible.sort((a, b) => b.minimum_purchase_amount - a.minimum_purchase_amount)[0] || null;
@@ -451,7 +606,8 @@ export default function LiveShop() {
     if (meta?.affiliate?.free_ship_min != null) mins.push(meta.affiliate.free_ship_min);
     return mins.length ? Math.min(...mins) : null;
   }, [meta]);
-  const selectedShip = shipOptions.find((o) => o.id === shipId) || null;
+  const allShipOptions = mergeOk ? [MERGE_SHIP_OPTION, ...shipOptions] : shipOptions;
+  const selectedShip = allShipOptions.find((o) => o.id === shipId) || null;
   const shipIsPickup = !!selectedShip && (selectedShip.company === 'Retirada' || /retir/.test(String(selectedShip.name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')));
   const pickupAvailable = !!meta?.payment.pay_on_pickup && shipIsPickup;
   const pickupOn = pickupAvailable && pickupPay;
@@ -594,6 +750,39 @@ export default function LiveShop() {
     return true;
   }
 
+  // Várias peças de uma vez (kit): confere o estoque de tudo antes e faz uma só atualização do carrinho.
+  async function addMany(picks: KitPick[]): Promise<boolean> {
+    for (const x of picks) {
+      const id = x.variant ? x.variant.id : x.product.id;
+      const stock = x.variant ? x.variant.stock : x.product.stock;
+      const current = cart.find((l) => l.product_id === id)?.qty || 0;
+      if (current + x.qty > stock) { toast(`Só temos ${stock} de ${x.product.name}${x.variant ? ` ${x.variant.label}` : ''} em estoque.`); return false; }
+    }
+    const merge = (base: CartLine[]) => picks.reduce((acc, x) => {
+      const id = x.variant ? x.variant.id : x.product.id;
+      return acc.some((l) => l.product_id === id)
+        ? acc.map((l) => (l.product_id === id ? { ...l, qty: l.qty + x.qty } : l))
+        : [...acc, makeLine(x.product, x.variant, x.qty)];
+    }, base);
+    if (openOrder) {
+      return await new Promise<boolean>((resolve) => {
+        withCustomer(() => {
+          cartTouched.current = true;
+          const next = merge(cart);
+          setCart(next);
+          queueSync(next).then(resolve);
+        });
+      });
+    }
+    for (const x of picks) {
+      const id = x.variant ? x.variant.id : x.product.id;
+      const current = cart.find((l) => l.product_id === id)?.qty || 0;
+      if (!(await syncReserve(id, current + x.qty))) return false;
+    }
+    setCart((prev) => merge(prev));
+    return true;
+  }
+
   async function changeQty(productId: number, qty: number) {
     const line = cart.find((l) => l.product_id === productId);
     if (!line) return;
@@ -692,7 +881,7 @@ export default function LiveShop() {
     // Começa a cotar o frete assim que o CEP fica completo: enquanto a cliente preenche o resto do cadastro,
     // a cotação já roda e, ao abrir "Finalizar pedido", o valor sai do cache na hora.
     if (meta && lines.length > 0) {
-      calculateLiveShipping({ tenantId: meta.tenant.id, cep, lines, cartTotal: cartSubtotal(lines), freeAbove: meta.affiliate?.free_ship_min ?? null }).catch(() => undefined);
+      calculateLiveShipping({ tenantId: meta.tenant.id, cep, lines, cartTotal: cartSubtotal(lines), freeAbove: meta.affiliate?.free_ship_min ?? null, freeShip }).catch(() => undefined);
     }
     try {
       const r = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
@@ -760,6 +949,16 @@ export default function LiveShop() {
   }
 
   const cepForShipping = customer?.cep || '';
+  const phoneForMerge = customer?.phone || '';
+  useEffect(() => {
+    setMergeOk(false);
+    if (screen !== 'checkout' || !meta || !phoneForMerge) return;
+    let alive = true;
+    liveApi('merge_check', slug, { phone: normalizeLocalPhone(phoneForMerge) })
+      .then((r: any) => { if (alive) setMergeOk(!!r?.eligible); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [screen, meta?.tenant.id, phoneForMerge, slug]);
   useEffect(() => {
     if (screen !== 'checkout' || !meta || !cepForShipping || lines.length === 0) {
       // sem o que cotar (ex.: o carrinho esvaziou no meio da consulta): não deixa "Calculando frete…" preso
@@ -775,7 +974,7 @@ export default function LiveShop() {
         // Pré-seleciona a transportadora mais barata; frete cadastrado pela loja (ex.: retirada grátis) só vale se a cliente escolher
         // ou se não houver transportadora.
         setShipId((prev) => {
-          if (options.some((o) => o.id === prev)) return prev;
+          if (prev === MERGE_SHIP_OPTION.id || options.some((o) => o.id === prev)) return prev;
           // entram as transportadoras e as entregas cadastradas pela loja (ex.: Log4, que fica grátis acima do mínimo);
           // retirada na loja nunca vem marcada sozinha
           const carriers = options.filter((o) => !String(o.id).startsWith('custom_') || (o as any).company === 'Envio');
@@ -783,7 +982,7 @@ export default function LiveShop() {
         });
       };
       // As opções da própria loja (frete fixo, grátis, retirada) aparecem na hora; as das transportadoras entram quando chegam.
-      const res = await calculateLiveShipping({ tenantId: meta.tenant.id, cep: cepForShipping, lines, cartTotal: cartSubtotal(lines), onPartial: apply, freeAbove: meta.affiliate?.free_ship_min ?? null });
+      const res = await calculateLiveShipping({ tenantId: meta.tenant.id, cep: cepForShipping, lines, cartTotal: cartSubtotal(lines), onPartial: apply, freeAbove: meta.affiliate?.free_ship_min ?? null, freeShip });
       if (!alive) return;
       apply(res.options);
       setShipNotice(res.notice || '');
@@ -806,7 +1005,7 @@ export default function LiveShop() {
   // Aquece o frete enquanto a cliente ainda está na vitrine/carrinho: ao abrir "Finalizar pedido" o valor já está em cache.
   useEffect(() => {
     if (screen === 'checkout' || !meta || !cepForShipping || cart.length === 0) return;
-    calculateLiveShipping({ tenantId: meta.tenant.id, cep: cepForShipping, lines: cart, cartTotal: cartSubtotal(cart), freeAbove: meta.affiliate?.free_ship_min ?? null }).catch(() => undefined);
+    calculateLiveShipping({ tenantId: meta.tenant.id, cep: cepForShipping, lines: cart, cartTotal: cartSubtotal(cart), freeAbove: meta.affiliate?.free_ship_min ?? null, freeShip }).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, meta?.tenant.id, cepForShipping, JSON.stringify(cart.map((l) => [l.product_id, l.qty]))]);
 
@@ -857,8 +1056,10 @@ export default function LiveShop() {
           },
           shippingCost: selectedShip.price, shippingData, total: payTotal.toString(),
           coupon_discount: order.coupon_discount || 0, coupon_code: order.coupon_code || null,
-          tenant_id: meta.tenant.id, tenant_slug: meta.tenant.slug, merge_observation: null,
+          tenant_id: meta.tenant.id, tenant_slug: meta.tenant.slug,
+          merge_observation: selectedShip.id === MERGE_SHIP_OPTION.id ? 'Cliente Possui outro Pedido' : null,
           payment_method: method, pix_discount: pixOff,
+          return_to: 'live', // a volta do pagamento leva de novo à vitrine da live (onde a roleta abre)
         },
       });
 
@@ -878,6 +1079,7 @@ export default function LiveShop() {
         leavingRef.current = true;
         if (!direct) { setCart([]); writeLS(`live_cart_${slug}`, []); }
         writeLS(`live_order_${slug}`, null);
+        rememberPaidWatch(order.order_id, phone);
         setDonePickup(true);
         setScreen('done');
         return;
@@ -886,10 +1088,12 @@ export default function LiveShop() {
       if (url) {
         leavingRef.current = true; // o carrinho é limpo de propósito: não é "carrinho vazio"
         if (!direct) { setCart([]); writeLS(`live_cart_${slug}`, []); }
+        rememberPaidWatch(order.order_id, phone);
         window.location.href = url;
         return;
       }
       if (data?.free_order) {
+        rememberPaidWatch(order.order_id, phone);
         if (!direct) setCart([]);
         setScreen('done');
         return;
@@ -922,10 +1126,17 @@ export default function LiveShop() {
             <small>{total} peça(s) na live</small>
           </div>
         </div>
-        <button className="cartbtn" onClick={() => setScreen('cart')} aria-label="Abrir carrinho" type="button">
-          <CartIcon />
-          {cartCount > 0 && <span className="badge">{cartCount}</span>}
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {rouletteOn && (
+            <button className="cartbtn" onClick={() => (spinData ? setSpinOpen(true) : setPrizeOpen(true))} aria-label="Roleta: girar ou consultar meu prêmio" type="button">
+              <span aria-hidden="true" style={{ fontSize: 18 }}>🎁</span>
+            </button>
+          )}
+          <button className="cartbtn" onClick={goCart} aria-label="Abrir carrinho" type="button">
+            <CartIcon />
+            {cartCount > 0 && <span className="badge">{cartCount}</span>}
+          </button>
+        </div>
       </div>
 
       {customer && (
@@ -935,10 +1146,35 @@ export default function LiveShop() {
         </div>
       )}
 
-      {meta && (meta.coupons.length > 0 || meta.shipping_hints.length > 0 || meta.gifts.length > 0 || meta.affiliate?.free_ship_min != null) && (() => {
+      {featured && (() => {
+        const d = describeCoupon(featured);
+        return (
+          <div className="cp off fcoupon">
+            <span className="ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9V7a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v2a2.5 2.5 0 0 0 0 5v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a2.5 2.5 0 0 0 0-5zM9 15l6-6M9.5 9.5h.01M14.5 14.5h.01" /></svg>
+            </span>
+            <div className="tx">
+              <b>{d.title}</b>
+              <small>{featured.description || d.rule || 'Cupom da live'}</small>
+            </div>
+            <div className="fc-act">
+              <span className="code">{featured.code}</span>
+              <button type="button" className="fc-btn" onClick={() => copyFeatured(featured.code)}>{copyLeft > 0 ? 'Copiado ✓' : 'Copiar'}</button>
+            </div>
+            {copyLeft > 0 && (
+              <div className="fc-note" role="timer" aria-live="off">
+                Cupom copiado — <span className="fc-clock">{Math.floor(copyLeft / 60)}:{String(copyLeft % 60).padStart(2, '0')}</span> para usar
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {meta && (meta.coupons.some((c) => c.code !== featured?.code) || meta.shipping_hints.length > 0 || meta.gifts.length > 0 || meta.affiliate?.free_ship_min != null) && (() => {
         const freeShip = meta.shipping_hints.filter((h) => h.free_min != null).slice(0, 1);
         const fixedShip = meta.shipping_hints.filter((h) => h.free_min == null && !h.pickup && h.price > 0).slice(0, 1);
-        const coupons = meta.coupons.slice(0, 6);
+        // o cupom em destaque já aparece no cartão de cima: não repete na faixa
+        const coupons = meta.coupons.filter((c) => c.code !== featured?.code).slice(0, 6);
         const gifts = meta.gifts.slice(0, 3);
         const affShip = meta.affiliate?.free_ship_min != null ? meta.affiliate.free_ship_min : null;
         const count = freeShip.length + fixedShip.length + coupons.length + gifts.length + (affShip != null ? 1 : 0);
@@ -999,6 +1235,42 @@ export default function LiveShop() {
         </div>
       ) : null}
 
+      {rouletteOn && roulette && <RouletteTrail cfg={roulette} base={spinBaseValue} spins={spins} />}
+
+      {!query && kits.map((k) => (
+        <div className="kitcard" key={k.id}>
+          <div className="kc-tx"><small>Monte seu kit</small><b>{k.name}</b><span>{k.pieces} peças por {brl(k.price)} · {k.all ? 'qualquer peça da live' : 'escolha os modelos'}</span></div>
+          <button type="button" className="buy" onClick={() => setKitOpen(k)}>Montar</button>
+        </div>
+      ))}
+
+      {!query && meta?.features?.mostrando_agora?.enabled && meta.showing?.item && (() => {
+        const f = meta.showing.item;
+        const off = pct(f.price, f.was);
+        return (
+          <div className="shownow" key={`now-${f.key}-${meta.showing.since || ''}`} role="region" aria-label="Mostrando agora na live">
+            <div className="sn-h"><span className="dot" aria-hidden="true" />Mostrando agora</div>
+            <div className="sn-b">
+              {f.image_url ? (
+                <button className="zt" onClick={() => setZoomPhoto({ src: f.image_url as string, alt: f.name })} aria-label={`Ampliar foto: ${f.name}`} type="button">
+                  <img src={f.image_url} alt={f.name} width={64} height={64} /><ZoomGlyph />
+                </button>
+              ) : <div className="sn-i" />}
+              <div className="sn-t">
+                <div className="t">{f.name}</div>
+                {f.was ? <s>{brl(f.was)}</s> : null}
+                <strong>{f.price_from ? 'a partir de ' : ''}{brl(f.price)}</strong>
+                {off > 0 ? <span className="pc">-{off}%</span> : null}
+              </div>
+              <div className="sn-a">
+                <button className="sq" onClick={() => onAdd(f, 'cart')} aria-label="Adicionar ao carrinho" type="button"><CartIcon plus /></button>
+                <button className="buy" onClick={() => onAdd(f, 'buy')} type="button">Comprar</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {!query && flashes.map((flash) => {
         const flashLeft = Math.floor((Date.parse(flash.ends_at) - (tick + clockOffset.current)) / 1000);
         if (flashLeft <= 0) return null;
@@ -1054,6 +1326,17 @@ export default function LiveShop() {
                 <div className="tags">
                   {freeMin != null && p.price >= freeMin && <span className="tag ship">Frete grátis</span>}
                   {p.stock > 0 && p.stock <= 5 && <span className="tag stock">Restam {p.stock}</span>}
+                  {meta?.features?.selos?.enabled && (meta.badges?.[String(p.id)] || []).map((b) => (
+                    <span className="tag" key={b.name} style={{ background: b.color, color: b.text }}>{b.name}</span>
+                  ))}
+                  {qtyMinTier && (isQtyEligible(p.id) || p.variants.some((v) => isQtyEligible(v.id))) && (
+                    <span className="tag qty">Leve {qtyMinTier.qty} por {qtyTierPrice(qtyMinTier, qtd!.unit, brl)}</span>
+                  )}
+                  {rouletteOn && (() => {
+                    const ex = meta?.roulette_extra || {};
+                    const n = Math.max(ex[String(p.id)] || 0, ...p.variants.map((v) => ex[String(v.id)] || 0));
+                    return n > 0 ? <span className="tag spin">+{n} {n > 1 ? 'giros' : 'giro'}</span> : null;
+                  })()}
                 </div>
                 <div className="bot">
                   <div className="pr">
@@ -1180,7 +1463,22 @@ export default function LiveShop() {
               ? <div className="bene ship">🚚 Você ganhou frete grátis!</div>
               : <div className="bene ship" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🚚 Faltam {brl(freeMin - (subtotal - couponOff))} para o frete grátis</div>)}
             {gift && <div className="bene gift">🎁 Você ganhou {gift.name}</div>}
-            {cart.map((l) => lineRow(l, true))}
+            {kitCalc?.applied.map((a) => (
+              <div className="bene qty" key={a.kit_id}>🧩 {a.count > 1 ? `${a.count}× ` : ''}{a.name} aplicado</div>
+            ))}
+            {kits.map((k) => {
+              const pr = kitProgress(baseLines.map((l, i) => ({ product_id: l.product_id, price: l.price, qty: l.qty, blocked: i === upsellCalc?.index })), k as Kit);
+              return pr.have > 0 && pr.missing > 0
+                ? <div className="bene qty" key={`p-${k.id}`} style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🧩 Falta{pr.missing > 1 ? 'm' : ''} {pr.missing} {pr.missing > 1 ? 'peças' : 'peça'} do {k.name}</div>
+                : null;
+            })}
+            {qtyCalc?.tier && <div className="bene qty">🏷 {qtd!.unit === 'piece' || qtd!.unit === 'order' ? `${qtyCalc.eligibleQty} peças por ${qtyTierPrice(qtyCalc.tier, qtd!.unit, brl)}` : `${qtyCalc.tier.qty} peças por ${qtyTierPrice(qtyCalc.tier, qtd!.unit, brl)}`}{qtyCalc.saving > 0 ? `: você economiza ${brl(qtyCalc.saving)}` : ''}</div>}
+            {qtyNext && <div className="bene qty" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🏷 Falta{qtyNext.missing > 1 ? 'm' : ''} {qtyNext.missing} {qtyNext.missing > 1 ? 'peças' : 'peça'} para levar {qtyNext.tier.qty} por {qtyTierPrice(qtyNext.tier, qtd!.unit, brl)}</div>}
+            {freeShip && (itemCount >= freeShip.min_items
+              ? <div className="bene ship">🚚 Você ganhou frete grátis ({freeShip.service_name})!</div>
+              : <div className="bene ship" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>🚚 Falta{freeShip.min_items - itemCount > 1 ? 'm' : ''} {freeShip.min_items - itemCount} {freeShip.min_items - itemCount > 1 ? 'itens' : 'item'} para o frete grátis</div>)}
+            {/* preço por peça já com faixa, kit e upsell (mesma conta do total); o carrinho guardado continua com o preço cheio */}
+            {(direct ? cart : lines).map((l) => lineRow(l, true))}
             {giftRow}
             {couponBlock()}
           </div>
@@ -1190,7 +1488,7 @@ export default function LiveShop() {
         <div className="foot"><div className="in">
           {(original - subtotal + couponOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff)}</div>}
           <div className="row">
-            <div><div className="tot">{brl(subtotal - couponOff)}</div>{freeMin != null && subtotal - couponOff >= freeMin && <div className="sub">Frete grátis</div>}</div>
+            <div><div className="tot">{brl(subtotal - couponOff)}</div>{((freeMin != null && subtotal - couponOff >= freeMin) || (freeShip && itemCount >= freeShip.min_items)) && <div className="sub">Frete grátis</div>}</div>
             <button className="cta" onClick={() => startCheckout(null)} type="button">Finalizar compra ({cartCount})</button>
           </div>
         </div></div>
@@ -1241,9 +1539,9 @@ export default function LiveShop() {
           <div className="sec">
             <h3>Frete</h3>
             {shipLoading && <p className="note">Calculando frete…</p>}
-            {!shipLoading && shipOptions.length === 0 && <p className="note">Nenhuma opção de frete disponível para este CEP. Fale com a loja.</p>}
+            {!shipLoading && allShipOptions.length === 0 && <p className="note">Nenhuma opção de frete disponível para este CEP. Fale com a loja.</p>}
             {shipNotice && <p className="note" style={{ marginBottom: 8 }}>{shipNotice}</p>}
-            {shipOptions.map((o) => (
+            {allShipOptions.map((o) => (
               <button className="opt" key={o.id} role="radio" aria-checked={shipId === o.id} onClick={() => setShipId(o.id)} type="button">
                 <span className="dot" />
                 <span className="t"><b>{o.name}</b><small>{o.company} · {o.delivery_time}</small></span>
@@ -1263,6 +1561,7 @@ export default function LiveShop() {
               {original > subtotal && <div className="r sb"><span>Preço original</span><span>{brl(original)}</span></div>}
               {original > subtotal && <div className="r sb"><span>Desconto no produto</span><span className="neg">- {brl(original - subtotal)}</span></div>}
               {couponOff > 0 && <div className="r"><span>Cupom {effectiveCode}</span><span className="neg">- {brl(couponOff)}</span></div>}
+              {rouletteOn && spins > 0 && <div className="r sb"><span>🎡 Rodadas na roleta</span><span>{spins}</span></div>}
               <div className="r"><span>Frete</span><span>{selectedShip ? (shipPrice ? brl(shipPrice) : 'Grátis') : '—'}</span></div>
               <div className="r tot"><span>Total</span><span>{brl(baseTotal)}</span></div>
               {meta?.payment.pix && pixPctMeta > 0 && <div className="r sb"><span>Pagando no Pix: {pixPctMeta}% de desconto</span><span className="neg">{brl(pixTotal)}</span></div>}
@@ -1505,7 +1804,7 @@ export default function LiveShop() {
 
   return (
     <div className="ls-root" style={rootStyle}>
-      <div className="wrap" style={{ minHeight: '100vh', paddingBottom: cartCount > 0 && screen === 'shop' ? 'calc(110px + env(safe-area-inset-bottom, 0px))' : undefined }}>
+      <div className="wrap" style={{ minHeight: '100vh', paddingBottom: cartCount > 0 && screen === 'shop' ? `calc(${barOn ? 136 : 110}px + env(safe-area-inset-bottom, 0px))` : undefined }}>
         {loading ? (
           <ShopSkeleton />
         ) : error ? (
@@ -1516,11 +1815,74 @@ export default function LiveShop() {
           : doneView()}
       </div>
       {sheets()}
+      {meta?.features?.precadastro && !leadDone && !loading && !error && (
+        <LeadGate
+          slug={slug}
+          storeName={meta.tenant.name}
+          onDone={(lead) => { writeLS(`live_lead_${slug}`, lead.phone); if (lead.lucky_number != null) writeLS(`live_lucky_${slug}`, lead.lucky_number); setLeadDone(true); }}
+        />
+      )}
+      {prizeOpen && (
+        <PrizeLookup
+          slug={slug}
+          defaultOrder={String(readLS<number | string | null>(`live_order_${slug}`, null) ?? '')}
+          defaultPhone={customer?.phone || ''}
+          onClose={() => setPrizeOpen(false)}
+          onPaid={(orderId, prizes, wheel) => {
+            if (!prizes.length) return;
+            setPrizeOpen(false);
+            setSpinData({ orderId, prizes, wheel, celebrate: false });
+            setSpinOpen(true);
+          }}
+        />
+      )}
+      {spinOpen && spinData && (
+        <RouletteSpin
+          orderId={spinData.orderId}
+          prizes={spinData.prizes}
+          wheel={spinData.wheel}
+          colors={roulette?.colors}
+          ring={roulette?.ring}
+          celebrate={spinData.celebrate}
+          seen={Number(readLS<number>(`live_roulette_seen_${slug}_${spinData.orderId}`, 0)) || 0}
+          onSeen={(n) => writeLS(`live_roulette_seen_${slug}_${spinData.orderId}`, n)}
+          onClose={() => { setSpinOpen(false); setSpinData((d) => (d ? { ...d, celebrate: false } : d)); }}
+        />
+      )}
+      {meta?.features?.prova_social?.enabled && screen === 'shop' && !loading && !error && (meta.features.precadastro ? leadDone : true) && (
+        <SocialProof slug={slug} intervalSec={meta.features.prova_social.interval_sec} />
+      )}
+      {kitOpen && (
+        <KitBuilder kit={kitOpen} busy={busy} onClose={() => setKitOpen(null)}
+          onConfirm={(picks) => { setKitOpen(null); addMany(picks).then((ok) => ok && toast('Kit adicionado ao carrinho')); }} />
+      )}
+      {upsellOpen && upsellItem && upsellCfg && (() => {
+        const off = upsellCfg.discount_pct;
+        const c = Math.round(upsellItem.price * 100);
+        const price = (c - Math.round((c * off) / 100)) / 100; // mesma conta de applyUpsell para 1 unidade
+        return (
+          <>
+            <div className="scrim" onClick={() => { setUpsellOpen(false); setScreen('cart'); }} />
+            <div className="sheet upsell" role="dialog" aria-modal="true" aria-labelledby="ls-up-title">
+              <div className="up-tag">Só aparece uma vez</div>
+              <h3 id="ls-up-title">Leve também {upsellItem.name} com {off}% OFF</h3>
+              {upsellItem.image_url && <img src={upsellItem.image_url} alt="" className="up-img" />}
+              <div className="up-pr"><s>{brl(upsellItem.price)}</s> <strong>{upsellItem.price_from ? 'a partir de ' : ''}{brl(price)}</strong></div>
+              <p className="note">Desconto em 1 unidade, junto com as peças do seu carrinho.</p>
+              <button className="cta block" type="button" onClick={acceptUpsell}>Quero com {off}% OFF</button>
+              <button className="link block" type="button" style={{ marginTop: 10, width: '100%' }} onClick={() => { setUpsellOpen(false); setScreen('cart'); }}>Não, obrigada</button>
+            </div>
+          </>
+        );
+      })()}
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}
       {cartCount > 0 && screen === 'shop' && !loading && !error && (
         <div className="foot"><div className="in">
-          <button className="cta block" onClick={() => setScreen('cart')} type="button" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(cartSubtotal(cart))}</span>
+          {barOn && (original - subtotal + couponOff) > 0 && (
+            <div className="save" style={{ marginBottom: 6 }}>Você economiza {brl(original - subtotal + couponOff)}</div>
+          )}
+          <button className="cta block" onClick={goCart} type="button" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(barOn ? Math.max(0, subtotal - couponOff) : cartSubtotal(cart))}</span>
           </button>
         </div></div>
       )}

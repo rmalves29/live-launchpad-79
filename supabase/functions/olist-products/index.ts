@@ -20,6 +20,7 @@ import { makeProductCodeAllocator, insertWithFreshCode } from "../_shared/next-p
 import { olistRequest, olistErrorMessage } from "../_shared/olist.ts";
 import { variationFromGrade } from "../_shared/variation.ts";
 import { runCatalogSync, newSyncState } from "../_shared/olist-catalog-sync.ts";
+import { olistItemSaldo, stockDepositIds } from "../_shared/olist-map.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -36,6 +37,29 @@ const norm = (v: unknown) => String(v ?? "").trim();
 const promoOf = (promo: unknown, preco: unknown) => { const pr = num(promo); return pr > 0 && pr < num(preco) ? pr : 0; };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Depósitos da conta + os de outras empresas que aparecem no estoque (multiempresas).
+ *  O GET /depositos só lista os da própria empresa; os compartilhados só aparecem dentro do estoque dos produtos. */
+async function listAllDeposits(supabase: any, tenantId: string): Promise<{ ok: true; lista: { id: number; nome: string; padrao: boolean; desconsidera_saldo: boolean; empresa: string }[] } | { ok: false; resp: Response }> {
+  const r = await olistRequest(supabase, tenantId, "GET", "/depositos");
+  if (!r.ok) return { ok: false, resp: json({ success: false, status: r.status, error: olistErrorMessage(r.status, r.data, "os depósitos") }) };
+  const base: any[] = Array.isArray(r.data) ? r.data : r.data?.itens || r.data?.data || [];
+  const out = base.map((d) => ({ id: num(d.id), nome: norm(d.descricao || d.nome), padrao: !!d.padrao, desconsidera_saldo: !!d.desconsideraSaldo, empresa: "" }));
+  const seen = new Set(out.map((d) => d.id));
+  const e = await olistRequest(supabase, tenantId, "GET", "/estoque?limit=100&offset=0");
+  if (e.ok) {
+    for (const it of (e.data?.itens || []) as any[]) {
+      for (const d of (Array.isArray(it?.depositos) ? it.depositos : []) as any[]) {
+        const id = num(d?.id);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const emp = typeof d?.empresa === "object" ? norm(d?.empresa?.nome || d?.empresa?.razaoSocial) : norm(d?.empresa);
+        out.push({ id, nome: norm(d?.nome || d?.descricao) || `Depósito ${id}`, padrao: false, desconsidera_saldo: !!d?.desconsiderar, empresa: emp });
+      }
+    }
+  }
+  return { ok: true, lista: out };
+}
 // primeira foto do produto na Olist (GET /produtos/{id} traz os anexos); só aceita endereço http(s)
 async function olistImage(supabase: any, tenantId: string, olistId: number): Promise<string | null> {
   const r = await olistRequest(supabase, tenantId, "GET", `/produtos/${olistId}`);
@@ -97,7 +121,7 @@ Deno.serve(async (req) => {
 
     const { data: integ } = await supabase
       .from("integration_olist")
-      .select("is_active, status, deposit_id, deposit_name")
+      .select("is_active, status, deposit_id, deposit_name, extra_deposit_ids, use_multiempresa")
       .eq("tenant_id", tenantId)
       .maybeSingle();
     if (!integ?.is_active) return json({ success: false, error: "A Olist não está conectada para esta empresa. Autorize em Integrações > Olist ERP." });
@@ -110,6 +134,8 @@ Deno.serve(async (req) => {
       if (curErr) return json({ success: false, error: "O banco ainda não recebeu a atualização da sincronização em segundo plano. Publique o sistema e tente de novo." });
       if (cur?.catalog_sync_running) return json({ success: true, already_running: true, state: cur.catalog_sync });
       const state = newSyncState(Number(integ.deposit_id), cur?.catalog_sync || null, cur?.last_catalog_sync_at || null, body.full === true);
+      state.extra_deposit_ids = stockDepositIds(0, integ.extra_deposit_ids);
+      state.use_multiempresa = !!integ.use_multiempresa;
       await supabase.from("integration_olist")
         .update({ catalog_sync: state, catalog_sync_running: true, catalog_sync_lock_at: null, catalog_sync_last_at: null }).eq("tenant_id", tenantId);
       return json({ success: true, state });
@@ -130,26 +156,74 @@ Deno.serve(async (req) => {
 
     // ---------------- depósitos ----------------
     if (action === "deposits") {
-      const r = await olistRequest(supabase, tenantId, "GET", "/depositos");
-      if (!r.ok) return json({ success: false, status: r.status, error: olistErrorMessage(r.status, r.data, "os depósitos") });
-      const lista: any[] = Array.isArray(r.data) ? r.data : r.data?.itens || r.data?.data || [];
+      const all = await listAllDeposits(supabase, tenantId);
+      if (!all.ok) return all.resp;
       return json({
         success: true,
-        deposits: lista.map((d) => ({ id: num(d.id), nome: norm(d.descricao), padrao: !!d.padrao, desconsidera_saldo: !!d.desconsideraSaldo })),
+        deposits: all.lista.map((d) => ({ ...d, nome: d.empresa ? `${d.nome} (${d.empresa})` : d.nome })),
         selected: integ.deposit_id ? { id: Number(integ.deposit_id), nome: integ.deposit_name } : null,
+        extra_ids: stockDepositIds(0, integ.extra_deposit_ids),
+        use_multiempresa: !!integ.use_multiempresa,
       });
+    }
+
+    // Multiempresas (03/12/2026): depósitos extras cujo disponível soma no estoque do Cartzy (o principal sempre conta).
+    if (action === "set_multiempresa") {
+      const { error } = await supabase.from("integration_olist").update({ use_multiempresa: body.enabled === true }).eq("tenant_id", tenantId);
+      if (error) return json({ success: false, error: error.message });
+      return json({ success: true, use_multiempresa: body.enabled === true });
+    }
+
+    if (action === "set_extra_deposits") {
+      const want = stockDepositIds(0, body.deposit_ids).filter((id) => id !== Number(integ.deposit_id)).slice(0, 20);
+      if (want.length) {
+        const all = await listAllDeposits(supabase, tenantId);
+        if (!all.ok) return all.resp;
+        const known = new Set(all.lista.map((d) => d.id));
+        const unknown = want.filter((id) => !known.has(id));
+        if (unknown.length) return json({ success: false, error: `Depósito(s) que não existem na Olist: ${unknown.join(", ")}` });
+      }
+      const { error } = await supabase.from("integration_olist").update({ extra_deposit_ids: want }).eq("tenant_id", tenantId);
+      if (error) return json({ success: false, error: "O banco ainda não recebeu a atualização dos depósitos extras. Publique o sistema e tente de novo." });
+      return json({ success: true, extra_ids: want });
+    }
+
+    // Localização do produto na Olist (campo "Localização" do estoque) -> products.location, para o romaneio.
+    // Lê o detalhe de cada produto ligado; primeiro os nunca lidos, depois os mais antigos. Até 40 por chamada.
+    if (action === "sync_locations") {
+      const { data: prods, error: pErr } = await supabase.from("products").select("id, olist_product_id")
+        .eq("tenant_id", tenantId).not("olist_product_id", "is", null)
+        .order("location_synced_at", { ascending: true, nullsFirst: true }).limit(40);
+      if (pErr) return json({ success: false, error: "O banco ainda não recebeu o campo de localização. Publique o sistema e tente de novo." });
+      let updated = 0, read = 0, failed = 0; let lastError = "";
+      const started = Date.now();
+      for (const p of prods || []) {
+        if (Date.now() - started > 45_000) break;
+        const r = await olistRequest(supabase, tenantId, "GET", `/produtos/${num(p.olist_product_id)}`, undefined, 2);
+        await sleep(300);
+        if (!r.ok) { failed++; lastError = olistErrorMessage(r.status, r.data, "o produto"); if (r.status === 401 || r.status === 403) break; continue; }
+        read++;
+        const loc = norm(r.data?.estoque?.localizacao).slice(0, 120) || null;
+        const { error } = await supabase.from("products").update({ location: loc, location_synced_at: new Date().toISOString() }).eq("id", p.id).eq("tenant_id", tenantId);
+        if (!error && loc) updated++;
+      }
+      const { count: pending } = await supabase.from("products").select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId).not("olist_product_id", "is", null).is("location_synced_at", null);
+      return json({ success: failed === 0 || read > 0, read, updated, failed, pending: pending ?? 0, error: lastError || undefined });
     }
 
     if (action === "set_deposit") {
       const id = num(body.deposit_id);
       if (!id) return json({ success: false, error: "Escolha um depósito." });
-      const r = await olistRequest(supabase, tenantId, "GET", "/depositos");
-      if (!r.ok) return json({ success: false, status: r.status, error: olistErrorMessage(r.status, r.data, "os depósitos") });
-      const lista: any[] = Array.isArray(r.data) ? r.data : r.data?.itens || r.data?.data || [];
-      const dep = lista.find((d) => num(d.id) === id);
+      const all = await listAllDeposits(supabase, tenantId);
+      if (!all.ok) return all.resp;
+      const dep = all.lista.find((d) => d.id === id);
       if (!dep) return json({ success: false, error: "Esse depósito não existe na Olist." });
-      await supabase.from("integration_olist").update({ deposit_id: id, deposit_name: norm(dep.descricao) }).eq("tenant_id", tenantId);
-      return json({ success: true, selected: { id, nome: norm(dep.descricao) } });
+      const nome = dep.empresa ? `${dep.nome} (${dep.empresa})` : dep.nome;
+      // o principal não fica repetido nos extras
+      const extras = stockDepositIds(0, integ.extra_deposit_ids).filter((x) => x !== id);
+      await supabase.from("integration_olist").update({ deposit_id: id, deposit_name: nome, extra_deposit_ids: extras }).eq("tenant_id", tenantId);
+      return json({ success: true, selected: { id, nome } });
     }
 
     // ---------------- estoque (uma página) ----------------
@@ -161,9 +235,8 @@ Deno.serve(async (req) => {
       const itens: any[] = r.data?.itens || [];
       const dep = Number(integ.deposit_id);
       const rows = itens.map((i) => {
-        const d = (i.depositos || []).find((x: any) => num(x.id) === dep);
-        // "disponivel" já desconta o reservado; se faltar, usa o saldo
-        const saldo = d ? (d.disponivel ?? d.saldo) : 0;
+        // "disponivel" já desconta o reservado; soma o principal + os depósitos extras (multiempresas)
+        const saldo = olistItemSaldo(i, stockDepositIds(dep, integ.extra_deposit_ids), !!integ.use_multiempresa) ?? 0;
         return { olist_id: num(i.idProduto), sku: norm(i.sku), nome: norm(i.nome), saldo: Math.max(0, Math.floor(num(saldo))) };
       });
       const total = num(r.data?.paginacao?.total);
@@ -173,7 +246,9 @@ Deno.serve(async (req) => {
     // ---------------- produtos (uma página) ----------------
     if (action === "products_page") {
       const offset = Math.max(0, Math.floor(num(body.offset)));
-      const r = await olistRequest(supabase, tenantId, "GET", `/produtos?limit=${PAGE}&offset=${offset}&situacao=A`);
+      // só ativos (padrão); com "Incluir produtos inativos" vem também os inativos (excluídos nunca)
+      const situacao = body.include_inactive === true ? "" : "&situacao=A";
+      const r = await olistRequest(supabase, tenantId, "GET", `/produtos?limit=${PAGE}&offset=${offset}${situacao}`);
       if (!r.ok) return json({ success: false, status: r.status, error: olistErrorMessage(r.status, r.data, "os produtos") });
       const itens: any[] = r.data?.itens || [];
       const rows = itens.map((p) => ({
@@ -184,7 +259,9 @@ Deno.serve(async (req) => {
         preco_promocional: promoOf(p.precos?.precoPromocional, p.precos?.preco),
         tipo: norm(p.tipo),               // K kit, S simples, V com variações, F fabricado, M matéria-prima
         variacao: norm(p.tipoVariacao),   // N normal, P pai (sem estoque próprio), V variação
+        ativo: norm(p.situacao) !== "I",
       }));
+      if (body.include_inactive === true) { const keep = rows.filter((_, k) => norm(itens[k]?.situacao) !== "E"); rows.length = 0; rows.push(...keep); }
       const total = num(r.data?.paginacao?.total);
       return json({ success: true, rows, offset, has_more: itens.length >= PAGE && (total ? offset + PAGE < total : true), total });
     }
@@ -272,7 +349,7 @@ Deno.serve(async (req) => {
     // ---------------- importação ----------------
     if (action === "import") {
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 100)
-        .map((i: any) => ({ olist_id: num(i?.olist_id), sku: norm(i?.sku), nome: norm(i?.nome), preco: num(i?.preco), promo: promoOf(i?.preco_promocional, i?.preco), saldo: Math.max(0, Math.floor(num(i?.saldo))) }))
+        .map((i: any) => ({ olist_id: num(i?.olist_id), sku: norm(i?.sku), nome: norm(i?.nome), preco: num(i?.preco), promo: promoOf(i?.preco_promocional, i?.preco), saldo: Math.max(0, Math.floor(num(i?.saldo))), ativo: i?.ativo !== false }))
         .filter((i: any) => i.olist_id > 0 && i.nome);
       if (!items.length) return json({ success: false, error: "Nenhum produto selecionado." });
       const saleType = ["BAZAR", "LIVE", "AMBOS"].includes(norm(body.sale_type)) ? norm(body.sale_type) : "AMBOS";
@@ -351,7 +428,7 @@ Deno.serve(async (req) => {
             }
           }
           const { data: novo, error } = await insertWithFreshCode(supabase, nextCode, {
-            tenant_id: tenantId, name: i.nome.slice(0, 200), price: i.preco, promotional_price: i.promo > 0 ? i.promo : null, stock: i.saldo, is_active: true,
+            tenant_id: tenantId, name: i.nome.slice(0, 200), price: i.preco, promotional_price: i.promo > 0 ? i.promo : null, stock: i.saldo, is_active: i.ativo,
             sale_type: saleType, olist_product_id: i.olist_id, sku_erp: i.sku || null,
           });
           if (error || !novo) results.push({ olist_id: i.olist_id, status: "erro", error: error?.message || "Falha ao criar o produto" });

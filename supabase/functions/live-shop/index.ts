@@ -4,6 +4,14 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_shared/purchase-limit.ts';
 import { computeCouponDiscount } from '../_shared/coupon-rules.ts';
+import { cleanDeviceId, lookupAllowed } from '../_shared/lookup-limit.ts';
+import { rateLimitOk } from '../_shared/rate-limit.ts';
+import { LEAD_CONSENT_VERSION, assignLuckyNumber, liveFeatures, validateLead } from '../_shared/live-lead.ts';
+import { buildProofs, socialProofConfig } from '../_shared/live-social-proof.ts';
+import { applyKits, cleanKits, type Kit } from '../_shared/live-kits.ts';
+import { badgesConfig, bestSellers, cardBadges, makeBadge, type Badge } from '../_shared/live-badges.ts';
+import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-upsell.ts';
+import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -306,6 +314,26 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     extras.settings = { reserve_mode: tenant.live_reserve_mode, cart_minutes: tenant.live_cart_minutes, close_at: tenant.live_shop_close_at || null, open_order: tenant.live_open_order === true };
     extras.affiliate = aff ? { name: aff.name, code: aff.code, free_ship_min: aff.allow_free_shipping && aff.free_ship_min != null ? num(aff.free_ship_min) : null } : null;
     extras.now = nowIso;
+    extras.features = await loadFeatures(tenant.id);
+    // Roleta: giros extras por produto (id do produto pai ou avulso -> giros por unidade). Falha = sem extras.
+    if ((extras.features as any)?.roleta?.enabled) extras.roulette_extra = await loadExtraSpins(tenant.id);
+    // Preço por quantidade em "produtos selecionados": a vitrine recebe os ids (produto e variações) que entram na faixa.
+    const qtd = (extras.features as any)?.qtd as QtyPricingConfig | undefined;
+    if (qtd?.enabled && qtd.scope === 'selected') extras.qty_tier_ids = Array.from(await loadQtyTierIds(tenant.id));
+    // Upsell: card do produto da oferta (some se saiu da live ou zerou o estoque)
+    const up = (extras.features as any)?.upsell as UpsellConfig | undefined;
+    if (up?.enabled) extras.upsell_item = await loadUpsellItem(tenant.id, up.product_id, aff?.id);
+    // Kits com escolha das peças: regra (ids de modelos + variações) e os cards dos modelos que têm estoque na live
+    if ((extras.features as any)?.kits?.enabled) extras.kits = await loadKitCards(tenant.id, aff?.id);
+    // Selos dinâmicos: id do card (produto pai ou avulso) -> selos
+    const selos = (extras.features as any)?.selos;
+    if (selos?.enabled) extras.badges = await loadBadges(tenant.id, selos);
+    // Mostrando agora: card do produto em destaque (some se saiu da live ou zerou o estoque)
+    if ((extras.features as any)?.mostrando_agora?.enabled) {
+      const sh = await loadShowing(tenant.id);
+      const item = sh ? await loadUpsellItem(tenant.id, sh.id, aff?.id) : null;
+      extras.showing = item ? { item, since: sh!.since } : null;
+    }
   return extras;
 }
 
@@ -314,11 +342,14 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
 async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   const base = () => sb.from('products').select('updated_at', { count: 'exact' })
     .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0);
-  const [{ count }, { data: last }, offers] = await Promise.all([
+  const [{ count }, { data: last }, offers, showing, bsig, ksig] = await Promise.all([
     sb.from('products').select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0),
     base().order('updated_at', { ascending: false }).limit(1),
     getActiveFlashes(tenant.id, aff?.id),
+    loadShowing(tenant.id),
+    badgesSig(tenant.id),
+    kitsSig(tenant.id),
   ]);
   // vitrine da afiliada: a escolha de produtos e a ordem dela também mudam a versão
   let affSig = '';
@@ -328,7 +359,8 @@ async function catalogVersion(tenant: any, aff?: any): Promise<string> {
     affSig = `:a${selCount ?? 0}:${sel?.[0]?.updated_at || ''}`;
   }
   // as ofertas entram na versão: quando ela começa ou termina, a vitrine aberta recarrega sozinha
-  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}`;
+  // o produto "Mostrando agora" também: trocar o destaque no painel faz a vitrine aberta recarregar
+  return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}:b${bsig}:k${ksig}`;
 }
 
 const CATALOG_COLS = 'id, code, name, price, promotional_price, stock, image_url, color, size, parent_product_id, is_live';
@@ -377,6 +409,20 @@ async function buildItems(list: any[], tenantId: string) {
     }
     return g;
   });
+}
+
+// Card do produto do upsell, no mesmo formato da vitrine (o desconto é aplicado pela vitrine e pelo servidor no pedido).
+async function loadUpsellItem(tenantId: string, productId: number, affId?: string | null) {
+  try {
+    const { data } = await sb.from('products').select(CATALOG_COLS)
+      .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+      .or(`id.eq.${productId},parent_product_id.eq.${productId}`);
+    const rows = data || [];
+    applyFlash(rows, await getActiveFlashes(tenantId, affId));
+    return (await buildItems(rows, tenantId)).find((i: any) => i.id === productId) || null;
+  } catch {
+    return null;
+  }
 }
 
 // Card da oferta relâmpago: mesmo formato dos cards da lista (para o "Comprar" funcionar igual), mais o prazo.
@@ -486,6 +532,337 @@ async function findCustomer(tenantId: string, phone: string) {
 }
 
 // Reconhecimento automático: o aparelho (telefone salvo) é verificado no cliente; aqui o IP (vitrine antiga).
+// Interruptores dos recursos da vitrine (live_shop_settings). Sem linha ou erro = tudo desligado.
+// Cupom da live em destaque (features.cupom_destaque): só o código. A vitrine mostra se ele estiver entre os cupons ativos da live.
+function featuredCoupon(raw: any): { enabled: boolean; code: string } {
+  const code = String(raw?.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 40);
+  return { enabled: raw?.enabled === true && !!code, code };
+}
+
+// Selos dinâmicos: os da loja (lidos na hora) + "Mais vendido" (guardado 60 s por loja). Falha = sem selos.
+const bestCache = new Map<string, Entry<number[]>>();
+async function loadBestSellers(tenantId: string): Promise<number[]> {
+  return await cached(bestCache, tenantId, 60_000, async () => {
+    const since = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
+    const { data: orders, error } = await sb.from('orders').select('cart_id')
+      .eq('tenant_id', tenantId).eq('source', 'live_shop').eq('is_paid', true).eq('is_cancelled', false)
+      .gte('paid_at', since).order('paid_at', { ascending: false }).limit(1000);
+    if (error) throw error;
+    const cartIds = Array.from(new Set((orders || []).map((o: any) => o.cart_id).filter(Boolean)));
+    const items: Array<{ product_id: number; qty: number }> = [];
+    for (let i = 0; i < cartIds.length; i += 300) {
+      const { data } = await sb.from('cart_items').select('product_id, qty').in('cart_id', cartIds.slice(i, i + 300)).limit(10000);
+      for (const it of data || []) items.push({ product_id: Number(it.product_id), qty: num(it.qty) });
+    }
+    const ids = Array.from(new Set(items.map((i) => i.product_id)));
+    const parent = new Map<number, number | null>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const { data } = await sb.from('products').select('id, parent_product_id').eq('tenant_id', tenantId).in('id', ids.slice(i, i + 500));
+      for (const p of data || []) parent.set(Number(p.id), p.parent_product_id ? Number(p.parent_product_id) : null);
+    }
+    return bestSellers(items.filter((i) => parent.has(i.product_id)).map((i) => ({ ...i, parent_id: parent.get(i.product_id) ?? null })));
+  }).catch(() => []);
+}
+
+async function loadBadges(tenantId: string, cfg: { enabled: boolean; mais_vendido: boolean }): Promise<Record<string, Badge[]>> {
+  if (!cfg.enabled) return {};
+  try {
+    const [{ data: badges }, { data: links }, best] = await Promise.all([
+      sb.from('live_badges').select('id, name, color, sort').eq('tenant_id', tenantId).order('sort').order('created_at').limit(200),
+      sb.from('live_product_badges').select('product_id, badge_id').eq('tenant_id', tenantId).limit(5000),
+      cfg.mais_vendido ? loadBestSellers(tenantId) : Promise.resolve([] as number[]),
+    ]);
+    const byId = new Map<string, { b: Badge; sort: number }>();
+    (badges || []).forEach((r: any, i: number) => { const b = makeBadge(r.name, r.color); if (b) byId.set(r.id, { b, sort: i }); });
+    const manual = new Map<number, Array<{ b: Badge; sort: number }>>();
+    for (const l of links || []) {
+      const b = byId.get(l.badge_id);
+      if (!b) continue;
+      const id = Number(l.product_id);
+      manual.set(id, [...(manual.get(id) || []), b]);
+    }
+    const sorted = new Map<number, Badge[]>(Array.from(manual, ([id, list]) => [id, list.sort((a, b) => a.sort - b.sort).map((x) => x.b)]));
+    return cardBadges(sorted, best, cfg);
+  } catch {
+    return {};
+  }
+}
+
+// Assinatura dos selos para a versão do catálogo (trocar selo no painel recarrega as vitrines abertas).
+async function badgesSig(tenantId: string): Promise<string> {
+  try {
+    const [{ count }, { data: lastLink }, { data: lastBadge }, { count: nBadges }] = await Promise.all([
+      sb.from('live_product_badges').select('product_id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+      sb.from('live_product_badges').select('created_at').eq('tenant_id', tenantId).order('created_at', { ascending: false }).limit(1),
+      sb.from('live_badges').select('updated_at').eq('tenant_id', tenantId).order('updated_at', { ascending: false }).limit(1),
+      sb.from('live_badges').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+    ]);
+    return `${count ?? 0}.${lastLink?.[0]?.created_at || ''}.${nBadges ?? 0}.${lastBadge?.[0]?.updated_at || ''}`;
+  } catch {
+    return '';
+  }
+}
+
+// "Mostrando agora": produto em destaque escolhido no painel (live_shop_settings.showing_product_id). Falha = nenhum.
+async function loadShowing(tenantId: string): Promise<{ id: number; since: string | null } | null> {
+  try {
+    const { data, error } = await sb.from('live_shop_settings').select('showing_product_id, showing_since').eq('tenant_id', tenantId).maybeSingle();
+    if (error || !data?.showing_product_id) return null;
+    return { id: Number(data.showing_product_id), since: data.showing_since || null };
+  } catch {
+    return null;
+  }
+}
+
+async function loadFeatures(tenantId: string) {
+  try {
+    const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
+    const f = data?.features as any;
+    return { ...liveFeatures(f), qtd: qtyPricingConfig(f?.qtd), prova_social: socialProofConfig(f?.prova_social), cupom_destaque: featuredCoupon(f?.cupom_destaque), upsell: upsellConfig(f?.upsell), mostrando_agora: { enabled: f?.mostrando_agora?.enabled === true }, barra_rodape: { enabled: f?.barra_rodape?.enabled === true }, selos: badgesConfig(f?.selos), kits: { enabled: f?.kits?.enabled === true } };
+  } catch {
+    return { ...liveFeatures(null), qtd: qtyPricingConfig(null), prova_social: socialProofConfig(null), cupom_destaque: featuredCoupon(null), upsell: upsellConfig(null), mostrando_agora: { enabled: false }, barra_rodape: { enabled: false }, selos: badgesConfig(null), kits: { enabled: false } };
+  }
+}
+
+// Prova social: últimas vendas pagas da live (24 h), só primeiro nome + 1 item. Guardado 30 s por loja.
+const proofCache = new Map<string, Entry<any[]>>();
+async function recentSales(tenant: any) {
+  if (!(await loadFeatures(tenant.id)).prova_social.enabled) return json({ ok: true, sales: [] });
+  const sales = await cached(proofCache, tenant.id, 30_000, async () => {
+    const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const { data: orders, error } = await sb.from('orders').select('cart_id, customer_name, paid_at')
+      .eq('tenant_id', tenant.id).eq('source', 'live_shop').eq('is_paid', true).eq('is_cancelled', false)
+      .gte('paid_at', since).order('paid_at', { ascending: false }).limit(30);
+    if (error) throw error;
+    const cartIds = (orders || []).map((o: any) => o.cart_id).filter(Boolean);
+    const first = new Map<number, string>();
+    if (cartIds.length) {
+      const { data: items } = await sb.from('cart_items').select('cart_id, product_name, id').in('cart_id', cartIds).order('id', { ascending: true });
+      for (const it of items || []) if (!first.has(it.cart_id)) first.set(it.cart_id, it.product_name);
+    }
+    return buildProofs((orders || []).map((o: any) => ({ customer_name: o.customer_name, item: first.get(o.cart_id), paid_at: o.paid_at })));
+  }).catch(() => []);
+  return json({ ok: true, sales });
+}
+
+// Preço por quantidade, modo "produtos selecionados": ids marcados (products.live_qty_tier) mais as variações deles.
+// Falha (ex.: migração ainda não rodada) = nenhum produto selecionado.
+async function loadQtyTierIds(tenantId: string): Promise<Set<number>> {
+  const out = new Set<number>();
+  try {
+    const { data, error } = await sb.from('products').select('id').eq('tenant_id', tenantId).eq('live_qty_tier', true).limit(2000);
+    if (error) return out;
+    for (const p of data || []) out.add(Number(p.id));
+    if (out.size) {
+      const { data: kids } = await sb.from('products').select('id').eq('tenant_id', tenantId).in('parent_product_id', Array.from(out)).limit(5000);
+      for (const k of kids || []) out.add(Number(k.id));
+    }
+  } catch { /* sem seleção */ }
+  return out;
+}
+
+// Contexto do preço por quantidade para um pedido/cupom: config + ids elegíveis (só busca os ids no modo "selecionados").
+type PromoCtx = { cfg: QtyPricingConfig; ids: Set<number> | null; upsell: UpsellConfig; kits: Kit[] };
+async function qtyContext(tenantId: string): Promise<PromoCtx> {
+  const f = await loadFeatures(tenantId);
+  const cfg = f.qtd;
+  const kits = f.kits.enabled ? await loadKits(tenantId) : [];
+  if (!cfg.enabled) return { cfg, ids: null, upsell: f.upsell, kits };
+  return { cfg, ids: cfg.scope === 'selected' ? await loadQtyTierIds(tenantId) : null, upsell: f.upsell, kits };
+}
+
+// Kits ativos com os modelos (produto pai/avulso + variações deles). Falha (ex.: migração não rodada) = nenhum kit.
+async function loadKits(tenantId: string): Promise<Array<Kit & { base_ids?: number[] }>> {
+  try {
+    // '*' para não quebrar se a coluna all_products ainda não existir
+    const { data: kits, error } = await sb.from('live_kits').select('*')
+      .eq('tenant_id', tenantId).eq('is_active', true).order('sort').order('created_at').limit(20);
+    if (error || !kits?.length) return [];
+    const { data: links } = await sb.from('live_kit_products').select('kit_id, product_id').eq('tenant_id', tenantId).in('kit_id', kits.map((k: any) => k.id)).limit(5000);
+    const base = Array.from(new Set((links || []).map((l: any) => Number(l.product_id))));
+    const kids = new Map<number, number[]>();
+    for (let i = 0; i < base.length; i += 500) {
+      const { data } = await sb.from('products').select('id, parent_product_id').eq('tenant_id', tenantId).in('parent_product_id', base.slice(i, i + 500)).limit(5000);
+      for (const k of data || []) kids.set(Number(k.parent_product_id), [...(kids.get(Number(k.parent_product_id)) || []), Number(k.id)]);
+    }
+    const baseOf = (kitId: unknown) => (links || []).filter((l: any) => String(l.kit_id) === String(kitId)).map((l: any) => Number(l.product_id));
+    // product_ids = modelos + variações (é o que a regra usa); base_ids = só os modelos (para montar os cards da vitrine)
+    return cleanKits(kits.map((k: any) => ({ ...k, product_ids: baseOf(k.id).flatMap((id: number) => [id, ...(kids.get(id) || [])]) })))
+      .map((k) => ({ ...k, base_ids: baseOf(k.id) }));
+  } catch {
+    return [];
+  }
+}
+
+async function loadKitCards(tenantId: string, affId?: string | null) {
+  try {
+    const kits = await loadKits(tenantId);
+    if (!kits.length) return [];
+    const offers = await getActiveFlashes(tenantId, affId);
+    const out: any[] = [];
+    let allItems: any[] | null = null; // kit "todos os produtos": a mesma lista da vitrine, montada uma vez só
+    for (const k of kits) {
+      let items: any[];
+      if (k.all) {
+        if (!allItems) {
+          const { data } = await sb.from('products').select(CATALOG_COLS)
+            .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+            .order('live_position', { ascending: true, nullsFirst: false }).order('id', { ascending: true }).range(0, 599);
+          const rows = data || [];
+          applyFlash(rows, offers);
+          allItems = await buildItems(rows, tenantId);
+        }
+        items = allItems.slice(0, 120);
+      } else {
+        const base = (k.base_ids || []).slice(0, 200);
+        if (!base.length) continue;
+        const list = base.join(',');
+        const { data } = await sb.from('products').select(CATALOG_COLS)
+          .eq('tenant_id', tenantId).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0)
+          .or(`id.in.(${list}),parent_product_id.in.(${list})`).range(0, 999);
+        const rows = data || [];
+        applyFlash(rows, offers);
+        items = (await buildItems(rows, tenantId)).filter((i: any) => base.includes(Number(i.id)));
+      }
+      if (!items.length) continue;
+      out.push({ id: k.id, name: k.name, pieces: k.pieces, price: k.price, product_ids: k.product_ids, ...(k.all ? { all: true } : {}), items });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// Assinatura dos kits para a versão do catálogo.
+async function kitsSig(tenantId: string): Promise<string> {
+  try {
+    const [{ data: lastKit }, { count: nKits }, { count: nLinks }, { data: lastLink }] = await Promise.all([
+      sb.from('live_kits').select('updated_at').eq('tenant_id', tenantId).order('updated_at', { ascending: false }).limit(1),
+      sb.from('live_kits').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+      sb.from('live_kit_products').select('kit_id', { count: 'exact', head: true }).eq('tenant_id', tenantId),
+      sb.from('live_kit_products').select('created_at').eq('tenant_id', tenantId).order('created_at', { ascending: false }).limit(1),
+    ]);
+    return `${nKits ?? 0}.${lastKit?.[0]?.updated_at || ''}.${nLinks ?? 0}.${lastLink?.[0]?.created_at || ''}`;
+  } catch {
+    return '';
+  }
+}
+
+// Aplica a faixa nas linhas do pedido: troca unit_price das peças da faixa e marca a linha como promocional
+// (cupom que não vale em promoção não desconta em cima da faixa). Muda as linhas no lugar.
+// Upsell primeiro (1 unidade do produto da oferta, só com outro produto no pedido); a linha do upsell fica fora da faixa.
+function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Line }>(rows: T[], ctx: PromoCtx) {
+  if (!rows.length) return;
+  const up = applyUpsell(rows.map((l) => ({ product_id: l.p.id, parent_id: l.p.parent_product_id, price: l.unit, qty: l.qty })), ctx.upsell);
+  if (up) {
+    const l = rows[up.index];
+    l.unit = up.unit;
+    l.line = { unit_price: up.unit, qty: l.qty, promotional: true };
+  }
+  // Kits: grupos completos de peças elegíveis ganham o preço do kit; a linha do upsell fica de fora
+  const kitted = new Set<number>();
+  if (ctx.kits.length) {
+    const k = applyKits(rows.map((l, i) => ({ product_id: l.p.id, parent_id: l.p.parent_product_id, price: l.unit, qty: l.qty, blocked: i === up?.index })), ctx.kits);
+    rows.forEach((l, i) => {
+      if (!k.kitted[i]) return;
+      kitted.add(i);
+      l.unit = k.units[i];
+      l.line = { unit_price: k.units[i], qty: l.qty, promotional: true };
+    });
+  }
+  if (!ctx.cfg.enabled) return;
+  const r = applyQtyTiers(rows.map((l, i) => ({ price: l.unit, qty: l.qty, eligible: i !== up?.index && !kitted.has(i) && qtyEligible(ctx.cfg, ctx.ids, l.p.id, l.p.parent_product_id) })), ctx.cfg.tiers, ctx.cfg.unit);
+  if (!r.tier) return;
+  rows.forEach((l, i) => {
+    if (!r.tiered[i]) return;
+    l.unit = r.units[i];
+    l.line = { unit_price: r.units[i], qty: l.qty, promotional: true };
+  });
+}
+
+async function loadExtraSpins(tenantId: string): Promise<Record<string, number>> {
+  try {
+    const { data, error } = await sb.from('products').select('id, live_extra_spins')
+      .eq('tenant_id', tenantId).gt('live_extra_spins', 0).limit(2000);
+    if (error) return {};
+    const out: Record<string, number> = {};
+    for (const p of data || []) out[String(p.id)] = Math.max(0, Math.floor(num(p.live_extra_spins)));
+    // Variações herdam os giros do produto pai quando não têm valor próprio (mesma regra do SQL).
+    const parentIds = Object.keys(out).map(Number);
+    if (parentIds.length) {
+      const { data: kids } = await sb.from('products').select('id, parent_product_id')
+        .eq('tenant_id', tenantId).in('parent_product_id', parentIds).limit(5000);
+      for (const k of kids || []) if (!(String(k.id) in out)) out[String(k.id)] = out[String(k.parent_product_id)] || 0;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+// "Consultar meu prêmio": número do pedido + celular da compra. Devolve só os nomes dos prêmios sorteados.
+// watch = a vitrine acompanhando o próprio pedido até o pagamento confirmar (abre a roleta sozinha): limite maior,
+// contado por aparelho + pedido. Consulta manual ("Consultar meu prêmio"): 10 a cada 10 min por IP.
+async function rouletteLookup(body: any, tenant: any, ip: string, watch = false) {
+  const ipHash = ip && ip !== 'unknown' ? await sha256Hex(`${tenant.id}:${ip}`) : 'unknown';
+  const orderId = Number(String(body.order_id ?? '').replace(/\D/g, ''));
+  const rlKey = watch ? `live-roulette-watch:${ipHash}:${orderId}` : `live-roulette-lookup:${ipHash}`;
+  if (!(await rateLimitOk(sb, rlKey, watch ? 60 : 10, 600))) {
+    return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
+  const phone = normPhone(body.phone);
+  if (!Number.isSafeInteger(orderId) || orderId <= 0) return fail('Informe o número do pedido.', 'INVALID_ORDER');
+  if (phone.length < 10 || phone.length > 11) return fail('Informe o celular da compra com DDD.', 'INVALID_PHONE');
+  const { data: o } = await sb.from('orders').select('id, customer_phone, is_paid, is_cancelled, source')
+    .eq('tenant_id', tenant.id).eq('id', orderId).maybeSingle();
+  // Mesma resposta para "não existe" e "celular não bate": não revela pedidos de outras pessoas.
+  if (!o || o.source !== 'live_shop' || !phoneVariants(phone).includes(normPhone(o.customer_phone))) {
+    return fail('Não encontramos esse pedido com esse celular.', 'NOT_FOUND');
+  }
+  if (o.is_cancelled) return json({ ok: true, status: 'cancelled', prizes: [] });
+  if (!o.is_paid) return json({ ok: true, status: 'unpaid', prizes: [] });
+  // Completa giros que o gatilho do pagamento não conseguiu sortear (a função nunca duplica).
+  try { await sb.rpc('live_roulette_draw', { p_order_id: orderId }); } catch { /* segue com o que já existe */ }
+  const [{ data: rs }, { data: active }] = await Promise.all([
+    sb.from('live_roulette_results').select('spin_index, prize_name')
+      .eq('tenant_id', tenant.id).eq('order_id', orderId).order('spin_index', { ascending: true }),
+    sb.from('live_roulette_prizes').select('name').eq('tenant_id', tenant.id).eq('is_active', true).order('sort').order('created_at').limit(10),
+  ]);
+  const prizes = (rs || []).map((r: any) => r.prize_name);
+  // fatias da roda: prêmios ativos + os que saíram para ela + "Não foi dessa vez" (só nomes; quem decide é o sorteio já feito)
+  const wheel = Array.from(new Set([...(active || []).map((p: any) => String(p.name)), ...prizes, 'Não foi dessa vez'])).slice(0, 12);
+  const look = (await loadFeatures(tenant.id)).roleta;
+  return json({ ok: true, status: 'paid', prizes, wheel, colors: look.colors ?? null, ring: look.ring ?? null });
+}
+
+// Pré-cadastro na entrada da vitrine: um lead por celular por loja (novo envio atualiza).
+async function leadRegister(body: any, tenant: any, ip: string) {
+  const features = await loadFeatures(tenant.id);
+  if (!features.precadastro) return fail('Pré-cadastro desligado.', 'NOT_ENABLED');
+  const v = validateLead(body);
+  if (!v.ok) return fail(v.error, v.code);
+  const ipHash = ip && ip !== 'unknown' ? await sha256Hex(`${tenant.id}:${ip}`) : null;
+  if (!(await rateLimitOk(sb, `live-lead:${ipHash ?? 'unknown'}`, 10, 600))) {
+    return fail('Muitas tentativas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
+  const now = new Date().toISOString();
+  const { error } = await sb.from('live_leads').upsert(
+    { tenant_id: tenant.id, name: v.lead.name, phone: v.lead.phone, email: v.lead.email, consent_at: now, consent_version: LEAD_CONSENT_VERSION, ip_hash: ipHash, updated_at: now },
+    { onConflict: 'tenant_id,phone' },
+  );
+  if (error) {
+    console.error('[live-shop] lead_register:', error.message);
+    return fail('Não foi possível salvar agora. Tente de novo.', 'SAVE_FAILED');
+  }
+  // Número da sorte (se ligado): gerado aqui, fixo por celular. Falha não impede a entrada na vitrine.
+  let lucky_number: number | null = null;
+  if (features.numero_sorte) {
+    lucky_number = await assignLuckyNumber(sb, tenant.id, v.lead.phone);
+    if (lucky_number == null) console.error('[live-shop] lead_register: número da sorte não gerado');
+  }
+  return json({ ok: true, lucky_number });
+}
+
 async function recognize(tenant: any, ip: string) {
   if (!ip || ip === 'unknown') return json({ ok: true, found: false });
   const ipHash = await sha256Hex(`${tenant.id}:${ip}`);
@@ -503,6 +880,10 @@ async function recognize(tenant: any, ip: string) {
 async function customerLookup(body: any, tenant: any, ip: string) {
   const phone = normPhone(body.phone);
   if (phone.length < 10 || phone.length > 11) return fail('Informe o celular com DDD.', 'INVALID_PHONE');
+  // Até 5 celulares diferentes a cada 10 min por aparelho (repetir o mesmo celular não conta).
+  if (!(await lookupAllowed(sb, tenant.id, ip, cleanDeviceId(body.device_id), phone))) {
+    return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
   const c = await findCustomer(tenant.id, phone);
   if (!c) return json({ ok: true, found: false, phone });
   if (c.is_blocked) return fail('Não foi possível continuar com este número. Fale com a loja.', 'BLOCKED');
@@ -510,6 +891,26 @@ async function customerLookup(body: any, tenant: any, ip: string) {
   await touchVisitor(tenant.id, ip, phone, cid);
   const complete = !!(customer.cep && customer.street && customer.number && customer.neighborhood && customer.city && customer.state);
   return json({ ok: true, found: true, complete, customer });
+}
+
+// Juntar Pedidos no Mesmo Frete: mesma regra do checkout (pedido pago, não cancelado, criado dentro do prazo da loja).
+async function mergeCheck(body: any, tenant: any, ip: string) {
+  const phone = normPhone(body.phone);
+  if (phone.length < 10 || phone.length > 11) return fail('Informe o celular com DDD.', 'INVALID_PHONE');
+  if (!(await lookupAllowed(sb, tenant.id, ip, cleanDeviceId(body.device_id), phone))) {
+    return fail('Muitas consultas. Aguarde alguns minutos e tente de novo.', 'RATE_LIMITED');
+  }
+  // devolve 0 quando a loja desligou a opção
+  const { data: days, error: daysErr } = await sb.rpc('get_tenant_order_merge_days', { p_tenant_id: tenant.id });
+  if (daysErr) console.error('[live-shop] merge_check dias:', daysErr.message);
+  if (daysErr || num(days) <= 0) return json({ ok: true, eligible: false });
+  const since = new Date(Date.now() - num(days) * 86_400_000).toISOString();
+  const { data, error } = await sb.from('orders').select('id')
+    .eq('tenant_id', tenant.id).in('customer_phone', phoneVariants(phone))
+    .eq('is_paid', true).not('is_cancelled', 'is', true)
+    .gte('created_at', since).limit(1);
+  if (error) console.error('[live-shop] merge_check:', error.message);
+  return json({ ok: true, eligible: !!data?.length });
 }
 
 async function customerSave(body: any, tenant: any, ip: string) {
@@ -557,11 +958,12 @@ async function couponCheck(body: any, tenant: any, aff: any) {
   if (!coupon) return json({ ok: true, valid: false, message: 'Cupom inválido ou expirado.' });
   const items = sanitizeItems(body.items);
   const products = await loadProducts(tenant.id, items.map((i) => i.product_id), aff?.id);
-  const lines: Line[] = items.filter((i) => products.get(i.product_id)).map((i) => {
+  const rows = items.filter((i) => products.get(i.product_id)).map((i) => {
     const p = products.get(i.product_id);
-    return { unit_price: effectivePrice(p), qty: i.qty, promotional: isPromo(p) };
+    return { p, qty: i.qty, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: i.qty, promotional: isPromo(p) } as Line };
   });
-  const r = computeCoupon(coupon, lines);
+  applyQtyToLines(rows, await qtyContext(tenant.id));
+  const r = computeCoupon(coupon, rows.map((l) => l.line));
   return json({ ok: true, valid: r.ok, discount: r.discount, message: r.message, code: coupon.code });
 }
 
@@ -672,7 +1074,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
 
   // itens atuais do pedido (se ja existe)
   let cartId: number | null = order?.cart_id ?? null;
-  const curRows: any[] = cartId ? ((await sb.from('cart_items').select('id, product_id, qty').eq('cart_id', cartId)).data || []) : [];
+  const curRows: any[] = cartId ? ((await sb.from('cart_items').select('id, product_id, qty, unit_price').eq('cart_id', cartId)).data || []) : [];
   const cur = new Map<number, any>(curRows.map((r) => [r.product_id, r]));
 
   // quer entrar um produto que nao esta mais na live: avisa; se ja estava no pedido, sai sozinho
@@ -783,6 +1185,15 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
     const p = products.get(pid);
     return { pid, p, qty: q, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: q, promotional: isPromo(p) } as Line };
   });
+  // preço por quantidade: as peças da faixa ganham o preço da faixa no próprio item (pagamento, roleta e ERP leem dali)
+  applyQtyToLines(lines, await qtyContext(tenant.id));
+  for (const l of lines) {
+    if (l.unit === effectivePrice(l.p)) continue;
+    await sb.from('cart_items').update({ unit_price: l.unit }).eq('cart_id', cartId).eq('product_id', l.pid);
+    // a faixa mudou o valor que estava gravado: o link de pagamento antigo não vale mais
+    const before = cur.get(l.pid);
+    if (!before || num(before.unit_price) !== l.unit) changed = true;
+  }
   const subtotal = round2(lines.reduce((sum, l) => sum + l.unit * l.qty, 0));
 
   let couponCode: string | null = null, couponDiscount = 0, couponMessage: string | undefined, couponRow: any = null, couponAuto = false;
@@ -940,8 +1351,10 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   // ---- valores ----
   const lines = items.map((it) => {
     const p = products.get(it.product_id);
-    return { it, p, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: it.qty, promotional: isPromo(p) } as Line };
+    return { it, p, qty: it.qty, unit: effectivePrice(p), line: { unit_price: effectivePrice(p), qty: it.qty, promotional: isPromo(p) } as Line };
   });
+  // preço por quantidade: as peças da faixa ganham o preço da faixa no próprio item (pagamento, roleta e ERP leem dali)
+  applyQtyToLines(lines, await qtyContext(tenant.id));
   const subtotal = round2(lines.reduce((s, l) => s + l.unit * l.it.qty, 0));
 
   let couponCode: string | null = null, couponDiscount = 0, couponMessage: string | undefined, couponRow: any = null, couponAuto = false;
@@ -1043,8 +1456,13 @@ Deno.serve(async (req) => {
           : (async () => json({ ok: true, version: await catalogVersion(tenant, aff) }))());
       }
       case 'recognize': return await recognize(tenant, clientIp(req));
+      case 'lead_register': return await leadRegister(body, tenant, clientIp(req));
+      case 'recent_sales': return await recentSales(tenant);
+      case 'roulette_lookup': return await rouletteLookup(body, tenant, clientIp(req));
+      case 'roulette_watch': return await rouletteLookup(body, tenant, clientIp(req), true);
       case 'customer_lookup': return await customerLookup(body, tenant, clientIp(req));
       case 'customer_save': return await customerSave(body, tenant, clientIp(req));
+      case 'merge_check': return await mergeCheck(body, tenant, clientIp(req));
       case 'coupon_check': return await couponCheck(body, tenant, aff);
       case 'reserve': return await reserve(body, tenant, aff);
       case 'create_order': return await createOrder(body, tenant, clientIp(req), aff);

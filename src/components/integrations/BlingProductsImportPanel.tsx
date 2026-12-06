@@ -75,6 +75,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
   const [storeId, setStoreId] = useState('');
   const [saleType, setSaleType] = useState<'BAZAR' | 'LIVE' | 'AMBOS'>('AMBOS');
   const [onlyStock, setOnlyStock] = useState(true);
+  const [withInactive, setWithInactive] = useState(false); // inclui produtos inativos no Bling (entram inativos no Cartzy)
   // foto ampliada ao passar o mouse na lupa (fixa na tela, para não ser cortada pela rolagem da lista)
   const [zoom, setZoom] = useState<{ src: string; top: number; left: number } | null>(null);
   const [rows, setRows] = useState<PreviewRow[]>([]);
@@ -89,7 +90,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<Record<number, ImportResult>>({});
 
-  const listKey = `${storeId}|${onlyStock}`;
+  const listKey = `${storeId}|${onlyStock}|${withInactive}`;
 
   // A lista guardada pode estar velha: produto apagado no Cartzy continuava como "Já no Cartzy" e não dava para importar.
   // Ao abrir, confere de novo só os status no Cartzy (não chama o Bling) e corrige a lista.
@@ -128,7 +129,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
     let stockUpdated = 0;
     try {
       for (let pg = 1; pg <= MAX_PAGES && !cancelRef.current; pg++) {
-        const data = await call({ tenant_id: tenantId, action: 'preview', page: pg, search: '', store_id: storeId ? Number(storeId) : null, only_stock: onlyStock });
+        const data = await call({ tenant_id: tenantId, action: 'preview', page: pg, search: '', store_id: storeId ? Number(storeId) : null, only_stock: onlyStock, include_inactive: withInactive });
         stockUpdated += Number(data.stock_updated) || 0;
         // o mesmo produto pai pode voltar em páginas diferentes (as variações caem em páginas distintas): junta em vez de repetir
         for (const r of data.rows as PreviewRow[]) {
@@ -255,6 +256,12 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           <Checkbox checked={onlyStock} onCheckedChange={(v) => setOnlyStock(v === true)} aria-label="Só produtos com estoque no depósito" />
           Só produtos com estoque no depósito{depositName ? <> <strong>{depositName}</strong></> : null}
           <span className="text-xs text-muted-foreground">(desmarque para ver todos os produtos ativos)</span>
+        </label>
+
+        <label className="flex items-center gap-2 text-sm cursor-pointer">
+          <Checkbox checked={withInactive} onCheckedChange={(v) => setWithInactive(v === true)} aria-label="Incluir produtos inativos" />
+          Incluir produtos inativos
+          <span className="text-xs text-muted-foreground">(por padrão só vêm os ativos; os inativos entram inativos no Cartzy)</span>
         </label>
 
         <div className="flex flex-wrap gap-2">

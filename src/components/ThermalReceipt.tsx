@@ -38,6 +38,7 @@ interface ReceiptOrder {
       code: string;
       color?: string;
       size?: string;
+      location?: string | null;
     } | null;
   }[];
 }
@@ -81,16 +82,24 @@ const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => 
   const widthPx = Math.round(config.paperWidth * 3.78); // mm to px approx
   const fs = config.fontSize;
 
-  const itemsHtml = (order.cart_items || []).map(item => {
+  // Com localização (vinda da Olist), a lista segue a ordem das prateleiras para facilitar a separação.
+  const itemsSorted = [...(order.cart_items || [])].sort((x, y) => {
+    const a = x.product?.location || '', b = y.product?.location || '';
+    if (!a && !b) return 0; if (!a) return 1; if (!b) return -1;
+    return a.localeCompare(b, 'pt-BR', { numeric: true });
+  });
+  const itemsHtml = itemsSorted.map(item => {
     const pName = item.product?.name || item.product_name || 'Produto';
     const pCode = item.product?.code || item.product_code || '-';
     const color = item.product?.color;
     const size = item.product?.size;
+    const loc = item.product?.location;
 
     return `
       <div style="border-top:1px dashed #000;padding:6px 0;">
         <div style="text-align:center;"><strong>Cód: ${pCode}</strong> · Sku: ${pCode}</div>
         <div style="text-align:center;">Nome: <strong>${pName}</strong></div>
+        ${loc ? `<div style="text-align:center;">Localização: <strong>${loc}</strong></div>` : ''}
         ${size ? `<div style="text-align:center;">Tam: <strong>${size}</strong></div>` : ''}
         ${color ? `<div style="text-align:center;">Cor: <strong>${color}</strong></div>` : ''}
         <div style="text-align:center;">Qtd: <strong>${item.qty}</strong></div>

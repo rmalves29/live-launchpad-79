@@ -12,7 +12,7 @@ function randomIndex(length: number): number {
   return bytes[0] % length;
 }
 
-export function generateAdminPassword(): string {
+function generateRandomPassword(): string {
   const characters = [
     UPPERCASE[randomIndex(UPPERCASE.length)],
     LOWERCASE[randomIndex(LOWERCASE.length)],
@@ -26,4 +26,26 @@ export function generateAdminPassword(): string {
     [characters[index], characters[other]] = [characters[other], characters[index]];
   }
   return characters.join('');
+}
+const SYMBOLS = '@#$%*+';
+
+/** Primeira palavra, só letras (sem acento), com a inicial maiúscula. */
+function baseWord(text: string | undefined | null): string {
+  const first = (text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().split(/\s+/)[0] || '';
+  const letters = first.replace(/[^A-Za-z]/g, '');
+  if (!letters) return '';
+  return letters.charAt(0).toUpperCase() + letters.slice(1).toLowerCase();
+}
+
+/**
+ * Padrão do Rafael (01/12/2026): primeiro nome da responsável (ou, sem ele, o nome da loja)
+ * + 2 caracteres especiais entre @ # $ % * + + 2 números. Ex.: "Juliana#$58".
+ * Sem nenhum nome, cai na senha aleatória de 12 caracteres.
+ */
+export function generateAdminPassword(contactName?: string | null, storeName?: string | null): string {
+  const base = baseWord(contactName) || baseWord(storeName);
+  if (!base) return generateRandomPassword();
+  const sym = () => SYMBOLS[randomIndex(SYMBOLS.length)];
+  const dig = () => String(randomIndex(10));
+  return `${base}${sym()}${sym()}${dig()}${dig()}`;
 }

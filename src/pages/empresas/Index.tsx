@@ -49,8 +49,10 @@ import {
   AlertTriangle,
   Clock,
   RefreshCw,
-  Copy
+  Copy,
+  Send
 } from 'lucide-react';
+import { WELCOME_PRODUCTS, WelcomeResendDialog, sendWelcome, type WelcomeResult } from './WelcomeSend';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { useAuth } from '@/hooks/useAuth';
@@ -115,10 +117,16 @@ export default function EmpresasIndex() {
   const [formEmail, setFormEmail] = useState('');
   const [formAdminEmail, setFormAdminEmail] = useState('');
   const [formAdminPassword, setFormAdminPassword] = useState('');
+  // Senha no padrão nome + 2 símbolos + 2 números: acompanha o nome digitado até alguém editar a senha à mão.
+  const [passwordAuto, setPasswordAuto] = useState(true);
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [welcomeMessage, setWelcomeMessage] = useState<string | null>(null);
   const [welcomeCopied, setWelcomeCopied] = useState(false);
   const [welcomeCopyError, setWelcomeCopyError] = useState<string | null>(null);
+  // Produto do link de pagamento que a Manuela manda 5 min depois das boas-vindas ('' = não enviar)
+  const [formWelcomePlan, setFormWelcomePlan] = useState('live');
+  const [welcomeStatus, setWelcomeStatus] = useState<WelcomeResult | null>(null);
+  const [resendTenant, setResendTenant] = useState<any>(null);
   const [formContactName, setFormContactName] = useState('');
   const [formContactPhone, setFormContactPhone] = useState('');
   const [formTrialDays, setFormTrialDays] = useState('7');
@@ -195,6 +203,13 @@ export default function EmpresasIndex() {
     }
   };
 
+  // Padrão de senha: enquanto ninguém editar a senha à mão, ela acompanha o nome da responsável / da loja.
+  useEffect(() => {
+    if (editingTenant || !passwordAuto) return;
+    if (!formContactName.trim() && !formName.trim()) return;
+    setFormAdminPassword(generateAdminPassword(formContactName, formName));
+  }, [formContactName, formName, editingTenant, passwordAuto]);
+
   useEffect(() => {
     loadTenants();
   }, []);
@@ -206,7 +221,7 @@ export default function EmpresasIndex() {
 
       const { data, error: fetchError } = await supabase
         .from('tenants')
-        .select('id, name, slug, email, logo_url, is_active, is_blocked, trial_ends_at, subscription_ends_at, plan_type, monthly_fee, enable_live, enable_sendflow, admin_email, created_at, signup_status, signup_created_at')
+        .select('id, name, slug, email, logo_url, is_active, is_blocked, trial_ends_at, subscription_ends_at, plan_type, monthly_fee, enable_live, enable_sendflow, admin_email, created_at, signup_status, signup_created_at, billing_phone')
         .order('name');
 
       if (fetchError) throw fetchError;
@@ -310,12 +325,14 @@ export default function EmpresasIndex() {
       setFormLogoUrl(null);
       setFormAdminEmail('');
       setFormAdminPassword(generateAdminPassword());
+      setPasswordAuto(true);
       setFormContactName('');
       setFormContactPhone('');
       setFormInstagram('');
       setFormTrialDays('7');
       setFormPlan('trial_teste');
       setFormMonthlyFee('');
+      setFormWelcomePlan('live');
       setFormIsActive(true);
       setFormIsBlocked(false);
       setFormBlockedReason('');
@@ -508,6 +525,15 @@ export default function EmpresasIndex() {
         }
         setWelcomeCopied(false);
         setWelcomeCopyError(null);
+        setWelcomeStatus(null);
+        if (formContactPhone.replace(/\D/g, '').length >= 10) {
+          setWelcomeStatus(await sendWelcome({
+            tenant_id: tenantId, phone: formContactPhone, contact_name: formContactName,
+            password: formAdminPassword, plan_key: formWelcomePlan || null,
+          }));
+        } else {
+          setWelcomeStatus({ ok: false, text: 'Sem WhatsApp do responsável: as boas-vindas não foram enviadas. Copie a mensagem abaixo.' });
+        }
         setWelcomeMessage(`Olá, ${formContactName}! 👋 Seja bem-vinda ao Cartzy!
 
 A conta da *${formName}* já está criada.
@@ -1012,12 +1038,12 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                         type={showAdminPassword ? 'text' : 'password'}
                         autoComplete="new-password"
                         value={formAdminPassword}
-                        onChange={(e) => setFormAdminPassword(e.target.value)}
+                        onChange={(e) => { setPasswordAuto(false); setFormAdminPassword(e.target.value); }}
                         placeholder={editingTenant ? "Deixe em branco para manter a atual" : "Senha de acesso"}
                         className="flex-1 min-w-32"
                       />
                       {!editingTenant && (
-                        <Button type="button" variant="outline" onClick={() => setFormAdminPassword(generateAdminPassword())}>
+                        <Button type="button" variant="outline" onClick={() => { setPasswordAuto(true); setFormAdminPassword(generateAdminPassword(formContactName, formName)); }}>
                           <RefreshCw className="h-4 w-4 mr-2" />
                           Gerar nova
                         </Button>
@@ -1136,6 +1162,24 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                       Quanto a empresa paga por mês. Em branco, vale o preço do produto: Combo R$ 499, só Live ou só Grupos R$ 299. Use 0 para conta sem cobrança.
                     </p>
                   </div>
+
+                  {!editingTenant && (
+                    <div className="space-y-2">
+                      <Label htmlFor="welcome_plan">Boas-vindas pela Manuela</Label>
+                      <select
+                        id="welcome_plan"
+                        value={formWelcomePlan}
+                        onChange={(e) => setFormWelcomePlan(e.target.value)}
+                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                      >
+                        {WELCOME_PRODUCTS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                        <option value="">Só o acesso, sem link de pagamento</option>
+                      </select>
+                      <p className="text-xs text-muted-foreground">
+                        Ao criar, a Manuela manda o acesso pelo WhatsApp do responsável e, 5 minutos depois, o link de pagamento deste produto.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between">
@@ -1223,6 +1267,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                 <DialogTitle>Empresa criada com sucesso</DialogTitle>
                 <DialogDescription>Mensagem de boas-vindas</DialogDescription>
               </DialogHeader>
+              {welcomeStatus && <Alert variant={welcomeStatus.ok ? 'default' : 'destructive'}><AlertDescription>{welcomeStatus.text}</AlertDescription></Alert>}
               <Textarea aria-label="Mensagem de boas-vindas" value={welcomeMessage ?? ''} readOnly className="min-h-72" />
               {welcomeCopyError && <Alert variant="destructive"><AlertDescription>{welcomeCopyError}</AlertDescription></Alert>}
               <div className="flex justify-end gap-2">
@@ -1243,6 +1288,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
               </div>
             </DialogContent>
           </Dialog>
+          <WelcomeResendDialog tenant={resendTenant} onClose={() => setResendTenant(null)} />
         </div>
       </div>
 
@@ -1545,6 +1591,14 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                               onClick={() => handleOpenDialog(tenant)}
                             >
                               <Edit className="h-3 w-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              title="Enviar boas-vindas pela Manuela"
+                              onClick={() => setResendTenant(tenant)}
+                            >
+                              <Send className="h-3 w-3" />
                             </Button>
                             <Button
                               size="sm"

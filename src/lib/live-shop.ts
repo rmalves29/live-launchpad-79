@@ -3,6 +3,7 @@ import { fetchCustomShippingOptions } from '@/hooks/useCustomShippingOptions';
 import { getActiveShippingIntegrations, shippingProviderLabel, type ActiveShippingIntegration, type ShippingProvider } from '@/lib/shipping-utils';
 import { addDeliveryDays, loadExtraDeliveryDays } from '@/lib/shipping-days';
 import { computeCouponDiscount } from '../../supabase/functions/_shared/coupon-rules.ts';
+import type { QtyFreeShip, QtyPricingConfig } from '@/lib/live-qty-tiers';
 
 // ---------------------------------------------------------------- tipos
 export interface LiveVariant {
@@ -58,6 +59,43 @@ export interface LiveCatalogMeta {
   affiliate?: { name: string; code: string; free_ship_min: number | null } | null;
   /** Ofertas relâmpago no ar (até 2): o card traz o preço da oferta; "now" é o relógio do servidor (para a contagem não depender do aparelho). */
   flashes?: Array<{ item: LiveProduct; price: number; ends_at: string; now: string }>;
+  /** Liga/desliga dos recursos da vitrine (painel > Loja da Live). Ausente = tudo desligado. */
+  features?: LiveFeatures;
+  /** Roleta: giros extras por unidade, por id do produto ou da variação. */
+  roulette_extra?: Record<string, number>;
+  /** Preço por quantidade em "produtos selecionados": ids (produto e variações) que entram na faixa. */
+  qty_tier_ids?: number[];
+  /** Upsell: card do produto da oferta (null se saiu da live ou sem estoque). */
+  upsell_item?: LiveProduct | null;
+  /** "Mostrando agora": produto em destaque escolhido no painel (um por vez). */
+  showing?: { item: LiveProduct; since: string | null } | null;
+  /** Selos dinâmicos por card (id do produto pai ou avulso); text = cor do texto já com contraste. */
+  badges?: Record<string, Array<{ name: string; color: string; text: string }>>;
+  /** Kits com escolha das peças: regra (product_ids = modelos + variações) e cards dos modelos com estoque. */
+  kits?: Array<{ id: string; name: string; pieces: number; price: number; product_ids: number[]; all?: boolean; items: LiveProduct[] }>;
+}
+
+export interface LiveFeatures {
+  precadastro?: boolean;
+  /** só vale com o pré-cadastro ligado */
+  numero_sorte?: boolean;
+  roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number; colors?: string[]; ring?: string };
+  /** preço por quantidade + frete grátis por itens (ver src/lib/live-qty-tiers.ts) */
+  qtd?: QtyPricingConfig;
+  /** prova social: aviso "[nome] comprou [item]" com vendas reais */
+  prova_social?: { enabled: boolean; interval_sec: number };
+  /** cupom da live em destaque no topo, com botão Copiar */
+  cupom_destaque?: { enabled: boolean; code: string };
+  /** upsell "Só aparece uma vez": produto e desconto (%) da oferta */
+  upsell?: { enabled: boolean; product_id: number; discount_pct: number };
+  /** card "Mostrando agora" */
+  mostrando_agora?: { enabled: boolean };
+  /** barra fixa do rodapé com total e "Você economiza" */
+  barra_rodape?: { enabled: boolean };
+  /** selos dinâmicos e o automático "Mais vendido" */
+  selos?: { enabled: boolean; mais_vendido: boolean };
+  /** kit com escolha das peças */
+  kits?: { enabled: boolean };
 }
 
 export interface LiveCustomer {
@@ -139,9 +177,25 @@ export function normalizeLocalPhone(v: string) {
 let liveRefs: { view: string | null; attr: string | null } = { view: null, attr: null };
 export function setLiveRefs(refs: { view: string | null; attr: string | null }) { liveRefs = refs; }
 
+// Id deste navegador (sem dado pessoal): o servidor usa junto com o IP para limitar as consultas de celular.
+let deviceIdMemo: string | null = null;
+export function liveDeviceId(): string {
+  if (deviceIdMemo) return deviceIdMemo;
+  let id = '';
+  try { id = localStorage.getItem('live_device_id') || ''; } catch { /* sem storage */ }
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) {
+    id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    try { localStorage.setItem('live_device_id', id); } catch { /* sem storage */ }
+  }
+  deviceIdMemo = id;
+  return id;
+}
+
 export async function liveApi<T = any>(action: string, tenantSlug: string, payload: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await supabase.functions.invoke('live-shop', {
-    body: { action, tenant_slug: tenantSlug, ref: liveRefs.view, attr_ref: liveRefs.attr, ...payload },
+    body: { action, tenant_slug: tenantSlug, ref: liveRefs.view, attr_ref: liveRefs.attr, device_id: liveDeviceId(), ...payload },
   });
   if (error) throw new Error(error.message || 'Falha de conexão');
   return data as T;
@@ -314,13 +368,16 @@ export async function calculateLiveShipping(params: {
   onPartial?: (options: ShippingOption[]) => void;
   /** Frete grátis da afiliada: a partir deste valor de carrinho todas as opções ficam sem custo. */
   freeAbove?: number | null;
+  /** Frete grátis por quantidade de itens: a modalidade escolhida pela loja sai por R$ 0 a partir de min_items peças. */
+  freeShip?: QtyFreeShip | null;
 }): Promise<{ options: ShippingOption[]; notice?: string }> {
   const cep = onlyDigits(params.cep);
   if (cep.length !== 8) return { options: [] };
 
   const qty = params.lines.reduce((s, l) => s + l.qty, 0);
   const insurance = params.lines.reduce((s, l) => s + l.price * l.qty, 0);
-  const key = `${params.tenantId}|${cep}|${qty}|${Math.round(insurance * 100)}|${Math.round(params.cartTotal * 100)}|${params.freeAbove ?? ''}`;
+  const fs = params.freeShip?.enabled && qty >= params.freeShip.min_items ? params.freeShip : null;
+  const key = `${params.tenantId}|${cep}|${qty}|${Math.round(insurance * 100)}|${Math.round(params.cartTotal * 100)}|${params.freeAbove ?? ''}|${fs ? `${fs.provider}:${fs.service_id}` : ''}`;
   const hit = shipCacheGet(key);
   if (hit) {
     params.onPartial?.(hit.res.options);
@@ -331,8 +388,22 @@ export async function calculateLiveShipping(params: {
 
   const job = (async () => {
     // frete grátis da afiliada: zera o preço de todas as opções quando o carrinho chega ao valor que ela definiu
-    const free = (list: ShippingOption[]): ShippingOption[] =>
+    const freeAff = (list: ShippingOption[]): ShippingOption[] =>
       params.freeAbove != null && params.cartTotal >= params.freeAbove ? list.map((o) => ({ ...o, price: 0 })) : list;
+    // frete grátis por itens: a modalidade da loja vai para o topo com R$ 0 (se a cotação não trouxe, entra assim mesmo)
+    const free = (list: ShippingOption[]): ShippingOption[] => {
+      const out = freeAff(list);
+      if (!fs) return out;
+      const same = (o: ShippingOption) => (fs.provider ? o.provider === fs.provider && String(o.raw_id ?? '') === fs.service_id : !o.provider && o.id === fs.service_id);
+      const found = out.find(same);
+      if (!found && !fs.provider) return out; // frete da própria loja que não atende este endereço: não inventa
+      const freeOpt: ShippingOption = found
+        ? { ...found, price: 0, name: `Frete grátis · ${found.name}` }
+        : { id: fs.provider ? `${fs.provider}:${fs.service_id}` : fs.service_id, raw_id: fs.provider ? fs.service_id : undefined,
+            provider: (fs.provider || undefined) as ShippingProvider | undefined, name: `Frete grátis · ${fs.service_name}`,
+            company: fs.company || shippingProviderLabel(fs.provider as ShippingProvider), price: 0, delivery_time: '' };
+      return [freeOpt, ...out.filter((o) => !same(o))];
+    };
 
     // Tudo que não depende de uma resposta anterior sai ao mesmo tempo: CEP, integrações ativas e medidas padrão.
     const cepP = lookupCep(cep);

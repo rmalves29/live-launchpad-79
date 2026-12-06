@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import ErpStockHealthPanel from './ErpStockHealthPanel';
 import OlistStockPanel from '@/components/integrations/OlistStockPanel';
 import OlistOrdersPanel from '@/components/integrations/OlistOrdersPanel';
+import OlistPushPanel from '@/components/integrations/OlistPushPanel';
 import { Loader2, RefreshCw, ExternalLink, AlertTriangle, CheckCircle2, Unplug } from 'lucide-react';
 
 // Mesmo endereço fixo do cliente Supabase do app (VITE_SUPABASE_URL não existe na compilação publicada e virava "undefined").
@@ -180,6 +181,7 @@ export default function OlistIntegration({ tenantId }: { tenantId: string }) {
       {st?.authorized && st.is_active && <ErpStockHealthPanel tenantId={tenantId} erp="olist" />}
       {st?.authorized && st.is_active && <OlistStockPanel tenantId={tenantId} />}
       {st?.authorized && st.is_active && <OlistOrdersPanel tenantId={tenantId} />}
+      {st?.authorized && st.is_active && <OlistPushPanel tenantId={tenantId} />}
 
       {st?.authorized && (
         <Card>

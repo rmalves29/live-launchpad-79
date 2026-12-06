@@ -19,6 +19,12 @@ import WhatsAppMessages from './WhatsAppMessages';
 import { LiveProductsManager } from './LiveProductsManager';
 import { LiveOrdersManager } from './LiveOrdersManager';
 import { AffiliatesManager } from './AffiliatesManager';
+import { LiveLeadsManager } from './LiveLeadsManager';
+import { RouletteManager } from './RouletteManager';
+import { QtyPricingManager } from './QtyPricingManager';
+import { VitrineFeaturesManager } from './VitrineFeaturesManager';
+import { BadgesManager } from './BadgesManager';
+import { KitsManager } from './KitsManager';
 import { AlertTriangle, CalendarClock, CheckCircle2, Copy, ExternalLink, Store } from 'lucide-react';
 import { liveShopUrl } from '@/lib/live-shop';
 
@@ -213,6 +219,12 @@ export default function LojaDaLive() {
         <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="link">Link e ajustes</TabsTrigger>
           <TabsTrigger value="products">Produtos</TabsTrigger>
+          <TabsTrigger value="leads">Pré-cadastro</TabsTrigger>
+          <TabsTrigger value="roulette">Roleta</TabsTrigger>
+          <TabsTrigger value="qty">Preço por quantidade</TabsTrigger>
+          <TabsTrigger value="vitrine">Recursos da vitrine</TabsTrigger>
+          <TabsTrigger value="badges">Selos</TabsTrigger>
+          <TabsTrigger value="kits">Kits</TabsTrigger>
           <TabsTrigger value="coupons">Cupons</TabsTrigger>
           <TabsTrigger value="gifts">Brindes</TabsTrigger>
           <TabsTrigger value="shipping">Frete</TabsTrigger>
@@ -356,6 +368,13 @@ export default function LojaDaLive() {
         <TabsContent value="products" className="mt-4">
           <LiveProductsManager onChanged={load} />
         </TabsContent>
+
+        <TabsContent value="leads" className="mt-4"><LiveLeadsManager /></TabsContent>
+        <TabsContent value="roulette" className="mt-4"><RouletteManager /></TabsContent>
+        <TabsContent value="qty" className="mt-4"><QtyPricingManager /></TabsContent>
+        <TabsContent value="vitrine" className="mt-4"><VitrineFeaturesManager /></TabsContent>
+        <TabsContent value="badges" className="mt-4"><BadgesManager /></TabsContent>
+        <TabsContent value="kits" className="mt-4"><KitsManager /></TabsContent>
 
         <TabsContent value="coupons" className="mt-4">
           <p className="text-xs text-muted-foreground mb-3">Cupons criados aqui valem <b>somente na Loja da Live</b>. Eles não aparecem nem funcionam nas compras do bazar.</p>

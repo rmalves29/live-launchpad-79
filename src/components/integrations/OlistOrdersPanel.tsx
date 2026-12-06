@@ -13,10 +13,15 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from 'sonner';
-import { Loader2, Send, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Loader2, Send, AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
+import OlistMappingPanel from './OlistMappingPanel';
 
 type Settings = {
   send_orders: boolean; auto_send: boolean; order_situacao: number; issue_invoice: boolean; invoice_model: number; sync_tracking: boolean; send_from: string | null;
+  update_contacts?: boolean; auto_create_products?: boolean;
+  shipping_map?: Array<{ key: string; forma_envio_id: number; forma_frete_id?: number | null; label?: string }>;
+  shipping_default?: { forma_envio_id: number; forma_frete_id?: number } | null;
+  payment_map?: Record<string, number>;
 };
 type Status = { pending: number; sent: number; errors_count: number; errors: Array<{ id: number; olist_sync_error: string }> };
 
@@ -72,6 +77,14 @@ export default function OlistOrdersPanel({ tenantId }: { tenantId: string }) {
     else toast.error(r.error || 'Não foi possível enviar.');
     if (r.invoice && !r.invoice.ok) toast.error(`Nota fiscal: ${r.invoice.error}`);
   });
+  const resendOne = () => run('resend', async () => {
+    const id = Number(orderId);
+    if (!id) { toast.error('Informe o número do pedido do Cartzy.'); return; }
+    if (!window.confirm(`Reenviar o pedido #${id}? O pedido atual dele no Olist será cancelado e um novo será criado.`)) return;
+    const r = await call({ action: 'resend_order', order_id: id });
+    if (r.success) toast.success(r.invoice?.ok ? 'Pedido reenviado e nota emitida.' : 'Pedido reenviado ao Olist.');
+    else toast.error(r.error || 'Não foi possível reenviar.');
+  });
   const syncTracking = () => run('track', async () => {
     const r = await call({ action: 'sync_tracking' });
     toast.success(`${r.checked} pedido(s) conferido(s), ${r.updated} com rastreio novo.`);
@@ -116,6 +129,8 @@ export default function OlistOrdersPanel({ tenantId }: { tenantId: string }) {
             </select>
           </div>
         )}
+        {sw('Atualizar o endereço do cliente que já existe no Olist', 'Quando o endereço do pedido vier diferente do cadastro do cliente no Olist, o Cartzy corrige o cadastro (igual ao Bling).', 'update_contacts', !cfg.send_orders)}
+        {sw('Cadastrar no Olist o produto que não existir', 'Em vez de travar o pedido, cria o produto no Olist (produto simples, sem estoque inicial) e envia. Deixe desligado se todo produto nasce no Olist.', 'auto_create_products', !cfg.send_orders)}
         {sw('Trazer o rastreio de volta', 'Quando a Olist tiver o código de rastreio, o Cartzy grava no pedido (e avisa a cliente como já faz hoje).', 'sync_tracking', !cfg.send_orders)}
 
         <div className="flex items-center gap-3 text-sm pt-1">
@@ -143,7 +158,12 @@ export default function OlistOrdersPanel({ tenantId }: { tenantId: string }) {
               <Button variant="outline" onClick={sendOne} disabled={!!busy || !orderId.trim()}>
                 {busy === 'one' && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Enviar este pedido
               </Button>
+              <Button variant="outline" onClick={resendOne} disabled={!!busy || !orderId.trim()}>
+                {busy === 'resend' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RotateCcw className="mr-2 h-4 w-4" />}Reenviar este pedido
+              </Button>
             </div>
+            <p className="text-xs text-muted-foreground">Reenviar cancela o pedido atual no Olist e cria de novo (não vale para pedido com nota fiscal emitida).</p>
+            <OlistMappingPanel cfg={cfg} call={call} onSaved={(next) => qc.setQueryData(['olist-order-settings', tenantId], next)} />
             <p className="text-xs text-muted-foreground">O botão de pendentes envia os pagos desde a data acima (ou de todo o histórico se o automático nunca foi ligado). Até 15 por clique.</p>
             {st && st.errors.length > 0 && (
               <Alert variant="destructive">

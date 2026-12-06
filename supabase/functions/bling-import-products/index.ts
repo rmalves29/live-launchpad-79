@@ -174,7 +174,9 @@ serve(async (req) => {
       const storeId = Number(body.store_id) || 0;
       // só_estoque (padrão): lista apenas o que tem saldo no depósito escolhido. Desligado: todos os produtos ativos do Bling.
       const onlyStock = body.only_stock !== false;
-      let base = `/produtos?limite=${PAGE_SIZE}&criterio=2`;
+      // Bling v3 "criterio": 2 = só ativos (padrão), 5 = todos (ativos + inativos), com a caixinha "Incluir produtos inativos".
+      const criterio = body.include_inactive === true ? 5 : 2;
+      let base = `/produtos?limite=${PAGE_SIZE}&criterio=${criterio}`;
       if (onlyStock) base += `&filtroSaldoEstoque=1&filtroSaldoEstoqueDeposito=${depositId}`;
       if (storeId) base += `&idLoja=${storeId}`;
       const path = `${base}&pagina=${page}`;
@@ -215,7 +217,7 @@ serve(async (req) => {
         if (bySku.ok) add(bySku.data?.data || []);
         // Começo do nome direto no Bling (ex.: "Scrub Feminino Áurea"): acha mesmo quando o produto está além das
         // 60 páginas percorridas (lojas com milhares de variações). Com e sem o filtro de estoque, até 3 páginas cada.
-        const plain = `/produtos?limite=${PAGE_SIZE}&criterio=2${storeId ? `&idLoja=${storeId}` : ""}`;
+        const plain = `/produtos?limite=${PAGE_SIZE}&criterio=${criterio}${storeId ? `&idLoja=${storeId}` : ""}`;
         for (const b of onlyStock ? [base, plain] : [base]) {
           for (let pg = 1; pg <= 3; pg++) {
             const byName = await blingGet(token, `${b}&pagina=${pg}&nome=${encodeURIComponent(search)}`);
@@ -232,7 +234,7 @@ serve(async (req) => {
       // "só com estoque", mantemos os que dá para montar (saldo virtual > 0 no depósito).
       if (onlyStock) {
         try {
-          let kitBase = `/produtos?limite=${PAGE_SIZE}&criterio=2&tipo=E`;
+          let kitBase = `/produtos?limite=${PAGE_SIZE}&criterio=${criterio}&tipo=E`;
           if (storeId) kitBase += `&idLoja=${storeId}`;
           const kitPages = search ? Math.min(MAX_SCAN_PAGES, 10) : 1;
           const kits: any[] = [];
@@ -333,7 +335,7 @@ serve(async (req) => {
           if (!upErr) { stockUpdated++; stockChanged.push({ bling_id: r.bling_id, cartzy_id: Number(p.id), de: Number(p.stock) || 0, para: novo }); }
         }
       }
-      return json({ ok: true, page, has_more: hasMore, ignored, deposit_id: depositId, only_stock: onlyStock, rows: out, stock_updated: stockUpdated, stock_changed: stockChanged.slice(0, 50) });
+      return json({ ok: true, page, has_more: hasMore, ignored, deposit_id: depositId, only_stock: onlyStock, include_inactive: criterio === 5, rows: out, stock_updated: stockUpdated, stock_changed: stockChanged.slice(0, 50) });
     }
 
     // ======================= IMPORTAÇÃO =======================

@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/hooks/use-toast';
-import { ChevronDown, ChevronRight, Loader2, Package, Pencil, Search, X, Zap } from 'lucide-react';
+import { ChevronDown, ChevronRight, Loader2, MonitorPlay, Package, Pencil, Search, X, Zap } from 'lucide-react';
+import { useLiveFeatures } from './useLiveFeatures';
 import { LiveProductEditDialog } from './LiveProductEditDialog';
 import { LiveFlashOfferDialog, type FlashTarget } from './LiveFlashOfferDialog';
 
@@ -58,6 +59,33 @@ const money = (v: number | null) => (v == null ? '' : v.toLocaleString('pt-BR', 
 
 export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   const { tenant } = useTenant();
+  // "Mostrando agora": um produto em destaque por vez na vitrine (live_shop_settings.showing_product_id)
+  const { features } = useLiveFeatures();
+  const showingOn = (features as any)?.mostrando_agora?.enabled === true;
+  const [showing, setShowing] = useState<{ id: number; name: string } | null>(null);
+  const [showingBusy, setShowingBusy] = useState(false);
+  useEffect(() => {
+    if (!tenant?.id) return;
+    (supabase as any).from('live_shop_settings').select('showing_product_id').eq('tenant_id', tenant.id).maybeSingle()
+      .then(async ({ data }: any) => {
+        const id = Number(data?.showing_product_id);
+        if (!id) { setShowing(null); return; }
+        const { data: p } = await supabase.from('products').select('id, name').eq('id', id).maybeSingle();
+        setShowing({ id, name: (p as any)?.name || `produto #${id}` });
+      });
+  }, [tenant?.id]);
+  async function setShowingProduct(next: { id: number; name: string } | null) {
+    if (!tenant?.id) return;
+    setShowingBusy(true);
+    const { error } = await (supabase as any).from('live_shop_settings').upsert(
+      { tenant_id: tenant.id, showing_product_id: next?.id ?? null, showing_since: next ? new Date().toISOString() : null, updated_at: new Date().toISOString() },
+      { onConflict: 'tenant_id' },
+    );
+    setShowingBusy(false);
+    if (error) { toast({ title: 'Não foi possível salvar o destaque', description: error.message, variant: 'destructive' }); return; }
+    setShowing(next);
+    toast({ title: next ? `Mostrando agora: ${next.name}` : 'Destaque removido da vitrine' });
+  }
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
   const [inLiveCount, setInLiveCount] = useState<number | null>(null);
@@ -349,6 +377,13 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
           {inLiveCount !== null && <Badge variant="secondary">{inLiveCount} na live</Badge>}
         </div>
 
+        {showingOn && showing && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
+            <span className="flex items-center gap-1.5"><MonitorPlay className="h-4 w-4" />Mostrando agora na vitrine: <b>{showing.name}</b></span>
+            <Button size="sm" variant="outline" disabled={showingBusy} onClick={() => setShowingProduct(null)}>Parar de mostrar</Button>
+          </div>
+        )}
+
         {liveOffers.map((offer) => (
           <div key={offer.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
             <span className="flex items-center gap-1.5">
@@ -479,6 +514,15 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
                         }}>
                         <Zap className={`h-4 w-4 ${liveOffers.some((o) => o.product_id === r.id) ? 'text-red-600' : ''}`} />
                       </Button>
+                      {showingOn && (
+                        <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0"
+                          aria-label={showing?.id === r.id ? `Parar de mostrar ${r.code || r.name}` : `Mostrar agora ${r.code || r.name}`}
+                          title={r.inLive && (r.stock ?? 0) > 0 ? (showing?.id === r.id ? 'Parar de mostrar' : 'Mostrar agora') : 'Coloque o produto na live (e com estoque) para mostrar'}
+                          disabled={showingBusy || ((!r.inLive || (r.stock ?? 0) <= 0) && showing?.id !== r.id)}
+                          onClick={() => setShowingProduct(showing?.id === r.id ? null : { id: r.id, name: r.name })}>
+                          <MonitorPlay className={`h-4 w-4 ${showing?.id === r.id ? 'text-primary' : ''}`} />
+                        </Button>
+                      )}
                       <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0" aria-label={`Editar ${r.code || r.name}`} onClick={() => setEditingId(r.id)}>
                         <Pencil className="h-4 w-4" />
                       </Button>

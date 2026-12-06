@@ -101,6 +101,8 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
   const [uazapiUrl, setUazapiUrl] = useState('');
   const [uazapiToken, setUazapiToken] = useState('');
   const [uazapiAdminToken, setUazapiAdminToken] = useState('');
+  // Conexão automática: a loja só digita um nome e gera o QR Code (o servidor cria a conexão na uazapi).
+  const [connName, setConnName] = useState('');
   const [showUazToken, setShowUazToken] = useState(false);
   const [showUazAdminToken, setShowUazAdminToken] = useState(false);
   const [savingUazapi, setSavingUazapi] = useState(false);
@@ -348,7 +350,11 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     if (!tenant?.id) return;
     setLoadingQR(true);
     try {
-      const data = await callFunction('uazapi-instance-manager', { action: 'connect', tenant_id: tenant.id });
+      const provisioning = !uazapiToken;
+      const data = await callFunction('uazapi-instance-manager', provisioning
+        ? { action: 'provision', tenant_id: tenant.id, name: (connName || tenant.name || '').trim() }
+        : { action: 'connect', tenant_id: tenant.id });
+      if (provisioning && data?.success) await loadIntegration();
       if (data?.qrCode) {
         // uazapi retorna QR em base64 puro — adicionar prefixo de data URI se necessário
         const qrSrc = data.qrCode.startsWith('data:') ? data.qrCode : `data:image/png;base64,${data.qrCode}`;
@@ -571,7 +577,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
                     {isReconnecting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <WifiOff className="h-4 w-4 mr-2" />}
                     Desconectar
                   </Button>
-                  <Button onClick={getQRCodeUazapi} disabled={loadingQR || !uazapiUrl || !uazapiToken || isConnected}>
+                  <Button onClick={getQRCodeUazapi} disabled={loadingQR || isConnected}>
                     {loadingQR ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
                     Reconectar
                   </Button>
@@ -617,14 +623,21 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
               <p className="text-xs text-muted-foreground mb-2">Expira em {qrCountdown}s</p>
             )}
 
+            {provider === 'uazapi' && !uazapiToken && (
+              <div className="w-full space-y-2 mb-3">
+                <Label htmlFor="conn-name">Nome da conexão</Label>
+                <Input id="conn-name" value={connName} onChange={(e) => setConnName(e.target.value)} placeholder={tenant?.name || 'Minha loja'} />
+                <p className="text-xs text-muted-foreground">Digite um nome e clique em Gerar QR Code: a conexão é criada e configurada sozinha.</p>
+              </div>
+            )}
             <Button
               variant="outline"
               className="w-full"
               onClick={provider === 'uazapi' ? getQRCodeUazapi : getQRCodeZapi}
-              disabled={loadingQR || isConnected || (provider === 'uazapi' && (!uazapiUrl || !uazapiToken))}
+              disabled={loadingQR || isConnected}
             >
               {loadingQR ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <QrCodeIcon className="h-4 w-4 mr-2" />}
-              Gerar novo QR Code
+              {provider === 'uazapi' && !uazapiToken ? 'Gerar QR Code' : 'Gerar novo QR Code'}
             </Button>
           </CardContent>
         </Card>
@@ -679,6 +692,8 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
           </CardContent>
         </Card>
       ) : (
+        <details className="group">
+          <summary className="cursor-pointer text-sm text-muted-foreground mb-3">Configuração manual da uazapi (avançado)</summary>
         <Card>
           <CardContent className="p-6">
             <div className="flex items-center gap-2 mb-2">
@@ -730,6 +745,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
             </div>
           </CardContent>
         </Card>
+        </details>
       )}
 
       {!restrictToUazapi && <ZAPIAdvancedSettings />}
