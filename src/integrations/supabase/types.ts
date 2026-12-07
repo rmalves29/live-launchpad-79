@@ -2821,6 +2821,55 @@ export type Database = {
           },
         ]
       }
+      integration_auto_pauses: {
+        Row: {
+          id: number
+          linha_id: string
+          motivo: string
+          paused_at: string
+          resultado: string | null
+          resumed_at: string | null
+          tabela: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: number
+          linha_id: string
+          motivo: string
+          paused_at?: string
+          resultado?: string | null
+          resumed_at?: string | null
+          tabela: string
+          tenant_id: string
+        }
+        Update: {
+          id?: number
+          linha_id?: string
+          motivo?: string
+          paused_at?: string
+          resultado?: string | null
+          resumed_at?: string | null
+          tabela?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "integration_auto_pauses_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "integration_auto_pauses_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       integration_bagy: {
         Row: {
           access_token: string | null
@@ -2876,6 +2925,7 @@ export type Database = {
       integration_bling: {
         Row: {
           access_token: string | null
+          bling_company_id: string | null
           bling_deposit_id: number | null
           bling_deposit_name: string | null
           bling_store_id: number | null
@@ -2913,6 +2963,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           access_token?: string | null
+          bling_company_id?: string | null
           bling_deposit_id?: number | null
           bling_deposit_name?: string | null
           bling_store_id?: number | null
@@ -2949,6 +3000,7 @@ export type Database = {
         }
         Update: {
           access_token?: string | null
+          bling_company_id?: string | null
           bling_deposit_id?: number | null
           bling_deposit_name?: string | null
           bling_store_id?: number | null
@@ -3780,6 +3832,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      internal_call_audit: {
+        Row: {
+          allowed: boolean
+          caller: string
+          created_at: string
+          fn: string
+          id: number
+          origin: string | null
+          user_agent: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          allowed: boolean
+          caller: string
+          created_at?: string
+          fn: string
+          id?: number
+          origin?: string | null
+          user_agent?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          allowed?: boolean
+          caller?: string
+          created_at?: string
+          fn?: string
+          id?: number
+          origin?: string | null
+          user_agent?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
       }
       item_added_cooldown: {
         Row: {
@@ -7050,6 +7136,46 @@ export type Database = {
           },
         ]
       }
+      system_alerts: {
+        Row: {
+          detail: NonNullable<Json>
+          first_seen: string
+          last_seen: string
+          occurrences: number
+          problem: string | null
+          resolved_at: string | null
+          rule_key: string
+          severity: string
+          title: string
+          what_to_do: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          detail?: NonNullable<Json>
+          first_seen?: string
+          last_seen?: string
+          occurrences?: number
+          problem?: string | null
+          resolved_at?: string | null
+          rule_key: string
+          severity: string
+          title: string
+          what_to_do?: string | null
+        }
+        Update: {
+          detail?: NonNullable<Json>
+          first_seen?: string
+          last_seen?: string
+          occurrences?: number
+          problem?: string | null
+          resolved_at?: string | null
+          rule_key?: string
+          severity?: string
+          title?: string
+          what_to_do?: string | null
+        }
+        Relationships: []
+      }
       tenant_credentials: {
         Row: {
           created_at: string
@@ -8296,6 +8422,14 @@ export type Database = {
         Args: { p_from: string; p_to: string }
         Returns: Json
       }
+      admin_health_cron_failures: {
+        Args: { p_since: string }
+        Returns: {
+          failures: number
+          jobname: string
+          last_error: string
+        }[]
+      }
       admin_whatsapp_activity_metrics: {
         Args: { p_from: string; p_to: string }
         Returns: {
@@ -8651,6 +8785,22 @@ export type Database = {
       http_reset_curlopt: { Args: Record<PropertyKey, never>; Returns: boolean }
       http_set_curlopt: {
         Args: { curlopt: string; value: string }
+        Returns: boolean
+      }
+      integracoes_pausar_lojas_vencidas: {
+        Args: { p_dias?: number; p_simular?: boolean }
+        Returns: {
+          integracoes: number
+          loja: string
+          tabela: string
+        }[]
+      }
+      integracoes_retomar_loja: {
+        Args: { p_forcar?: boolean; p_tenant_id: string }
+        Returns: number
+      }
+      internal_key_check: {
+        Args: { p_key: string; p_name: string }
         Returns: boolean
       }
       is_product_recently_sent: {
