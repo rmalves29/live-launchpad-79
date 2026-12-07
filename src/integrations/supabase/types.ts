@@ -5590,6 +5590,7 @@ export type Database = {
       }
       product_promotions: {
         Row: {
+          apply_live: boolean
           buy_qty: number | null
           category_id: string
           created_at: string
@@ -5607,6 +5608,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          apply_live?: boolean
           buy_qty?: number | null
           category_id: string
           created_at?: string
@@ -5623,6 +5625,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          apply_live?: boolean
           buy_qty?: number | null
           category_id?: string
           created_at?: string
