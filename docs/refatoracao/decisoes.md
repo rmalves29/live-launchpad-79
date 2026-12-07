@@ -300,3 +300,13 @@ Aprovado pelo Rafael: corrigir A e B, promoção passa a valer na Loja da Live (
 - **Dados reais:** 413 de 423 pedidos pagos com cupom no checkout do sistema (90 dias) usaram cupom que a regra reconhece; os 10 restantes são de 16/10 com cupom apagado depois.
 - **Achado F (já existia, igual antes e depois):** com vários pedidos, cupom cobrindo um pedido inteiro e Pix, a TELA mostra total um pouco menor do que o cobrado (soma antes de travar no zero). Corrige na fase 2 (a tela passa a pedir o total ao servidor).
 - **Para desfazer:** reverter o commit da fase 1 (as duas funções voltam à conta antiga).
+
+## Checkout — fase 2: a tela pergunta o total ao servidor (06/12/2026)
+- Nova função `checkout-resumo`: devolve o total que vai ser cobrado, com a mesma conta da `create-payment`
+  (`resumoDaCobranca` em `_shared/cobranca-pedidos.ts` usa `calcularDescontoDoServidor` + `repartirCobranca`). Não grava nada.
+- Só responde para pedidos da loja, em aberto, do mesmo telefone (8 últimos dígitos).
+- `PublicCheckout` mostra o total do servidor; a conta local fica só enquanto a resposta não chega ou se o servidor falhar
+  (inclui o checkout aberto pelo @, em que o telefone vem mascarado).
+- Corrige o caso F (vários pedidos, cupom que zera um pedido e Pix: a tela mostrava menos que o cobrado).
+- Testes: `tests/checkout-resumo.test.mjs` (caso F, 300 cenários sorteados resumo = gravado = gateway, segurança, não grava).
+- Loja da Live não mudou (layout mantido).

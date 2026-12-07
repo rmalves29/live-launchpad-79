@@ -8,6 +8,7 @@
 //  * os itens enviados ao gateway somam EXATAMENTE o total dos pedidos (antes sobravam/faltavam centavos e, com
 //    cupom de 100% + Pix, o Mercado Pago recebia valor errado, até negativo).
 import { pixDiscountPerOrder } from "./order-totals.ts";
+import { resolvePixDiscount } from "./pix-discount.ts";
 import { avaliarCupomCheckout, descontoPromocao, itensParaGateway, promocoesNoAr, type ItemRegra } from "./regras-pedido.ts";
 
 export type ItemPedido = ItemRegra & { nome: string; codigo: string };
@@ -203,4 +204,51 @@ export function itensDaCobranca(
   const produtos = itensParaGateway(linhas, alvoProdutos);
   const freteCentavos = parcelas.reduce((s, p) => s + Math.round(p.frete * 100), 0);
   return { produtos, freteCentavos, totalCentavos: produtos.reduce((s, l) => s + l.centavos * l.qtd, 0) + freteCentavos };
+}
+
+export type ResumoCobranca = {
+  subtotal: number;
+  pix: number;
+  pixPercent: number;
+  cupom: number;
+  promocao: number;
+  /** cupom + promoção, como gravado nos pedidos */
+  desconto: number;
+  codigo: string | null;
+  frete: number;
+  /** o que a cliente paga: soma dos totais dos pedidos (igual ao que a cobrança grava e manda ao gateway) */
+  total: number;
+  parcelas: ParcelaPedido[];
+};
+
+/**
+ * Fase 2 (06/12/2026): o mesmo cálculo da cobrança, sem gravar nada, para a tela do checkout mostrar o valor que
+ * vai ser cobrado. Usa as mesmas funções da create-payment (desconto do servidor + repartição por pedido), então o
+ * total da tela e o da cobrança só podem ser iguais.
+ */
+export async function resumoDaCobranca(sb: any, params: {
+  tenantId: string;
+  pedidos: PedidoCobranca[];
+  codigo: string | null | undefined;
+  metodo: string | null | undefined;
+  frete: number;
+  agoraMs?: number;
+}): Promise<ResumoCobranca> {
+  const { tenantId, pedidos } = params;
+  const subtotal = r2(pedidos.reduce((s, p) => s + p.productsTotal, 0));
+  const frete = Math.max(0, num(params.frete));
+  const [pix, desconto] = await Promise.all([
+    resolvePixDiscount(sb, tenantId, params.metodo, subtotal),
+    calcularDescontoDoServidor(sb, { tenantId, pedidos, codigoEnviado: params.codigo, agoraMs: params.agoraMs }),
+  ]);
+  const parcelas = repartirCobranca({
+    pedidos, desconto: desconto.valor, elegiveis: desconto.elegiveis,
+    pixPercent: pix.percent, frete, subtotalReserva: 0,
+  });
+  const soma = (k: keyof ParcelaPedido) => r2(parcelas.reduce((s, p) => s + (p[k] as number), 0));
+  return {
+    subtotal, pix: soma("pix"), pixPercent: pix.percent,
+    cupom: desconto.cupom, promocao: desconto.promocao, desconto: soma("cupom"), codigo: desconto.codigo,
+    frete: soma("frete"), total: soma("total"), parcelas,
+  };
 }

@@ -23,7 +23,7 @@ import { getActiveShippingIntegrations, shippingProviderLabel, ShippingProvider,
 import { addDeliveryDays, loadExtraDeliveryDays } from '@/lib/shipping-days';
 import { PushOptInDialog } from '@/components/push/PushOptInDialog';
 import { getExistingSubscription, isPushSupported } from '@/lib/push-client';
-import { computeOrderTotals } from '../../../supabase/functions/_shared/order-totals.ts';
+import { computeOrderTotals, round2 } from '../../../supabase/functions/_shared/order-totals.ts';
 
 
 interface Tenant {
@@ -1586,6 +1586,52 @@ const PublicCheckout = () => {
   });
   const currentPixDiscount = screenTotals.pixDiscount;
 
+  // Fase 2 (06/12/2026): o total mostrado vem do servidor (checkout-resumo), com a MESMA conta da cobrança.
+  // A conta local acima fica só enquanto a resposta não chega (ou se o servidor falhar).
+  const resumoCodigo = bogoDiscount > 0
+    ? (appliedCoupon?.code ? `${appliedCoupon.code}+BOGO` : 'BOGO')
+    : (appliedCoupon?.code || null);
+  const resumoChave = JSON.stringify([
+    tenant?.id ?? null, selectedOrders.map((o) => o.id), resumoCodigo, paymentMethod, round2(selectedShippingPrice),
+  ]);
+  const [resumoServidor, setResumoServidor] = useState<{ chave: string; total: number; pix: number; desconto: number } | null>(null);
+  const [resumoCarregando, setResumoCarregando] = useState(false);
+  useEffect(() => {
+    if (!tenant?.id || selectedOrders.length === 0) { setResumoServidor(null); return; }
+    const telefone = selectedOrders[0]?.customer_phone;
+    if (String(telefone || '').replace(/\D/g, '').length < 8) { setResumoServidor(null); return; }
+    let cancelado = false;
+    setResumoCarregando(true);
+    const t = setTimeout(async () => {
+      try {
+        const { data, error } = await supabase.functions.invoke('checkout-resumo', {
+          body: {
+            tenant_id: tenant.id,
+            order_ids: selectedOrders.map((o) => o.id),
+            phone: telefone,
+            coupon_code: resumoCodigo,
+            payment_method: paymentMethod,
+            shipping_cost: selectedShippingPrice,
+          },
+        });
+        if (cancelado) return;
+        if (!error && data?.ok && typeof data.total === 'number') {
+          setResumoServidor({ chave: resumoChave, total: data.total, pix: data.pix, desconto: data.desconto });
+        } else {
+          setResumoServidor(null);
+        }
+      } catch {
+        if (!cancelado) setResumoServidor(null);
+      } finally {
+        if (!cancelado) setResumoCarregando(false);
+      }
+    }, 300);
+    return () => { cancelado = true; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumoChave]);
+  const resumoValido = resumoServidor && resumoServidor.chave === resumoChave ? resumoServidor : null;
+  const totalNaTela = resumoValido ? resumoValido.total : screenTotals.total;
+
   // Função para formatar telefone com máscara
   const formatPhoneMask = (value: string) => {
     const digits = value.replace(/\D/g, '');
@@ -2420,8 +2466,9 @@ const PublicCheckout = () => {
                     
                     <div className="flex justify-between items-center text-xl font-bold">
                       <span>Total:</span>
-                      <span className="text-green-600">
-                        {formatCurrency(screenTotals.total)}
+                      <span className="text-green-600 inline-flex items-center gap-2">
+                        {resumoCarregando && !resumoValido && <Loader2 className="h-4 w-4 animate-spin" />}
+                        {formatCurrency(totalNaTela)}
                       </span>
                     </div>
                   </div>
