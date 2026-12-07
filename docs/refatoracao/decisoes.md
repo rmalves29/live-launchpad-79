@@ -310,3 +310,13 @@ Aprovado pelo Rafael: corrigir A e B, promoção passa a valer na Loja da Live (
 - Corrige o caso F (vários pedidos, cupom que zera um pedido e Pix: a tela mostrava menos que o cobrado).
 - Testes: `tests/checkout-resumo.test.mjs` (caso F, 300 cenários sorteados resumo = gravado = gateway, segurança, não grava).
 - Loja da Live não mudou (layout mantido).
+
+## Checkout — fase 3: promoção "leve X pague Y" na Loja da Live (06/12/2026)
+- `product_promotions.apply_live` (padrão desligado): a loja escolhe, por promoção, se ela vale na live (Promoções > editar).
+- Servidor da live (`live-shop`, pedido normal e pedido aberto) calcula com `descontoPromocao` (mesma regra do checkout);
+  variação sem categoria usa a do pai. Grava cupom + promoção em `coupon_discount` e o rótulo "CUPOM+BOGO"/"BOGO".
+  A cobrança da live já usa o valor gravado, então não mudou.
+- Não soma com upsell, kit nem preço por quantidade (só peças com preço normal), na vitrine e no servidor.
+- Vitrine: uma linha "nome da promoção" no resumo só quando há desconto; total, economia, barra e roleta incluem a promoção.
+  Sem promoção ligada, as 10 telas de referência ficaram idênticas.
+- Testes: `tests/live-promocao.test.mjs` (roda a live-shop com banco falso).

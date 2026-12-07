@@ -36,6 +36,7 @@ interface Promocao {
   starts_at: string | null;
   ends_at: string | null;
   is_active: boolean;
+  apply_live?: boolean;
 }
 
 const toLocalInput = (iso: string | null) => {
@@ -64,6 +65,7 @@ export default function PromocoesManager() {
   const [tiers, setTiers] = useState<Tier[]>([{ qty: 1, percent: 5 }, { qty: 2, percent: 7 }, { qty: 3, percent: 10 }]);
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
+  const [applyLive, setApplyLive] = useState(false);
 
   const resetForm = () => {
     setEditingId(null);
@@ -72,6 +74,7 @@ export default function PromocoesManager() {
     setBuyQty(1); setGetQty(1); setDiscountPercent(100);
     setTiers([{ qty: 1, percent: 5 }, { qty: 2, percent: 7 }, { qty: 3, percent: 10 }]);
     setStartsAt(''); setEndsAt('');
+    setApplyLive(false);
   };
 
   const load = async () => {
@@ -132,6 +135,7 @@ export default function PromocoesManager() {
         promotion_type: promotionType,
         starts_at: startsAt ? new Date(startsAt).toISOString() : null,
         ends_at: endsAt ? new Date(endsAt).toISOString() : null,
+        apply_live: applyLive,
       };
 
       if (promotionType === 'buy_x_get_y') {
@@ -185,6 +189,7 @@ export default function PromocoesManager() {
     setTiers(Array.isArray(p.tiers) && p.tiers.length ? p.tiers : [{ qty: 1, percent: 5 }]);
     setStartsAt(toLocalInput(p.starts_at));
     setEndsAt(toLocalInput(p.ends_at));
+    setApplyLive(p.apply_live === true);
     setEditOpen(true);
   };
 
@@ -319,6 +324,14 @@ export default function PromocoesManager() {
           <Input type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} />
         </div>
       </div>
+
+      <div className="flex items-center justify-between rounded-lg border p-3">
+        <div>
+          <Label className="text-sm">Vale também na Loja da Live</Label>
+          <p className="text-xs text-muted-foreground">O desconto entra sozinho no carrinho da live. Não soma com kit, preço por quantidade nem oferta.</p>
+        </div>
+        <Switch checked={applyLive} onCheckedChange={setApplyLive} />
+      </div>
     </div>
   );
 
@@ -371,6 +384,7 @@ export default function PromocoesManager() {
                     <TableCell><Badge variant="secondary">{categoryName(p.category_id)}</Badge></TableCell>
                     <TableCell className="text-xs">
                       {p.promotion_type === 'progressive_qty' ? 'Progressivo' : 'Compre X, Ganhe Y'}
+                      {p.apply_live && <Badge variant="outline" className="ml-1">Live</Badge>}
                     </TableCell>
                     <TableCell className="text-sm">{describeRule(p)}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">

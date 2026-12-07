@@ -73,6 +73,8 @@ export interface LiveCatalogMeta {
   badges?: Record<string, Array<{ name: string; color: string; text: string }>>;
   /** Kits com escolha das peças: regra (product_ids = modelos + variações) e cards dos modelos com estoque. */
   kits?: Array<{ id: string; name: string; pieces: number; price: number; product_ids: number[]; all?: boolean; items: LiveProduct[] }>;
+  // promoções "leve X pague Y"/progressiva que valem na live + categoria de cada produto/variação (id -> categoria)
+  live_promos?: { list: Array<Record<string, unknown>>; cat: Record<string, string | number> };
 }
 
 export interface LiveFeatures {

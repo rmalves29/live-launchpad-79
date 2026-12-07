@@ -9,6 +9,7 @@ import {
 import './live-shop.css';
 import ImageLightbox from './ImageLightbox';
 import { computeOrderTotals, pixDiscountPerOrder } from '../../../supabase/functions/_shared/order-totals.ts';
+import { descontoPromocao, type Promocao } from '../../../supabase/functions/_shared/regras-pedido.ts';
 import LeadGate from './LeadGate';
 import RouletteTrail from './RouletteTrail';
 import SocialProof from './SocialProof';
@@ -258,7 +259,7 @@ export default function LiveShop() {
       setError(null);
       if (res.version) versionRef.current = res.version;
       if (res.tenant) {
-        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [] });
+        setMeta({ tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, flashes: res.flashes || [], affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [], live_promos: res.live_promos || undefined });
         // diferença entre o relógio do servidor e o do aparelho (a contagem da oferta usa o do servidor)
         if (res.flashes?.[0]?.now) clockOffset.current = new Date(res.flashes[0].now).getTime() - Date.now();
         if (!res.payment.pix && res.payment.card) setPay('card');
@@ -267,7 +268,7 @@ export default function LiveShop() {
       setNextOffset(offset + 40);
       if (!opts.append) triedAt.current = -1;
       if (offset === 0 && !opts.q && res.tenant) {
-        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [] }, items: res.items, total: res.total || 0 });
+        writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [], live_promos: res.live_promos || undefined }, items: res.items, total: res.total || 0 });
       }
       setProducts((prev) => {
         if (!opts.append) return res.items;
@@ -551,6 +552,21 @@ export default function LiveShop() {
   const couponIsAuto = !couponCalc.ok && !!autoCoupon;
   const effectiveCode = couponCalc.ok ? couponCode : autoCoupon?.coupon.code || null;
   const couponOff = couponCalc.ok ? couponCalc.discount : autoCoupon?.discount || 0;
+  // Promoção "leve X pague Y" (se a loja ligou para a live): mesma regra do servidor. Não soma com upsell, kit nem
+  // preço por quantidade: só entram as peças com o preço normal.
+  const livePromos = meta?.live_promos;
+  const promoCalc = useMemo(() => {
+    if (!livePromos?.list?.length || !lines.length) return { total: 0, linhas: [] as Array<{ nome?: string; desconto: number; gratis: number }> };
+    const itens = lines.map((l, i) => ({
+      preco: l.price,
+      qtd: l.qty,
+      categoria: i !== upsellCalc?.index && !kitCalc?.kitted[i] && !(qtyCalc?.tier && qtyCalc.tiered[i])
+        ? (livePromos.cat[String(l.product_id)] ?? null)
+        : null,
+    }));
+    return descontoPromocao(itens, livePromos.list as unknown as Promocao[]);
+  }, [livePromos, lines, upsellCalc, kitCalc, qtyCalc]);
+  const promoOff = promoCalc.total;
   // Roleta (se ligada): giros previstos do carrinho. O servidor recalcula e sorteia no pagamento.
   const roulette = meta?.features?.roleta;
   const rouletteOn = !!roulette?.enabled;
@@ -587,8 +603,8 @@ export default function LiveShop() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rouletteOn, !!meta, slug]);
   const spinLines = lines.map((l) => ({ price: l.price, qty: l.qty, extraSpins: meta?.roulette_extra?.[String(l.product_id)] || 0 }));
-  const spins = rouletteOn ? spinsFor(roulette, spinLines, couponOff) : 0;
-  const spinBaseValue = rouletteOn ? spinBase(spinLines, couponOff) : 0;
+  const spins = rouletteOn ? spinsFor(roulette, spinLines, couponOff + promoOff) : 0;
+  const spinBaseValue = rouletteOn ? spinBase(spinLines, couponOff + promoOff) : 0;
   // Avisa quando a cliente sobe de faixa. Começa a comparar só depois que a vitrine carregou
   // (carrinho salvo não dispara aviso ao abrir a página).
   const prevSpins = useRef<number | null>(null);
@@ -628,7 +644,7 @@ export default function LiveShop() {
   // (_shared/pix-discount.ts); o cupom é abatido à parte. Assim a tela mostra exatamente o que será cobrado.
   // Etapa 4.3: a conta do total é a mesma da cobrança (_shared/order-totals.ts).
   const pixPctMeta = meta?.payment.pix_discount_percent || 0;
-  const totalsFor = (method: string) => computeOrderTotals({ orderSubtotals: [subtotal], method, pixPercent: pixPctMeta, couponDiscount: couponOff, shipping: shipPrice });
+  const totalsFor = (method: string) => computeOrderTotals({ orderSubtotals: [subtotal], method, pixPercent: pixPctMeta, couponDiscount: couponOff, promoDiscount: promoOff, shipping: shipPrice });
   const totalFinal = totalsFor(pay).total;
   // Tela de finalizar: cada botão de pagar mostra o seu valor (Pix com desconto, cartão sem).
   const baseTotal = totalsFor('card').total;
@@ -1486,9 +1502,9 @@ export default function LiveShop() {
       </div>
       {cart.length > 0 && (
         <div className="foot"><div className="in">
-          {(original - subtotal + couponOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff)}</div>}
+          {(original - subtotal + couponOff + promoOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff + promoOff)}</div>}
           <div className="row">
-            <div><div className="tot">{brl(subtotal - couponOff)}</div>{((freeMin != null && subtotal - couponOff >= freeMin) || (freeShip && itemCount >= freeShip.min_items)) && <div className="sub">Frete grátis</div>}</div>
+            <div><div className="tot">{brl(Math.max(0, subtotal - couponOff - promoOff))}</div>{((freeMin != null && subtotal - couponOff >= freeMin) || (freeShip && itemCount >= freeShip.min_items)) && <div className="sub">Frete grátis</div>}</div>
             <button className="cta" onClick={() => startCheckout(null)} type="button">Finalizar compra ({cartCount})</button>
           </div>
         </div></div>
@@ -1561,6 +1577,7 @@ export default function LiveShop() {
               {original > subtotal && <div className="r sb"><span>Preço original</span><span>{brl(original)}</span></div>}
               {original > subtotal && <div className="r sb"><span>Desconto no produto</span><span className="neg">- {brl(original - subtotal)}</span></div>}
               {couponOff > 0 && <div className="r"><span>Cupom {effectiveCode}</span><span className="neg">- {brl(couponOff)}</span></div>}
+              {promoCalc.linhas.map((l, i) => <div key={`promo${i}`} className="r"><span>{l.nome || 'Promoção'}</span><span className="neg">- {brl(l.desconto)}</span></div>)}
               {rouletteOn && spins > 0 && <div className="r sb"><span>🎡 Rodadas na roleta</span><span>{spins}</span></div>}
               <div className="r"><span>Frete</span><span>{selectedShip ? (shipPrice ? brl(shipPrice) : 'Grátis') : '—'}</span></div>
               <div className="r tot"><span>Total</span><span>{brl(baseTotal)}</span></div>
@@ -1570,7 +1587,7 @@ export default function LiveShop() {
         </div>
         {/* No checkout a barra de pagamento fica no FINAL da página (não fixa), para não cobrir frete e resumo */}
         <div className="foot flow"><div className="in">
-          {(original - subtotal + couponOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff)} neste pedido</div>}
+          {(original - subtotal + couponOff + promoOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff + promoOff)} neste pedido</div>}
           {pickupAvailable && (
             <label
               style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', marginBottom: 8, borderRadius: 12, cursor: 'pointer', background: '#fef9c3', border: `2px solid ${pickupOn ? '#eab308' : '#fde68a'}` }}
@@ -1878,11 +1895,11 @@ export default function LiveShop() {
       {zoomPhoto && <ImageLightbox key={zoomPhoto.src} src={zoomPhoto.src} alt={zoomPhoto.alt} onClose={() => setZoomPhoto(null)} />}
       {cartCount > 0 && screen === 'shop' && !loading && !error && (
         <div className="foot"><div className="in">
-          {barOn && (original - subtotal + couponOff) > 0 && (
-            <div className="save" style={{ marginBottom: 6 }}>Você economiza {brl(original - subtotal + couponOff)}</div>
+          {barOn && (original - subtotal + couponOff + promoOff) > 0 && (
+            <div className="save" style={{ marginBottom: 6 }}>Você economiza {brl(original - subtotal + couponOff + promoOff)}</div>
           )}
           <button className="cta block" onClick={goCart} type="button" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(barOn ? Math.max(0, subtotal - couponOff) : cartSubtotal(cart))}</span>
+            <span>Ver carrinho · {cartCount} {cartCount > 1 ? 'peças' : 'peça'}</span><span>{brl(barOn ? Math.max(0, subtotal - couponOff - promoOff) : cartSubtotal(cart))}</span>
           </button>
         </div></div>
       )}

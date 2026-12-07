@@ -12,6 +12,7 @@ import { applyKits, cleanKits, type Kit } from '../_shared/live-kits.ts';
 import { badgesConfig, bestSellers, cardBadges, makeBadge, type Badge } from '../_shared/live-badges.ts';
 import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-upsell.ts';
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
+import { descontoPromocao, promocoesNoAr, type Promocao } from '../_shared/regras-pedido.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -315,6 +316,11 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     extras.affiliate = aff ? { name: aff.name, code: aff.code, free_ship_min: aff.allow_free_shipping && aff.free_ship_min != null ? num(aff.free_ship_min) : null } : null;
     extras.now = nowIso;
     extras.features = await loadFeatures(tenant.id);
+    // Promoções que valem na live: regras + categoria de cada produto/variação das categorias em promoção
+    {
+      const lp = await loadLivePromos(tenant.id);
+      if (lp.list.length) extras.live_promos = { list: lp.list, cat: Object.fromEntries(Array.from(lp.cat, ([k, v]) => [String(k), v])) };
+    }
     // Roleta: giros extras por produto (id do produto pai ou avulso -> giros por unidade). Falha = sem extras.
     if ((extras.features as any)?.roleta?.enabled) extras.roulette_extra = await loadExtraSpins(tenant.id);
     // Preço por quantidade em "produtos selecionados": a vitrine recebe os ids (produto e variações) que entram na faixa.
@@ -747,6 +753,50 @@ async function kitsSig(tenantId: string): Promise<string> {
     return '';
   }
 }
+
+// Promoção "leve X pague Y" / progressiva na Loja da Live (fase 3, 06/12/2026).
+// Só entram as promoções marcadas pela loja para valer na live (product_promotions.apply_live) e no ar agora.
+// Variação sem categoria usa a categoria do produto pai. Falha (ex.: migração não rodada) = nenhuma promoção.
+type LivePromos = { list: Promocao[]; cat: Map<number, string | number> };
+async function loadLivePromos(tenantId: string): Promise<LivePromos> {
+  const vazio: LivePromos = { list: [], cat: new Map() };
+  try {
+    const { data, error } = await sb.from('product_promotions')
+      .select('id, name, category_id, promotion_type, buy_qty, get_qty, discount_percent, tiers, starts_at, ends_at')
+      .eq('tenant_id', tenantId).eq('is_active', true).eq('apply_live', true);
+    if (error || !data?.length) return vazio;
+    const list = promocoesNoAr(data as any[], new Date().toISOString()) as Promocao[];
+    const cats = Array.from(new Set(list.map((p: any) => p.category_id).filter((c: any) => c != null)));
+    if (!list.length || !cats.length) return { list, cat: new Map() };
+    const cat = new Map<number, string | number>();
+    const { data: base } = await sb.from('products').select('id, category_id').eq('tenant_id', tenantId).in('category_id', cats).limit(5000);
+    for (const p of base || []) cat.set(Number(p.id), p.category_id);
+    const ids = Array.from(cat.keys());
+    for (let i = 0; i < ids.length; i += 500) {
+      const { data: kids } = await sb.from('products').select('id, parent_product_id, category_id')
+        .eq('tenant_id', tenantId).in('parent_product_id', ids.slice(i, i + 500)).limit(5000);
+      for (const k of kids || []) if (k.category_id == null) cat.set(Number(k.id), cat.get(Number(k.parent_product_id))!);
+    }
+    return { list, cat };
+  } catch {
+    return vazio;
+  }
+}
+
+// Desconto da promoção nas linhas do pedido. Não soma com upsell, kit nem preço por quantidade: só entram as peças
+// que ficaram com o preço normal (o mesmo critério da vitrine).
+function livePromoDiscount<T extends { p: any; qty: number; unit: number }>(rows: T[], promos: LivePromos) {
+  if (!promos.list.length || !rows.length) return { total: 0, linhas: [] as Array<{ nome?: string; desconto: number; gratis: number }> };
+  const itens = rows.map((l) => ({
+    preco: l.unit,
+    qtd: l.qty,
+    categoria: l.unit === effectivePrice(l.p) ? (promos.cat.get(Number(l.p.id)) ?? null) : null,
+  }));
+  return descontoPromocao(itens, promos.list);
+}
+
+// Rótulo gravado no pedido quando há promoção (igual ao checkout): "CUPOM+BOGO" ou "BOGO".
+const promoLabel = (couponCode: string | null, promoOff: number) => (promoOff > 0 ? (couponCode ? `${couponCode}+BOGO` : 'BOGO') : couponCode);
 
 // Aplica a faixa nas linhas do pedido: troca unit_price das peças da faixa e marca a linha como promocional
 // (cupom que não vale em promoção não desconta em cima da faixa). Muda as linhas no lugar.
@@ -1218,10 +1268,12 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
   const gift = giftsLeft.find((g: any) => g.left !== 0);
   if (gift) giftName = gift.name;
 
-  const total = round2(Math.max(0, subtotal - couponDiscount));
+  const promo = livePromoDiscount(lines, await loadLivePromos(tenant.id));
+  const discount = round2(couponDiscount + promo.total);
+  const total = round2(Math.max(0, subtotal - discount));
   const note = String(body.note ?? '').trim().slice(0, 300);
   const patch: Record<string, unknown> = {
-    total_amount: total, coupon_code: couponCode, coupon_discount: couponDiscount || null, gift_name: giftName,
+    total_amount: total, coupon_code: promoLabel(couponCode, promo.total), coupon_discount: discount || null, gift_name: giftName,
     customer_name: customer.name,
     customer_cep: customer.cep, customer_street: customer.street, customer_number: customer.number,
     customer_complement: customer.complement, customer_neighborhood: customer.neighborhood,
@@ -1233,7 +1285,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
     const pct = order.affiliate_id ? num(order.affiliate_commission_percent) : num(aff?.commission_percent);
     patch.affiliate_id = orderAffId;
     patch.affiliate_commission_percent = pct;
-    patch.affiliate_commission_amount = round2(Math.max(0, subtotal - couponDiscount) * pct / 100);
+    patch.affiliate_commission_amount = round2(Math.max(0, subtotal - discount) * pct / 100);
   }
   // o carrinho mudou: o link de pagamento antigo (com o valor antigo) nao vale mais
   if (changed && order.payment_link) patch.payment_link = null;
@@ -1262,6 +1314,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
   }
   return json({
     ok: true, order_id: order.id, cart_id: cartId, subtotal, coupon_code: couponCode, coupon_discount: couponDiscount,
+    promo_discount: promo.total, promo_lines: promo.linhas,
     coupon_message: couponMessage, coupon_auto: couponAuto, gift_name: giftName, total, items_state: itemsState,
     items: lines.map((l) => ({ product_name: l.p.name, product_code: l.p.code, qty: l.qty, unit_price: l.unit })),
   });
@@ -1289,7 +1342,9 @@ async function cartState(body: any, tenant: any, aff: any) {
       stock: num(p.stock) + num(r.qty),
     }];
   });
-  return json({ ok: true, order_id: order.id, coupon_code: order.coupon_code || null, lines });
+  // o pedido guarda "CUPOM+BOGO"/"BOGO" quando teve promoção: para a vitrine volta só o código do cupom
+  const baseCode = String(order.coupon_code || '').split('+')[0].trim();
+  return json({ ok: true, order_id: order.id, coupon_code: baseCode && baseCode !== 'BOGO' ? baseCode : null, lines });
 }
 
 async function createOrder(body: any, tenant: any, ip: string, aff: any) {
@@ -1380,6 +1435,9 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   const gift = giftsLeft.find((g: any) => g.left !== 0);
   if (gift) giftName = gift.name;
 
+  const promo = livePromoDiscount(lines.map((l) => ({ p: l.p, qty: l.it.qty, unit: l.unit })), await loadLivePromos(tenant.id));
+  const discount = round2(couponDiscount + promo.total);
+
   // ---- pedido pendente (carrinho + itens + pedido) ----
   const today = brtToday();
   const { data: cart, error: cartErr } = await sb.from('carts').insert({
@@ -1398,13 +1456,13 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   const { data: order, error: orderErr } = await sb.from('orders').insert({
     tenant_id: tenant.id, cart_id: cart.id, customer_phone: phone, customer_name: customer.name,
     event_date: today, event_type: 'INSTAGRAM_LIVE', source: 'live_shop',
-    total_amount: round2(Math.max(0, subtotal - couponDiscount)), is_paid: false, printed: false,
+    total_amount: round2(Math.max(0, subtotal - discount)), is_paid: false, printed: false,
     item_added_message_sent: false, payment_confirmation_sent: false, is_cancelled: false,
-    coupon_code: couponCode, coupon_discount: couponDiscount || null, gift_name: giftName,
+    coupon_code: promoLabel(couponCode, promo.total), coupon_discount: discount || null, gift_name: giftName,
     observation: note ? `Nota do cliente: ${note}` : null,
     ...(aff ? {
       affiliate_id: aff.id, affiliate_commission_percent: num(aff.commission_percent),
-      affiliate_commission_amount: round2(Math.max(0, subtotal - couponDiscount) * num(aff.commission_percent) / 100),
+      affiliate_commission_amount: round2(Math.max(0, subtotal - discount) * num(aff.commission_percent) / 100),
     } : {}),
     customer_cep: customer.cep, customer_street: customer.street, customer_number: customer.number,
     customer_complement: customer.complement, customer_neighborhood: customer.neighborhood,
@@ -1425,7 +1483,8 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
 
   return json({
     ok: true, order_id: order.id, cart_id: cart.id, subtotal, coupon_code: couponCode, coupon_discount: couponDiscount,
-    coupon_message: couponMessage, coupon_auto: couponAuto, gift_name: giftName, total: round2(Math.max(0, subtotal - couponDiscount)),
+    promo_discount: promo.total, promo_lines: promo.linhas,
+    coupon_message: couponMessage, coupon_auto: couponAuto, gift_name: giftName, total: round2(Math.max(0, subtotal - discount)),
     items: lines.map((l) => ({ product_name: l.p.name, product_code: l.p.code, qty: l.it.qty, unit_price: l.unit })),
   });
 }
