@@ -1482,35 +1482,6 @@ const PublicCheckout = () => {
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
   };
 
-  // Loading tenant
-  if (loadingTenant) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted">
-        <div className="text-center space-y-4">
-          <Loader2 className="h-12 w-12 animate-spin mx-auto text-primary" />
-          <p className="text-muted-foreground">Carregando loja...</p>
-        </div>
-      </div>
-    );
-  }
-
-  // Tenant error
-  if (tenantError || !tenant) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted p-4">
-        <Card className="max-w-md w-full">
-          <CardHeader className="text-center">
-            <AlertTriangle className="h-12 w-12 text-destructive mx-auto mb-4" />
-            <CardTitle className="text-destructive">Loja não encontrada</CardTitle>
-            <CardDescription>
-              {tenantError || 'A loja que você está procurando não existe ou está inativa.'}
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
-
   // Calcular totais combinados dos pedidos selecionados
   const combinedSubtotal = selectedOrders.reduce((total, order) => {
     return total + order.items.reduce((sum, item) => sum + (item.unit_price * item.qty), 0);
@@ -1644,6 +1615,37 @@ const PublicCheckout = () => {
   const handlePhoneChange = (value: string, setter: (val: string) => void) => {
     setter(formatPhoneMask(value));
   };
+
+  // As saídas antecipadas ficam DEPOIS de todos os hooks (useState/useEffect): antes delas o
+  // React quebra com "Rendered more hooks than during the previous render" quando a loja termina de carregar.
+  // Loading tenant
+  if (loadingTenant) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted">
+        <div className="text-center space-y-4">
+          <Loader2 className="h-12 w-12 animate-spin mx-auto text-primary" />
+          <p className="text-muted-foreground">Carregando loja...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Tenant error
+  if (tenantError || !tenant) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted p-4">
+        <Card className="max-w-md w-full">
+          <CardHeader className="text-center">
+            <AlertTriangle className="h-12 w-12 text-destructive mx-auto mb-4" />
+            <CardTitle className="text-destructive">Loja não encontrada</CardTitle>
+            <CardDescription>
+              {tenantError || 'A loja que você está procurando não existe ou está inativa.'}
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
 
   const isAmarTheme = tenant.slug === 'amarbiquini';
   return (
