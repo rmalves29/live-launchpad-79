@@ -4,6 +4,20 @@
 - Stack atual: **Vite + React + TypeScript + Supabase + Tailwind + shadcn-ui**. Back-end = Supabase (Postgres com RLS, Auth, Storage, Edge Functions em Deno, pg_cron, pg_net). Não existe Node/Express nem Next.js neste repositório.
 - Front publicado pelo Lovable; banco e Edge Functions no projeto Supabase hxtbsieodbtzgcvvkeqx.
 - Validar mudanças com `npm run build` e `node --test tests/*.test.mjs`. Documentos em docs/legado/ descrevem a arquitetura antiga e não valem para o código atual.
+- Mapa do sistema (onde fica cada coisa): `docs/mapa-do-sistema.md`. Consulte antes de criar função, tela ou regra nova.
+
+# Regras contra a colcha de retalhos
+
+1. **Um dono por assunto.** Antes de escrever código novo, procure no mapa (`docs/mapa-do-sistema.md`) a área e a função que já cuidam do assunto e mude ali. Não crie uma segunda versão (`-v2`, `-novo`, cópia da tela) de algo que já existe.
+2. **Dinheiro só num lugar.** Cupom, promoção, desconto do Pix, frete e rateio entre pedidos são calculados apenas em `supabase/functions/_shared/regras-pedido.ts`, `cobranca-pedidos.ts`, `order-totals.ts` e `pix-discount.ts`. As telas mostram o valor que o servidor devolve (`checkout-resumo`, `live-shop`) e nunca mandam desconto para ser confiado: o servidor sempre recalcula.
+3. **Pagamento confirmado só pelo aviso do gateway** (webhook). Todo gateway novo usa `_shared/payment-provider.ts` (ordem InfinitePay > Pagar.me > Mercado Pago) e volta para `/pagamento/retorno` via `_shared/payment-return.ts`. Nenhuma loja usa gateway de outra loja ou da plataforma.
+4. **WhatsApp só pelas portas que existem.** Mensagens de pedido saem pelas funções `zapi-send-*` e pelos gatilhos do banco, que respeitam a pausa anti-bloqueio. Não chame a Z-API ou a uazapi direto de um lugar novo; use `_shared/uazapi-api.ts`. Chamadas internas (banco → função, função → função) levam a chave `x-cartzy-internal-key`.
+5. **Código compartilhado fica em `_shared/`.** Uma função nunca importa arquivo da pasta de outra função (isso quebra a publicação).
+6. **Nada temporário em produção.** Funções de teste, diagnóstico ou "tmp" não ficam publicadas; se precisar, apague depois de usar.
+7. **Mudança em dinheiro, checkout, Loja da Live ou integração vem com teste** em `tests/` e passa no CI antes de ir para a `main`. A Loja da Live tem layout fixo: confira com `tests/visual`.
+8. **Banco só por migração** nova em `supabase/migrations/`, escrita para poder rodar de novo sem erro (`if not exists`). Nunca apagar `fe_group_events`.
+9. **Integração nova de frete ou ERP** segue o mesmo formato das que já existem na área (cotar, etiqueta, rastreio; produtos, pedidos, estoque) e o estoque do ERP precisa atualizar o Cartzy sozinho.
+10. **Avisos ao Rafael não vão por WhatsApp.** Alerta de sistema vai para o sininho (`system_alerts`).
 
 # Architecture rules
 
