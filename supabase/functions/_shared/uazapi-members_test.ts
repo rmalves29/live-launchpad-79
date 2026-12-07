@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
-import { createUazapiMembers, extractParticipants } from "./uazapi.ts";
+import { createUazapiMembers, extractParticipants } from "./uazapi-members.ts";
 
 Deno.test("participantes ausentes não são tratados como grupo vazio", () => {
   assertEquals(extractParticipants({ group: { Participants: [] } }), []);

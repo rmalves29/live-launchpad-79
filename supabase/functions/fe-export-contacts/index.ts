@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
-import { createUazapiMembers } from "./uazapi.ts";
+import { createUazapiMembers } from "../_shared/uazapi-members.ts";
 import { CONTACT_HEADER, consolidate, eventMatches, fmtBr, isJoin, normPhone, toCsv, type Ev, type Filters } from "./core.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };

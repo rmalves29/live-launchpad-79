@@ -1,6 +1,6 @@
 // Acesso à UazAPI para o sorteio: participantes de UM grupo por vez (grupos grandes demoram) e foto/nome do ganhador.
 // Resposta sem participantes nunca é tratada como grupo vazio.
-import { extractParticipants } from "../fe-export-contacts/uazapi.ts";
+import { extractParticipants } from "../_shared/uazapi-members.ts";
 
 export class GroupNotFound extends Error {}
 
