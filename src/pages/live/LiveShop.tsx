@@ -19,6 +19,7 @@ import { applyUpsell } from '@/lib/live-upsell';
 import { applyKits, kitProgress, type Kit } from '@/lib/live-kits';
 import KitBuilder, { type KitCard, type KitPick } from './KitBuilder';
 import PrizeLookup from './PrizeLookup';
+import FinalizarPedido, { type LinhaResumo } from './FinalizarPedido';
 import { spinBase, spinsFor } from '@/lib/live-roulette';
 
 type Screen = 'shop' | 'cart' | 'checkout' | 'done';
@@ -1514,110 +1515,43 @@ export default function LiveShop() {
 
   const checkoutView = () => {
     if (!customer) return null;
+    const linhasResumo: LinhaResumo[] = [];
+    if (original > subtotal) linhasResumo.push({ chave: 'orig', rotulo: 'Preço original', valor: brl(original), sb: true });
+    if (original > subtotal) linhasResumo.push({ chave: 'descprod', rotulo: 'Desconto no produto', valor: <>- {brl(original - subtotal)}</>, neg: true, sb: true });
+    if (couponOff > 0) linhasResumo.push({ chave: 'cupom', rotulo: <>Cupom {effectiveCode}</>, valor: <>- {brl(couponOff)}</>, neg: true });
+    promoCalc.linhas.forEach((l, i) => linhasResumo.push({ chave: `promo${i}`, rotulo: l.nome || 'Promoção', valor: <>- {brl(l.desconto)}</>, neg: true }));
+    if (rouletteOn && spins > 0) linhasResumo.push({ chave: 'roleta', rotulo: '🎡 Rodadas na roleta', valor: spins, sb: true });
     return (
-      <>
-        <div className="hdr">
-          <button onClick={() => { setScreen(direct ? 'shop' : 'cart'); }} aria-label="Voltar" type="button"><BackIcon /></button>
-          <div className="c">Finalizar pedido</div>
-          <span />
-        </div>
-        <div className="full nofix">
-          {reserveLeft !== null && reserveLeft > 0 && meta?.settings.reserve_mode === 'cart' && !direct && (
-            <div className="hold" style={{ margin: '8px 16px 0' }}>⏱ Peças reservadas por <b>{mmss(reserveLeft)}</b></div>
-          )}
-          <div className="sec">
-            <div className="addr-top">
-              <div>
-                <h3 style={{ marginBottom: 6 }}>Endereço de entrega</h3>
-                <div className="addr">
-                  <b>{customer.name}</b> · {formatPhone(customer.phone)}<br />
-                  {customer.street}, {customer.number}{customer.complement ? ` · ${customer.complement}` : ''} · {customer.neighborhood}<br />
-                  <small>{customer.city} - {customer.state} · {formatCep(customer.cep)}</small>
-                </div>
-              </div>
-              <div style={{ display: 'grid', gap: 6, justifyItems: 'end' }}>
-                <button className="link" onClick={() => { setForm({ ...EMPTY_CUSTOMER, ...customer }); setFormError(''); pendingNext.current = null; setModal({ type: 'signup' }); }} type="button">Atualizar</button>
-                {recognizedBy && <button className="link" style={{ color: 'var(--muted)', fontSize: 12 }} onClick={notMe} type="button">Não sou eu</button>}
-              </div>
-            </div>
-          </div>
-
-          <div className="sec">
-            <div className="addr-top">
-              <div className="store">{meta?.tenant.name}</div>
-              <button className="link" style={{ color: 'var(--muted)' }} onClick={() => { setNoteDraft(note); setModal({ type: 'note' }); }} type="button">{note ? 'Editar nota' : 'Adicionar nota'} ›</button>
-            </div>
-            {note && <div className="note" style={{ marginTop: 6 }}>Nota: {note}</div>}
-            {lines.map((l) => lineRow(l, false))}
-            {giftRow}
-          </div>
-
-          <div className="sec">
-            <h3>Frete</h3>
-            {shipLoading && <p className="note">Calculando frete…</p>}
-            {!shipLoading && allShipOptions.length === 0 && <p className="note">Nenhuma opção de frete disponível para este CEP. Fale com a loja.</p>}
-            {shipNotice && <p className="note" style={{ marginBottom: 8 }}>{shipNotice}</p>}
-            {allShipOptions.map((o) => (
-              <button className="opt" key={o.id} role="radio" aria-checked={shipId === o.id} onClick={() => setShipId(o.id)} type="button">
-                <span className="dot" />
-                <span className="t"><b>{o.name}</b><small>{o.company} · {o.delivery_time}</small></span>
-                <span className={'r ' + (o.price === 0 ? 'free' : '')}>{o.price === 0 ? 'Grátis' : brl(o.price)}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="sec">
-            {couponBlock()}
-          </div>
-
-          <div className="sec">
-            <h3>Resumo do pedido</h3>
-            <div className="sum">
-              <div className="r"><span>Subtotal do produto</span><span>{brl(subtotal)}</span></div>
-              {original > subtotal && <div className="r sb"><span>Preço original</span><span>{brl(original)}</span></div>}
-              {original > subtotal && <div className="r sb"><span>Desconto no produto</span><span className="neg">- {brl(original - subtotal)}</span></div>}
-              {couponOff > 0 && <div className="r"><span>Cupom {effectiveCode}</span><span className="neg">- {brl(couponOff)}</span></div>}
-              {promoCalc.linhas.map((l, i) => <div key={`promo${i}`} className="r"><span>{l.nome || 'Promoção'}</span><span className="neg">- {brl(l.desconto)}</span></div>)}
-              {rouletteOn && spins > 0 && <div className="r sb"><span>🎡 Rodadas na roleta</span><span>{spins}</span></div>}
-              <div className="r"><span>Frete</span><span>{selectedShip ? (shipPrice ? brl(shipPrice) : 'Grátis') : '—'}</span></div>
-              <div className="r tot"><span>Total</span><span>{brl(baseTotal)}</span></div>
-              {meta?.payment.pix && pixPctMeta > 0 && <div className="r sb"><span>Pagando no Pix: {pixPctMeta}% de desconto</span><span className="neg">{brl(pixTotal)}</span></div>}
-            </div>
-          </div>
-        </div>
-        {/* No checkout a barra de pagamento fica no FINAL da página (não fixa), para não cobrir frete e resumo */}
-        <div className="foot flow"><div className="in">
-          {(original - subtotal + couponOff + promoOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff + promoOff)} neste pedido</div>}
-          {pickupAvailable && (
-            <label
-              style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', marginBottom: 8, borderRadius: 12, cursor: 'pointer', background: '#fef9c3', border: `2px solid ${pickupOn ? '#eab308' : '#fde68a'}` }}
-            >
-              <input type="checkbox" checked={pickupPay} onChange={(e) => setPickupPay(e.target.checked)} style={{ width: 18, height: 18 }} aria-label="Pagar na retirada" />
-              <span style={{ display: 'flex', flexDirection: 'column' }}>
-                <b style={{ fontSize: 15 }}>Pagar na Retirada</b>
-                <small style={{ color: 'var(--muted)' }}>Você paga na loja na hora de retirar o pedido.</small>
-              </span>
-            </label>
-          )}
-          {pickupOn && (
-            <button className="cta block" onClick={() => placeOrder('pay_on_pickup')} disabled={busy || !selectedShip || lines.length === 0} type="button">
-              {busy ? 'Confirmando o pedido…' : 'Confirmar pedido (pagar na retirada)'}
-            </button>
-          )}
-          {/* Um toque na forma de pagamento já cria o pedido e abre a página de pagamento (sem botão "Fazer pedido") */}
-          {!pickupOn && meta?.payment.pix && (
-            <button className="cta block" onClick={() => placeOrder('pix')} disabled={busy || !selectedShip || lines.length === 0} type="button">
-              {busy ? 'Abrindo o pagamento…' : `Pagar com Pix · ${brl(pixTotal)}${pixPctMeta > 0 ? ` (${pixPctMeta}% off)` : ''}`}
-            </button>
-          )}
-          {!pickupOn && meta?.payment.card && (
-            <button className={meta?.payment.pix ? 'cta block alt' : 'cta block'} style={meta?.payment.pix ? { marginTop: 8, background: 'transparent', color: 'var(--accent)', border: '1.5px solid var(--accent)' } : undefined} onClick={() => placeOrder('card')} disabled={busy || !selectedShip || lines.length === 0} type="button">
-              {busy ? 'Abrindo o pagamento…' : `Pagar com cartão · ${brl(baseTotal)}`}
-            </button>
-          )}
-          {!pickupOn && meta?.payment.card && <div className="note" style={{ textAlign: 'center', marginTop: 6 }}>{cardInfoText}</div>}
-        </div></div>
-      </>
+      <FinalizarPedido
+        onVoltar={() => { setScreen(direct ? 'shop' : 'cart'); }}
+        aviso={reserveLeft !== null && reserveLeft > 0 && meta?.settings.reserve_mode === 'cart' && !direct && (
+          <div className="hold" style={{ margin: '8px 16px 0' }}>⏱ Peças reservadas por <b>{mmss(reserveLeft)}</b></div>
+        )}
+        endereco={customer}
+        onAtualizarEndereco={() => { setForm({ ...EMPTY_CUSTOMER, ...customer }); setFormError(''); pendingNext.current = null; setModal({ type: 'signup' }); }}
+        onNaoSouEu={recognizedBy ? notMe : null}
+        nomeLoja={meta?.tenant.name}
+        nota={note}
+        onNota={() => { setNoteDraft(note); setModal({ type: 'note' }); }}
+        itens={<>{lines.map((l) => lineRow(l, false))}{giftRow}</>}
+        freteCarregando={shipLoading}
+        opcoesFrete={allShipOptions}
+        freteAviso={shipNotice}
+        freteEscolhido={shipId}
+        onEscolherFrete={setShipId}
+        cupom={couponBlock()}
+        subtotal={subtotal}
+        linhasResumo={linhasResumo}
+        freteTexto={selectedShip ? (shipPrice ? brl(shipPrice) : 'Grátis') : '—'}
+        total={baseTotal}
+        pix={{ ativo: !!meta?.payment.pix, percentual: pixPctMeta, total: pixTotal }}
+        cartao={{ ativo: !!meta?.payment.card, total: baseTotal, info: cardInfoText }}
+        economia={original - subtotal + couponOff + promoOff}
+        retirada={{ disponivel: !!pickupAvailable, marcada: pickupPay, onMarcar: setPickupPay, ativa: !!pickupOn }}
+        ocupado={busy}
+        podePagar={!!selectedShip && lines.length > 0}
+        onPagar={(m) => placeOrder(m)}
+      />
     );
   };
 

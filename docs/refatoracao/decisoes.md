@@ -334,3 +334,15 @@ Aprovado pelo Rafael: corrigir A e B, promoção passa a valer na Loja da Live (
 - A `fe-send-message` não conferia quem chamava: com o endereço dava para mandar mensagem nos grupos de qualquer loja.
 - Agora usa `_shared/auth-guard.ts` (`authorizeTenantCaller`): passa a tela do Fluxo de Envio (usuário logado da loja, equipe da loja ou super admin) e o agendador `fe-process-scheduled` (chave de serviço). O resto recebe 401/403 sem enviar nada.
 - Teste: `tests/fe-send-message-acesso.test.mjs` (sem login, chave pública, token inventado e outra loja são recusados; loja, equipe, super admin e agendador mandam).
+## Checkout fase 4 (08/12/2026): partes da tela do checkout do sistema
+
+- O `PublicCheckout.tsx` (2.683 linhas) foi dividido sem mudar layout nem regra: busca de pedidos, seleção dos pedidos, opções de frete, forma de pagamento, resumo de valores e histórico agora ficam em `src/components/checkout/` (tipos em `tipos.ts`). A página ficou com 2.142 linhas e continua dona do estado, das contas e das chamadas ao servidor.
+- A Loja da Live não foi tocada (a regra é manter o layout dela).
+- Teste visual novo: `tests/visual/checkout.mjs` (`npm run comparar:checkout`), 8 telas no celular e 8 no computador com servidor simulado. Pegou o erro de hooks da fase 2 (checkout travado em "Carregando loja", corrigido na main em 07/12): regra — nenhum `useState`/`useEffect` depois de um `return` antecipado.
+
+## Checkout unificado, passo 1 (08/12/2026)
+
+- Decisão do Rafael (08/12): o checkout do sistema (grupos de WhatsApp, /t/:slug/checkout) passa a ter o visual da Loja da Live. A vitrine da Live não muda; só a tela de finalizar vira uma só.
+- Passo 1: a tela "Finalizar pedido" da Live saiu do LiveShop.tsx para `src/pages/live/FinalizarPedido.tsx` (só desenha; contas e pagamento ficam com quem usa). LiveShop.tsx: −66 linhas.
+- Teste visual da Live ganhou a tela 6 (nota + retirada + pagar na retirada); as 12 telas ficaram idênticas às de antes.
+- Próximos: passo 2 leva para essa tela o que só existe no checkout dos grupos (pedidos em aberto de vários dias, juntar com pedido pago, busca por @, cupom do vendedor, presentes, InfinitePay com e-mail); passo 3 liga o checkout do sistema nela primeiro só na Mania.

@@ -5,7 +5,10 @@
   "description": "Capturas de tela da Loja da Live com o servidor simulado (não roda no CI; uso antes/depois de cada fase).",
   "scripts": {
     "capturar": "node loja-da-live.mjs",
-    "comparar": "node loja-da-live.mjs --comparar"
+    "comparar": "node loja-da-live.mjs --comparar",
+    "capturar:checkout": "node checkout.mjs",
+    "comparar:checkout": "node checkout.mjs --comparar",
+    "simular:checkout": "node simulacao-cliente.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.56.1",

@@ -41,7 +41,7 @@ const CATALOGO = {
   coupons: [{ code: 'BEMVINDA', discount_type: 'percentage', discount_value: 10, min_purchase_amount: 0, min_items_quantity: 0, progressive_tiers: null, apply_to_promotional: true, auto_apply: false, description: '10% na primeira compra', expires_at: null }],
   gifts: [{ name: 'Bolsinha de presente', minimum_purchase_amount: 120, left: 10 }],
   shipping_hints: [{ name: 'Entrega padrão', price: 15.9, free_min: 200, pickup: false }, { name: 'Retirada na loja', price: 0, free_min: null, pickup: true }],
-  payment: { pix: true, card: true, pay_on_pickup: false, pix_discount_percent: 5, requires_email: false, card_installments: null },
+  payment: { pix: true, card: true, pay_on_pickup: true, pix_discount_percent: 5, requires_email: false, card_installments: null },
   settings: { reserve_mode: 'order', cart_minutes: 30, close_at: null, open_order: false },
   affiliate: null, flashes: [], now: AGORA.toISOString(),
 };
@@ -125,6 +125,14 @@ async function roteiro(page, prefixo) {
   await page.getByText('Calculando frete…').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {});
   await page.clock.runFor(4000); // o aviso "Encontramos seu cadastro" some
   tiradas.push(await capturar(page, `${prefixo}-5-finalizar`));
+
+  await page.getByRole('button', { name: /Adicionar nota/ }).click();
+  await page.getByLabel('Nota').fill('Embrulhar para presente');
+  await page.getByRole('button', { name: 'Salvar nota' }).click();
+  await page.getByRole('radio', { name: /Retirada na loja/ }).click();
+  await page.getByLabel('Pagar na retirada').check();
+  await page.waitForTimeout(300);
+  tiradas.push(await capturar(page, `${prefixo}-6-retirada-com-nota`));
   return tiradas;
 }
 
