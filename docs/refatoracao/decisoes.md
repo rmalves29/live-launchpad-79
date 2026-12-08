@@ -320,3 +320,9 @@ Aprovado pelo Rafael: corrigir A e B, promoção passa a valer na Loja da Live (
 - Vitrine: uma linha "nome da promoção" no resumo só quando há desconto; total, economia, barra e roleta incluem a promoção.
   Sem promoção ligada, as 10 telas de referência ficaram idênticas.
 - Testes: `tests/live-promocao.test.mjs` (roda a live-shop com banco falso).
+
+## Checkout fase 4 (08/12/2026): partes da tela do checkout do sistema
+
+- O `PublicCheckout.tsx` (2.683 linhas) foi dividido sem mudar layout nem regra: busca de pedidos, seleção dos pedidos, opções de frete, forma de pagamento, resumo de valores e histórico agora ficam em `src/components/checkout/` (tipos em `tipos.ts`). A página ficou com 2.142 linhas e continua dona do estado, das contas e das chamadas ao servidor.
+- A Loja da Live não foi tocada (a regra é manter o layout dela).
+- Teste visual novo: `tests/visual/checkout.mjs` (`npm run comparar:checkout`), 8 telas no celular e 8 no computador com servidor simulado. Pegou o erro de hooks da fase 2 (checkout travado em "Carregando loja", corrigido na main em 07/12): regra — nenhum `useState`/`useEffect` depois de um `return` antecipado.

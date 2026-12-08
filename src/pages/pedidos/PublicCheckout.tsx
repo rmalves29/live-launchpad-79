@@ -23,6 +23,13 @@ import { getActiveShippingIntegrations, shippingProviderLabel, ShippingProvider,
 import { addDeliveryDays, loadExtraDeliveryDays } from '@/lib/shipping-days';
 import { PushOptInDialog } from '@/components/push/PushOptInDialog';
 import { getExistingSubscription, isPushSupported } from '@/lib/push-client';
+import { BuscaPedidosCard } from '@/components/checkout/BuscaPedidosCard';
+import { SelecaoPedidosCard } from '@/components/checkout/SelecaoPedidosCard';
+import { OpcoesFrete } from '@/components/checkout/OpcoesFrete';
+import { FormaPagamento } from '@/components/checkout/FormaPagamento';
+import { ResumoValores } from '@/components/checkout/ResumoValores';
+import { HistoricoPedidosCard } from '@/components/checkout/HistoricoPedidosCard';
+import { isPickupAwaitingPayment, type Order } from '@/components/checkout/tipos';
 import { computeOrderTotals, round2 } from '../../../supabase/functions/_shared/order-totals.ts';
 
 
@@ -34,43 +41,6 @@ interface Tenant {
   primary_color: string | null;
   phone: string | null;
 }
-
-interface OrderItem {
-  id: number;
-  product_name: string;
-  product_code: string;
-  qty: number;
-  unit_price: number;
-  image_url?: string;
-  color?: string;
-  size?: string;
-  category_id?: string | null;
-}
-
-interface Order {
-  id: number;
-  customer_phone: string;
-  customer_name: string | null;
-  event_type: string;
-  event_date: string;
-  total_amount: number;
-  is_paid: boolean;
-  is_cancelled?: boolean;
-  payment_method?: string | null;
-  payment_link: string | null;
-  cart_id: number | null;
-  created_at?: string | null;
-  items: OrderItem[];
-  coupon_code?: string;
-  coupon_discount?: number;
-  gift_name?: string;
-  melhor_envio_tracking_code?: string | null;
-  order_status?: 'em_separacao' | 'envio_pendente' | 'enviado' | 'liberado_retirada' | null;
-}
-
-// "Pagar na retirada": pedido confirmado pelo cliente, com o pagamento a ser feito na loja
-const isPickupAwaitingPayment = (o: { is_paid?: boolean; is_cancelled?: boolean; payment_method?: string | null }) =>
-  !o.is_paid && !o.is_cancelled && o.payment_method === 'pay_on_pickup';
 
 async function getEdgeFunctionErrorMessage(err: any): Promise<string> {
   // Supabase FunctionsError geralmente vem com `context` contendo status + body.
@@ -1724,84 +1694,18 @@ const PublicCheckout = () => {
 
 
         {/* Card de busca pedidos em aberto */}
-        <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
-          <CardHeader className="border-b border-slate-100 dark:border-slate-700/50 pb-5">
-            <CardTitle className={`flex items-center gap-3 text-lg ${isAmarTheme ? 'text-pink-500' : ''}`}>
-              <Search className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-              Buscar Pedidos em Aberto
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-6">
-            <div className="grid grid-cols-3 gap-2 mb-4" role="radiogroup" aria-label="Buscar pedidos por">
-              {([
-                { value: 'phone', label: 'Telefone' },
-                { value: 'instagram', label: '@ Instagram' },
-                { value: 'tiktok', label: '@ TikTok' },
-              ] as const).map((opt) => (
-                <Button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={lookupType === opt.value}
-                  variant={lookupType === opt.value ? 'default' : 'outline'}
-                  className="h-10"
-                  onClick={() => setLookupType(opt.value)}
-                >
-                  {opt.label}
-                </Button>
-              ))}
-            </div>
-            <label className="text-sm font-medium mb-2 block">
-              {lookupType === 'phone' ? 'Telefone do cliente' : lookupType === 'tiktok' ? 'Seu @ do TikTok' : 'Seu @ do Instagram'}
-            </label>
-            <div className="flex gap-3">
-              <div className="relative flex-1">
-                {lookupType === 'phone' ? (
-                  <>
-                    <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      placeholder="(11) 98765-4321"
-                      value={phone}
-                      onChange={(e) => handlePhoneChange(e.target.value, setPhone)}
-                      onKeyPress={(e) => e.key === 'Enter' && searchOrders()}
-                      className="pl-10 h-12 text-base border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-indigo-500/20"
-                    />
-                  </>
-                ) : (
-                  <>
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">@</span>
-                    <Input
-                      placeholder="seuusuario"
-                      value={handleInput}
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      maxLength={61}
-                      onChange={(e) => setHandleInput(e.target.value.replace(/^@+/, ''))}
-                      onKeyPress={(e) => e.key === 'Enter' && searchOrders()}
-                      className="pl-9 h-12 text-base border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-indigo-500/20"
-                    />
-                  </>
-                )}
-              </div>
-              <Button 
-                onClick={searchOrders} 
-                disabled={loadingOrders} 
-                className="h-12 px-6 bg-indigo-600 hover:bg-indigo-700 text-white shadow-md transition-all duration-200"
-              >
-                {loadingOrders ? <Loader2 className="h-5 w-5 animate-spin" /> : <Search className="h-5 w-5" />}
-                <span className="ml-2 font-medium">Buscar Pedidos</span>
-              </Button>
-            </div>
-            {!searched && (
-              <div className="mt-6 text-center py-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
-                <Search className="h-10 w-10 mx-auto text-slate-300 dark:text-slate-600 mb-3" />
-                <p className="text-muted-foreground">
-                  {lookupType === 'phone' ? 'Digite seu telefone para localizar pedidos pendentes' : 'Digite seu @ para localizar pedidos pendentes'}
-                </p>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <BuscaPedidosCard
+          isAmarTheme={isAmarTheme}
+          lookupType={lookupType}
+          setLookupType={setLookupType}
+          phone={phone}
+          onPhoneChange={(v) => handlePhoneChange(v, setPhone)}
+          handleInput={handleInput}
+          setHandleInput={setHandleInput}
+          searchOrders={searchOrders}
+          loadingOrders={loadingOrders}
+          searched={searched}
+        />
 
         {/* Resultados */}
         {searched && (
@@ -1815,140 +1719,16 @@ const PublicCheckout = () => {
               </Alert>
             ) : !showCheckout ? (
               // Seleção de pedidos com checkboxes
-              <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
-                <CardHeader className="bg-gradient-to-r from-violet-500/10 to-purple-500/10 border-b border-slate-100 dark:border-slate-700/50">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <CardTitle className="flex items-center gap-2 text-lg">
-                        <CheckCircle2 className="h-5 w-5 text-violet-600" />
-                        Selecione os Pedidos
-                      </CardTitle>
-                      <CardDescription className="mt-1">
-                        Você possui {orders.length} pedido(s) em aberto. Selecione quais deseja finalizar juntos:
-                      </CardDescription>
-                    </div>
-                    <Button 
-                      variant="outline" 
-                      size="sm"
-                      onClick={selectAllOrders}
-                      className="shrink-0"
-                    >
-                      {selectedOrderIds.length === orders.length ? 'Desmarcar Todos' : 'Selecionar Todos'}
-                    </Button>
-                  </div>
-                </CardHeader>
-                <CardContent className="p-6">
-                  <div className="space-y-3">
-                    {orders.map((order) => {
-                      const isSelected = selectedOrderIds.includes(order.id);
-                      const isCancelled = order.is_cancelled;
-                      return (
-                        <div 
-                          key={order.id} 
-                          className={`relative border-2 rounded-xl p-4 transition-all duration-200 ${
-                            isCancelled 
-                              ? 'border-slate-300 dark:border-slate-600 bg-slate-100/50 dark:bg-slate-800/30 opacity-60 cursor-not-allowed'
-                              : isSelected 
-                                ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20 cursor-pointer' 
-                                : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer'
-                          }`}
-                          onClick={() => !isCancelled && toggleOrderSelection(order.id)}
-                        >
-                          <div className="flex items-start gap-4">
-                            <div className="pt-1">
-                              <Checkbox 
-                                checked={isSelected}
-                                onClick={(e) => e.stopPropagation()}
-                                onCheckedChange={() => toggleOrderSelection(order.id)}
-                                disabled={isCancelled}
-                                className={`h-5 w-5 ${isCancelled ? 'opacity-50' : 'data-[state=checked]:bg-emerald-500 data-[state=checked]:border-emerald-500'}`}
-                              />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap mb-2">
-                                <Badge variant="secondary" className="font-medium">Pedido #{order.id}</Badge>
-                                <Badge variant="outline">{order.event_type}</Badge>
-                                {isCancelled && (
-                                  <Badge variant="destructive" className="flex items-center gap-1">
-                                    <Ban className="h-3 w-3" />
-                                    Cancelado
-                                  </Badge>
-                                )}
-                                {isSelected && !isCancelled && (
-                                  <Badge className="bg-emerald-500 text-white">Selecionado</Badge>
-                                )}
-                              </div>
-                              <div className="grid grid-cols-2 gap-2 text-sm text-muted-foreground mb-3">
-                                <div><span className="font-medium">Data:</span> {formatBrasiliaDate(order.event_date)}</div>
-                                <div><span className="font-medium">Itens:</span> {order.items.length} produto(s)</div>
-                              </div>
-                              {/* Lista de produtos */}
-                              <div className="space-y-1.5">
-                              {(expandedOrders.includes(order.id) ? order.items : order.items.slice(0, 3)).map((item) => (
-                                  <div key={item.id} className="flex items-center gap-2 text-sm">
-                                    {item.image_url && (
-                                      <ZoomableImage src={item.image_url} alt={item.product_name} className="h-8 w-8" containerClassName="h-8 w-8 rounded" />
-                                    )}
-                                    <span className={`truncate flex-1 ${isCancelled ? 'line-through text-muted-foreground' : ''}`}>{item.product_name}</span>
-                                    <span className="text-muted-foreground">x{item.qty}</span>
-                                  </div>
-                                ))}
-                                {order.items.length > 3 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setExpandedOrders(prev => 
-                                        prev.includes(order.id) 
-                                          ? prev.filter(id => id !== order.id) 
-                                          : [...prev, order.id]
-                                      );
-                                    }}
-                                    className="text-xs text-primary hover:underline font-medium mt-1"
-                                  >
-                                    {expandedOrders.includes(order.id) 
-                                      ? 'Ver menos' 
-                                      : `Ver todos (+${order.items.length - 3} produtos)`}
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <div className={`text-xl font-bold ${isCancelled ? 'text-muted-foreground line-through' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                                {isCancelled ? 'R$ 0,00' : formatCurrency(order.total_amount)}
-                              </div>
-                              {isCancelled && (
-                                <p className="text-xs text-destructive mt-1">Pedido cancelado</p>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Resumo da seleção */}
-                  {selectedOrderIds.length > 0 && (
-                    <div className="mt-6 p-4 bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/30 dark:to-teal-950/30 rounded-xl border border-emerald-200 dark:border-emerald-800">
-                      <div className="flex items-center justify-between mb-3">
-                        <span className="font-medium text-emerald-800 dark:text-emerald-300">
-                          {selectedOrderIds.length} pedido(s) selecionado(s)
-                        </span>
-                        <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                          {formatCurrency(combinedSubtotal)}
-                        </span>
-                      </div>
-                      <Button 
-                        className="w-full bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-semibold py-3 shadow-lg shadow-emerald-500/25"
-                        onClick={proceedToCheckout}
-                      >
-                        <CreditCard className="h-5 w-5 mr-2" />
-                        Continuar para Finalizar
-                      </Button>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+              <SelecaoPedidosCard
+                orders={orders}
+                selectedOrderIds={selectedOrderIds}
+                expandedOrders={expandedOrders}
+                setExpandedOrders={setExpandedOrders}
+                toggleOrderSelection={toggleOrderSelection}
+                selectAllOrders={selectAllOrders}
+                combinedSubtotal={combinedSubtotal}
+                proceedToCheckout={proceedToCheckout}
+              />
             ) : selectedOrders.length > 0 ? (
               // Checkout dos pedidos selecionados
               <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
@@ -2207,146 +1987,24 @@ const PublicCheckout = () => {
                   <Separator />
 
                   {/* Opções de Frete */}
-                  <div>
-                    <h4 className="font-medium mb-4 flex items-center gap-2">
-                      <Truck className="h-4 w-4 text-indigo-600" />
-                      Opções de Frete *
-                    </h4>
-                    {!selectedShipping && (
-                      <p className="text-xs text-red-500 mb-2">Selecione uma opção de frete para continuar</p>
-                    )}
-                    <div className="space-y-2">
-                      {shippingOptions.map((option) => {
-                        const isSelected = selectedShipping === option.id;
-                        const price = parseFloat(option.custom_price || option.price);
-                        const isFree = !price;
-                        return (
-                          <div
-                            key={option.id}
-                            onClick={() => handleShippingChange(option.id)}
-                            className={`flex items-start gap-3 p-3 sm:p-4 border-2 rounded-lg cursor-pointer transition-all ${
-                              isSelected
-                                ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/20'
-                                : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              id={option.id}
-                              name="frete"
-                              value={option.id}
-                              checked={isSelected}
-                              onChange={(e) => handleShippingChange(e.target.value)}
-                              className="w-4 h-4 mt-1 shrink-0 accent-indigo-600"
-                            />
-                            <label htmlFor={option.id} className="flex-1 min-w-0 cursor-pointer">
-                              <span className="block font-medium leading-snug break-words">{option.name}</span>
-                              <p className="mt-1 text-sm text-muted-foreground leading-relaxed break-words">
-                                {option.id !== 'retirada' && !String(option.id).startsWith('custom_') && option.company && option.company !== 'Envio'
-                                  ? `${option.company} · `
-                                  : ''}
-                                {formatDeliveryTime(option.delivery_time, option.company, option.id)}
-                              </p>
-                            </label>
-                            <span className={`shrink-0 self-start font-bold whitespace-nowrap ${isFree ? 'text-emerald-600' : ''}`}>
-                              {isFree ? 'Grátis' : formatCurrency(price)}
-                            </span>
-                          </div>
+                  <OpcoesFrete
+                    shippingOptions={shippingOptions}
+                    selectedShipping={selectedShipping}
+                    handleShippingChange={handleShippingChange}
+                    formatDeliveryTime={formatDeliveryTime}
+                  />
 
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {activePaymentProvider !== 'infinitepay' && (
-                    <>
-                      <Separator />
-
-                      {/* Forma de Pagamento */}
-                      <div className="p-4 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg">
-                        <h4 className="font-medium mb-3 flex items-center gap-2">
-                          <CreditCard className="h-4 w-4 text-blue-600" />
-                          Forma de Pagamento
-                        </h4>
-                        <div className="space-y-2">
-                          {acceptPix && (
-                            <div 
-                              className={`flex items-center justify-between p-3 border-2 rounded-lg cursor-pointer transition-all ${
-                                paymentMethod === 'pix' 
-                                  ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20' 
-                                  : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
-                              }`}
-                              onClick={() => setPaymentMethod('pix')}
-                            >
-                              <div className="flex items-center gap-3">
-                                <input type="radio" checked={paymentMethod === 'pix'} onChange={() => setPaymentMethod('pix')} className="w-4 h-4" />
-                                <div>
-                                  <span className="font-medium">PIX</span>
-                                  {pixDiscountLoading ? (
-                                    <Badge variant="secondary" className="ml-2 text-xs">Carregando…</Badge>
-                                  ) : effectivePixPercent > 0 ? (
-                                    <Badge className="ml-2 bg-emerald-500 text-white text-xs">{effectivePixPercent}% OFF</Badge>
-                                  ) : null}
-                                </div>
-                              </div>
-                              {currentPixDiscount > 0 && (
-                                <span className="text-emerald-600 font-semibold text-sm">- {formatCurrency(currentPixDiscount)}</span>
-                              )}
-                            </div>
-                          )}
-                          {acceptCard && (
-                            <div 
-                              className={`flex items-center justify-between p-3 border-2 rounded-lg cursor-pointer transition-all ${
-                                paymentMethod === 'card' 
-                                  ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20' 
-                                  : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
-                              }`}
-                              onClick={() => setPaymentMethod('card')}
-                            >
-                              <div className="flex items-center gap-3">
-                                <input type="radio" checked={paymentMethod === 'card'} onChange={() => setPaymentMethod('card')} className="w-4 h-4" />
-                                <span className="font-medium">Cartão de Crédito</span>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                  {showPayOnPickup && (
-                    <>
-                      <Separator />
-                      <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg">
-                        <h4 className="font-medium mb-3 flex items-center gap-2">
-                          <Store className="h-4 w-4 text-amber-600" />
-                          Pagamento na loja
-                        </h4>
-                        <div
-                          className={`flex items-center justify-between p-3 border-2 rounded-lg cursor-pointer transition-all ${
-                            paymentMethod === 'pay_on_pickup'
-                              ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
-                              : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
-                          }`}
-                          onClick={() => setPaymentMethod((m) => (m === 'pay_on_pickup' ? (acceptPix ? 'pix' : 'card') : 'pay_on_pickup'))}
-                        >
-                          <div className="flex items-center gap-3">
-                            <input
-                              type="checkbox"
-                              checked={paymentMethod === 'pay_on_pickup'}
-                              onChange={() => setPaymentMethod((m) => (m === 'pay_on_pickup' ? (acceptPix ? 'pix' : 'card') : 'pay_on_pickup'))}
-                              onClick={(e) => e.stopPropagation()}
-                              className="w-4 h-4"
-                              aria-label="Pagar na retirada"
-                            />
-                            <div>
-                              <span className="font-medium">Pagar na Retirada</span>
-                              <p className="text-xs text-muted-foreground">Você paga na loja na hora de retirar o pedido.</p>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  )}
+                  <FormaPagamento
+                    activePaymentProvider={activePaymentProvider}
+                    acceptPix={acceptPix}
+                    acceptCard={acceptCard}
+                    paymentMethod={paymentMethod}
+                    setPaymentMethod={setPaymentMethod}
+                    pixDiscountLoading={pixDiscountLoading}
+                    effectivePixPercent={effectivePixPercent}
+                    currentPixDiscount={currentPixDiscount}
+                    showPayOnPickup={showPayOnPickup}
+                  />
                   <Separator />
 
                   {/* Cupom de Desconto ou Brinde */}
@@ -2416,63 +2074,21 @@ const PublicCheckout = () => {
                   <Separator />
 
                   {/* Resumo */}
-                  <div className="space-y-3">
-                    <div className="flex justify-between items-center">
-                      <span className="text-muted-foreground">Subtotal ({allSelectedItems.length} itens):</span>
-                      <span>{formatCurrency(combinedSubtotal)}</span>
-                    </div>
-
-                    {pixDiscountLoading && paymentMethod === 'pix' ? (
-                      <div className="flex justify-between items-center text-emerald-600/70">
-                        <span>Desconto PIX:</span>
-                        <span className="inline-flex items-center gap-1 text-xs">
-                          <Loader2 className="h-3 w-3 animate-spin" /> calculando…
-                        </span>
-                      </div>
-                    ) : currentPixDiscount > 0 ? (
-                      <div className="flex justify-between items-center text-emerald-600">
-                        <span>Desconto PIX ({effectivePixPercent}%):</span>
-                        <span>- {formatCurrency(currentPixDiscount)}</span>
-                      </div>
-                    ) : null}
-                    
-                    {selectedShipping !== 'retirada' && (
-                      <div className="flex justify-between items-center">
-                        <span className="text-muted-foreground">Frete:</span>
-                        <span>{formatCurrency(parseFloat(shippingOptions.find(opt => opt.id === selectedShipping)?.custom_price || '0'))}</span>
-                      </div>
-                    )}
-                    
-                    {couponDiscount > 0 && (
-                      <div className="flex justify-between items-center text-green-600">
-                        <span>Desconto Cupom:</span>
-                        <span>- {formatCurrency(couponDiscount)}</span>
-                      </div>
-                    )}
-
-                    {bogoDiscount > 0 && (
-                      <div className="space-y-1">
-                        {bogo.lines.map((l, i) => (
-                          <div key={i} className="flex justify-between items-center text-purple-600">
-                            <span className="flex items-center gap-1">
-                              <Gift className="h-4 w-4" /> {l.name}:
-                            </span>
-                            <span>- {formatCurrency(l.discount)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <Separator />
-                    
-                    <div className="flex justify-between items-center text-xl font-bold">
-                      <span>Total:</span>
-                      <span className="text-green-600 inline-flex items-center gap-2">
-                        {resumoCarregando && !resumoValido && <Loader2 className="h-4 w-4 animate-spin" />}
-                        {formatCurrency(totalNaTela)}
-                      </span>
-                    </div>
-                  </div>
+                  <ResumoValores
+                    quantidadeItens={allSelectedItems.length}
+                    combinedSubtotal={combinedSubtotal}
+                    pixDiscountLoading={pixDiscountLoading}
+                    paymentMethod={paymentMethod}
+                    currentPixDiscount={currentPixDiscount}
+                    effectivePixPercent={effectivePixPercent}
+                    selectedShipping={selectedShipping}
+                    shippingOptions={shippingOptions}
+                    couponDiscount={couponDiscount}
+                    bogoDiscount={bogoDiscount}
+                    bogo={bogo}
+                    carregandoTotal={!!(resumoCarregando && !resumoValido)}
+                    totalNaTela={totalNaTela}
+                  />
 
                   {paymentError && (
                     <Alert variant="destructive">
@@ -2500,174 +2116,17 @@ const PublicCheckout = () => {
         )}
 
         {/* Histórico de Pedidos Pagos - Card com busca separada */}
-        <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
-          <CardHeader className="bg-gradient-to-r from-blue-500/10 to-indigo-500/10 border-b border-slate-100 dark:border-slate-700/50 pb-5">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-500/10 rounded-lg">
-                <History className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-              </div>
-              <div>
-                <CardTitle className={`text-lg ${isAmarTheme ? 'text-pink-500' : ''}`}>Histórico de Pedidos</CardTitle>
-                <CardDescription className={`mt-1 ${isAmarTheme ? 'text-pink-500' : ''}`}>Visualize pedidos já finalizados</CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="p-6 space-y-4">
-            <div className="flex gap-3">
-              <div className="relative flex-1">
-                <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="(31) 99999-9999"
-                  value={historyPhone}
-                  onChange={(e) => handlePhoneChange(e.target.value, setHistoryPhone)}
-                  onKeyPress={(e) => e.key === 'Enter' && searchPaidOrdersHistory()}
-                  className="pl-10 h-12 text-base border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-blue-500/20"
-                />
-              </div>
-              <Button 
-                onClick={searchPaidOrdersHistory} 
-                disabled={loadingHistory} 
-                className="h-12 px-6 bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white shadow-lg shadow-blue-500/25 transition-all duration-200"
-              >
-                {loadingHistory ? <Loader2 className="h-5 w-5 animate-spin" /> : <Search className="h-5 w-5" />}
-                <span className="ml-2 font-medium">Buscar</span>
-              </Button>
-            </div>
-
-            {historySearched && (
-              loadingHistory ? (
-                <div className="flex flex-col items-center justify-center py-10">
-                  <Loader2 className="h-8 w-8 animate-spin text-blue-500 mb-3" />
-                  <p className="text-muted-foreground">Buscando histórico...</p>
-                </div>
-              ) : paidOrders.length === 0 ? (
-                <div className="text-center py-10 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
-                  <History className="h-12 w-12 mx-auto text-slate-300 dark:text-slate-600 mb-3" />
-                  <p className="text-muted-foreground font-medium">Nenhum pedido encontrado</p>
-                  <p className="text-sm text-muted-foreground/70 mt-1">Não há pedidos pagos para este telefone</p>
-                </div>
-              ) : (
-                <div className="space-y-4 mt-4">
-                  {paidOrders.map((order) => (
-                    <div key={order.id} className="group bg-gradient-to-r from-slate-50 to-slate-100/50 dark:from-slate-800 dark:to-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-5 hover:shadow-lg hover:border-blue-200 dark:hover:border-blue-800 transition-all duration-200">
-                      <div className="flex justify-between items-start">
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <Badge variant="secondary" className="bg-slate-200 dark:bg-slate-700 font-medium">
-                              Pedido #{order.id}
-                            </Badge>
-                            {(() => {
-                              const hasTracking = !!(order.melhor_envio_tracking_code && order.melhor_envio_tracking_code.trim());
-                              if (order.is_cancelled) {
-                                return <Badge className="bg-gradient-to-r from-red-500 to-rose-500 text-white border-0">✕ Cancelado</Badge>;
-                              }
-                              if (order.is_paid && (order.order_status === 'enviado' || hasTracking)) {
-                                return <Badge className="bg-gradient-to-r from-blue-500 to-indigo-500 text-white border-0">🚚 Enviado</Badge>;
-                              }
-                              if (order.is_paid && order.order_status === 'em_separacao') {
-                                return <Badge className="bg-gradient-to-r from-amber-500 to-yellow-500 text-white border-0">📦 Em Separação</Badge>;
-                              }
-                              if (order.is_paid && order.order_status === 'envio_pendente') {
-                                return <Badge className="bg-gradient-to-r from-orange-500 to-amber-500 text-white border-0">⏱ Envio Pendente</Badge>;
-                              }
-                              if (order.is_paid && order.order_status === 'liberado_retirada') {
-                                return <Badge className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0">🏬 Liberado p/ Retirada</Badge>;
-                              }
-                              if (isPickupAwaitingPayment(order)) {
-                                return <Badge className="bg-[#fef9c3] text-[#dc2626] ring-2 ring-[#eab308] hover:bg-[#fef9c3] border-0">✓ Pago</Badge>;
-                              }
-                              if (order.is_paid) {
-                                return <Badge className="bg-gradient-to-r from-green-500 to-emerald-500 text-white border-0">✓ Pago</Badge>;
-                              }
-                              return <Badge className="bg-gradient-to-r from-amber-500 to-orange-500 text-white border-0">⏳ Pendente</Badge>;
-                            })()}
-                          </div>
-                          <p className="text-sm text-muted-foreground">
-                            {formatBrasiliaDateLong(order.event_date)} • {order.event_type}
-                          </p>
-                          <p className="text-sm text-muted-foreground">
-                            {order.items.length} {order.items.length === 1 ? 'produto' : 'produtos'}
-                          </p>
-                          {isPickupAwaitingPayment(order) && (
-                            <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
-                              Pagar na retirada: o pagamento deverá ser concluído na loja.
-                            </p>
-                          )}
-                          {order.melhor_envio_tracking_code && (
-                            <div className="flex items-center gap-2 flex-wrap pt-1">
-                              <Badge variant="outline" className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-mono text-xs">
-                                📦 Rastreio: {order.melhor_envio_tracking_code}
-                              </Badge>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-6 px-2 text-xs"
-                                onClick={() => {
-                                  navigator.clipboard?.writeText(order.melhor_envio_tracking_code || '');
-                                  toast({ title: 'Código copiado!' });
-                                }}
-                              >
-                                Copiar
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                        <div className="text-right space-y-2">
-                          <div className="text-xl font-bold text-green-600 dark:text-green-400">
-                            {formatCurrency(order.total_amount)}
-                          </div>
-                          <Button 
-                            variant="outline" 
-                            size="sm"
-                            className="border-slate-200 dark:border-slate-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
-                            onClick={() => setSelectedHistoryOrder(
-                              selectedHistoryOrder?.id === order.id ? null : order
-                            )}
-                          >
-                            <Eye className="h-4 w-4 mr-1.5" />
-                            {selectedHistoryOrder?.id === order.id ? 'Ocultar' : 'Detalhes'}
-                          </Button>
-                        </div>
-                      </div>
-                      
-                      {/* Detalhes expandidos */}
-                      {selectedHistoryOrder?.id === order.id && (
-                        <div className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-700 space-y-3 animate-fade-in">
-                          {order.items.map((item) => (
-                            <div key={item.id} className="flex items-center justify-between p-4 bg-white dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-700">
-                              <div className="flex items-center gap-4">
-                                {item.image_url && (
-                                  <ZoomableImage src={item.image_url} alt={item.product_name} className="h-14 w-14" containerClassName="h-14 w-14 rounded-lg shadow-sm" />
-                                )}
-                                <div>
-                                  <p className="font-semibold">{item.product_name}</p>
-                                  <p className="text-sm text-muted-foreground">
-                                    {item.product_code} • Quantidade: {item.qty}
-                                    {(item.color || item.size) && (
-                                      <> • {item.color && `Cor: ${item.color}`}{item.color && item.size && ' | '}{item.size && `Tam: ${item.size}`}</>
-                                    )}
-                                  </p>
-                                </div>
-                              </div>
-                              <span className="font-bold text-lg">{formatCurrency(item.unit_price * item.qty)}</span>
-                            </div>
-                          ))}
-                          <div className="flex justify-end pt-3">
-                            <div className="bg-green-50 dark:bg-green-900/20 px-5 py-3 rounded-xl border border-green-200 dark:border-green-800">
-                              <span className="text-sm text-green-600 dark:text-green-400 mr-2">Total pago:</span>
-                              <span className="font-bold text-xl text-green-700 dark:text-green-300">{formatCurrency(order.total_amount)}</span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )
-            )}
-          </CardContent>
-        </Card>
+        <HistoricoPedidosCard
+          isAmarTheme={isAmarTheme}
+          historyPhone={historyPhone}
+          onHistoryPhoneChange={(v) => handlePhoneChange(v, setHistoryPhone)}
+          searchPaidOrdersHistory={searchPaidOrdersHistory}
+          loadingHistory={loadingHistory}
+          historySearched={historySearched}
+          paidOrders={paidOrders}
+          selectedHistoryOrder={selectedHistoryOrder}
+          setSelectedHistoryOrder={setSelectedHistoryOrder}
+        />
 
         {/* Footer */}
         <div className="text-center pt-6 pb-4">
