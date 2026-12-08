@@ -7,7 +7,7 @@
 //   npm run capturar   → grava as capturas de referência em referencia/
 //   npm run comparar   → tira as capturas de novo e compara pixel a pixel com referencia/ (diferenças em diferencas/)
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -157,8 +157,9 @@ async function esperarServidor() {
 
 async function main() {
   if (COMPARAR && !existsSync(REF)) throw new Error('sem capturas de referência: rode "npm run capturar" antes de mexer');
-  rmSync(NOVAS, { recursive: true, force: true });
+  // apaga só as capturas da Loja da Live (a pasta também guarda as do checkout)
   mkdirSync(NOVAS, { recursive: true });
+  for (const f of readdirSync(NOVAS)) if (/^(celular|computador)-/.test(f)) rmSync(path.join(NOVAS, f));
   if (COMPARAR) { rmSync(DIF, { recursive: true, force: true }); mkdirSync(DIF, { recursive: true }); }
 
   const vite = spawn('npx', ['vite', '--port', String(PORTA), '--strictPort', '--host', '127.0.0.1'], { cwd: RAIZ, stdio: 'ignore', detached: true });
