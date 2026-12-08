@@ -17,17 +17,17 @@ import pixelmatch from 'pixelmatch';
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(AQUI, '../..');
 const COMPARAR = process.argv.includes('--comparar');
-const PORTA = 5198;
-const BASE_URL = `http://localhost:${PORTA}`;
+export const PORTA = 5198;
+export const BASE_URL = `http://localhost:${PORTA}`;
 const REF = path.join(AQUI, 'referencia');
 const NOVAS = path.join(AQUI, COMPARAR ? 'atuais' : 'referencia');
 const DIF = path.join(AQUI, 'diferencas');
 const AGORA = new Date('2026-11-21T19:00:00-03:00');
 
 // ------------------------------------------------------------------ dados fixos (fictícios)
-const TENANT = { id: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'Loja Exemplo', slug: 'exemplo', logo_url: null, primary_color: '#7c3aed', is_active: true, pay_on_pickup_enabled: true };
+export const TENANT = { id: 'aaaaaaaa-0000-4000-8000-00000000000a', name: 'Loja Exemplo', slug: 'exemplo', logo_url: null, primary_color: '#7c3aed', is_active: true, pay_on_pickup_enabled: true };
 const item = (id, code, name, qty, price, extra = {}) => ({ id, product_name: name, product_code: code, qty, unit_price: price, image_url: null, category_id: null, ...extra });
-const PEDIDOS = [
+export const PEDIDOS = [
   { id: 5001, customer_phone: '11900000000', customer_name: 'Cliente Exemplo', event_type: 'LIVE', event_date: '2026-11-20', created_at: '2026-11-20T21:00:00Z', total_amount: 139.8, is_paid: false, is_cancelled: false, payment_method: null, payment_link: null, cart_id: 1,
     items: [item(1, 'C101', 'Colar Aurora Dourado', 1, 89.9, { color: 'Dourado' }), item(2, 'C102', 'Brinco Gota Cristal', 1, 49.9)] },
   { id: 5002, customer_phone: '11900000000', customer_name: 'Cliente Exemplo', event_type: 'BAZAR', event_date: '2026-11-18', created_at: '2026-11-18T15:00:00Z', total_amount: 199.5, is_paid: false, is_cancelled: false, payment_method: null, payment_link: null, cart_id: 2,
@@ -58,16 +58,33 @@ function respostaFuncao(nome) {
   return {};
 }
 
-async function simularServidor(page) {
+export async function simularServidor(page, registrar = null, extras = {}) {
   await page.route('**/*', async (route) => {
     const req = route.request();
     const url = req.url();
     if (url.startsWith(BASE_URL)) return route.continue();
     const json = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
     const fn = url.match(/\/functions\/v1\/([^/?]+)/);
-    if (fn) return json(respostaFuncao(fn[1]));
+    if (fn) {
+      let corpo = null; try { corpo = req.postDataJSON(); } catch { corpo = req.postData(); }
+      registrar?.({ tipo: 'funcao', nome: fn[1], corpo });
+      const r = extras.funcao?.(fn[1], corpo);
+      return json(r !== undefined ? r : respostaFuncao(fn[1]));
+    }
     if (url.includes('/rest/v1/rpc/')) return json(null);
     const tab = url.match(/\/rest\/v1\/([^/?]+)/);
+    if (tab && req.method() !== 'GET') {
+      let corpo = null; try { corpo = req.postDataJSON(); } catch { corpo = req.postData(); }
+      registrar?.({ tipo: 'gravacao', metodo: req.method(), tabela: tab[1], filtro: new URL(url).search, corpo });
+      return json([]);
+    }
+    if (tab && extras.tabela) {
+      const r = extras.tabela(tab[1], new URL(url));
+      if (r !== undefined) {
+        const umSo = (req.headers()['accept'] || '').includes('vnd.pgrst.object');
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(umSo ? r : (r === null ? [] : [r])) });
+      }
+    }
     if (tab) {
       const umSo = (req.headers()['accept'] || '').includes('vnd.pgrst.object');
       const dado = TABELAS[tab[1]];
@@ -183,4 +200,4 @@ async function main() {
   if (resultado.some((r) => r.diferentes !== 0)) { console.log(`\nveja as diferenças marcadas em ${DIF}`); process.exitCode = 1; }
 }
 
-main().catch((e) => { console.error(e); process.exitCode = 1; });
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(e); process.exitCode = 1; });
