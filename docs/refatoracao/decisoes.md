@@ -320,3 +320,11 @@ Aprovado pelo Rafael: corrigir A e B, promoção passa a valer na Loja da Live (
 - Vitrine: uma linha "nome da promoção" no resumo só quando há desconto; total, economia, barra e roleta incluem a promoção.
   Sem promoção ligada, as 10 telas de referência ficaram idênticas.
 - Testes: `tests/live-promocao.test.mjs` (roda a live-shop com banco falso).
+
+## WhatsApp sem a Evolution (08/12/2026)
+
+- Nenhuma loja usa Evolution nem Baileys (21 lojas na UazAPI, 1 na Z-API: Elos). O `_shared/evolution-api.ts` era só um adaptador com nome antigo que mandava tudo pela UazAPI.
+- As 6 funções de WhatsApp (item adicionado, pedido pago, produto cancelado, Fluxo de Envio, envio de produtos nos grupos e o webhook) passaram a chamar `_shared/uazapi-api.ts` direto, com a conexão como `{ url, token }` (antes era a string "url|token").
+- Apagados do código: `_shared/evolution-api.ts` e a função `evolution-instance-manager` (sem chamadas). A função publicada no Supabase sai no lote de limpeza de 14/12.
+- Teste: `tests/whatsapp-sem-evolution.test.mjs` roda a versão antiga e a nova com 15 situações e compara cada chamada à UazAPI, gravação no banco e resposta: tudo idêntico.
+- Z-API continua (Elos). Quando a Elos for para a UazAPI, dá para tirar a Z-API das funções de envio.

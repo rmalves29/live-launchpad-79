@@ -49,7 +49,7 @@ já existe. As regras que valem para qualquer mudança estão em `AGENTS.md` (se
 | Mensagens automáticas de pedido | `zapi-send-item-added` (com a pausa anti-bloqueio de 30 min), `zapi-send-paid-order`, `zapi-send-product-canceled`, `zapi-send-tracking` |
 | Mensagem avulsa | `zapi-send-message`, `zapi-proxy` |
 | Recebimento | `uazapi-webhook` → `zapi-webhook` |
-| Conexões (QR Code) | `uazapi-instance-manager`, `fluxo-ensure-whatsapp`, `evolution-instance-manager` (legado) |
+| Conexões (QR Code) | `uazapi-instance-manager`, `fluxo-ensure-whatsapp` |
 | API Oficial da Meta | `whatsapp-official-*` |
 | Cobrança por WhatsApp | `cobranca-process` |
 | Push no navegador | `push-*` |

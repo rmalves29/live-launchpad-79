@@ -40,3 +40,4 @@ supabase/functions/__zapi_webhook_antes/
 tests/visual/node_modules/
 tests/visual/atuais/
 tests/visual/diferencas/
+tests/visual/simulacao/

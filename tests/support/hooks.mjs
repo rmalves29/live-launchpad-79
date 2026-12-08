@@ -22,6 +22,7 @@ export async function resolve(specifier, context, nextResolve) {
   if (/(^https:\/\/esm\.sh\/|^npm:|^jsr:)@supabase\/supabase-js/.test(specifier)) return stub('supabase-js.mjs');
   if (specifier === '@/integrations/supabase/client') return stub('supabase-client.mjs');
   if (specifier === 'react') return stub('react.mjs');
+  if (/edge-runtime\.d\.ts$/.test(specifier)) return stub('vazio.mjs');
   if (specifier.startsWith('https:') || specifier.startsWith('npm:') || specifier.startsWith('jsr:')) {
     throw new Error(`[tests] importação externa sem substituto de teste: ${specifier}`);
   }

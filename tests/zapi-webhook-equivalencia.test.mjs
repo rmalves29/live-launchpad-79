@@ -10,14 +10,18 @@ import { loadEdgeFunction, silenceLogs } from './support/edge.mjs';
 
 const ROOT = path.resolve(fileURLToPath(import.meta.url), '../..');
 const DIR_ANTIGO = path.join(ROOT, 'supabase/functions/__zapi_webhook_antes');
+const DIR_EVOLUTION = path.join(ROOT, 'supabase/functions/__evolution_antes_wh');
 const LOJA = '44444444-4444-4444-8444-444444444444';
 let restore;
 before(() => {
   restore = silenceLogs();
   mkdirSync(DIR_ANTIGO, { recursive: true });
   copyFileSync(path.join(ROOT, 'tests/fixtures/zapi-webhook-antes.ts.txt'), path.join(DIR_ANTIGO, 'index.ts'));
+  // a versão antiga usava o adaptador _shared/evolution-api.ts (apagado em 08/12/2026): vai uma cópia junto
+  mkdirSync(DIR_EVOLUTION, { recursive: true });
+  copyFileSync(path.join(ROOT, 'tests/fixtures/whatsapp-antes/evolution-api.ts.txt'), path.join(DIR_EVOLUTION, 'evolution-api.ts'));
 });
-after(() => { restore(); rmSync(DIR_ANTIGO, { recursive: true, force: true }); });
+after(() => { restore(); rmSync(DIR_ANTIGO, { recursive: true, force: true }); rmSync(DIR_EVOLUTION, { recursive: true, force: true }); });
 
 const tabelas = (estoque = 5) => ({
   tenants: [{ id: LOJA, slug: 'loja', name: 'Loja', is_active: true, waitlist_enabled: true }],
