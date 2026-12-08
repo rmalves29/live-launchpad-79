@@ -233,7 +233,7 @@ export default function MessageComposer() {
   const scheduledBatches = (() => {
     const map = new Map<string, { key: string; scheduled_at: string; text: string; type: string; step: number; delay: number; ids: string[]; groupIds: string[]; cards: number }>();
     for (const m of scheduledMsgs) {
-      const key = [m.scheduled_at, m.campaign_id || '', m.content_type, m.sequence_step || 1, (m.content_text || '').slice(0, 80)].join('|');
+      const key = [m.scheduled_at, m.campaign_id || '', m.content_type, m.sequence_step || 1, (m.content_text || '').slice(0, 80), JSON.stringify(parseCarouselCards(m.carousel_cards))].join('|');
       const b = map.get(key) || { key, scheduled_at: m.scheduled_at, text: m.content_text || '', type: m.content_type, step: m.sequence_step || 1, delay: m.delay_seconds || 0, ids: [], groupIds: [], cards: Array.isArray(m.carousel_cards) ? m.carousel_cards.length : 0 };
       b.ids.push(m.id);
       if (m.group_id) b.groupIds.push(m.group_id);
