@@ -328,3 +328,9 @@ Aprovado pelo Rafael: corrigir A e B, promoção passa a valer na Loja da Live (
 - Apagados do código: `_shared/evolution-api.ts` e a função `evolution-instance-manager` (sem chamadas). A função publicada no Supabase sai no lote de limpeza de 14/12.
 - Teste: `tests/whatsapp-sem-evolution.test.mjs` roda a versão antiga e a nova com 15 situações e compara cada chamada à UazAPI, gravação no banco e resposta: tudo idêntico.
 - Z-API continua (Elos). Quando a Elos for para a UazAPI, dá para tirar a Z-API das funções de envio.
+
+## Fluxo de Envio: envio nos grupos protegido (08/12/2026)
+
+- A `fe-send-message` não conferia quem chamava: com o endereço dava para mandar mensagem nos grupos de qualquer loja.
+- Agora usa `_shared/auth-guard.ts` (`authorizeTenantCaller`): passa a tela do Fluxo de Envio (usuário logado da loja, equipe da loja ou super admin) e o agendador `fe-process-scheduled` (chave de serviço). O resto recebe 401/403 sem enviar nada.
+- Teste: `tests/fe-send-message-acesso.test.mjs` (sem login, chave pública, token inventado e outra loja são recusados; loja, equipe, super admin e agendador mandam).

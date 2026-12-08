@@ -35,7 +35,7 @@ function matches(row, filters) {
   });
 }
 
-export function createFakeSupabase({ tables = {}, rpc = {}, functions = {}, failReads = [] } = {}) {
+export function createFakeSupabase({ tables = {}, rpc = {}, functions = {}, failReads = [], users = {} } = {}) {
   const db = Object.fromEntries(Object.entries(tables).map(([k, rows]) => [k, clone(rows)]));
   const log = { reads: [], writes: [], rpc: [], invokes: [] };
   let nextId = 1000;
@@ -135,7 +135,8 @@ export function createFakeSupabase({ tables = {}, rpc = {}, functions = {}, fail
         return handler ? { data: await handler(opts.body, db), error: null } : { data: { success: true }, error: null };
       },
     },
-    auth: { async getUser() { return { data: { user: null }, error: null }; } },
+    // users: { '<token>': { id } } — token de sessão válido vira usuário logado; o resto é "não autenticado"
+    auth: { async getUser(token) { const u = token ? users[token] : null; return u ? { data: { user: u }, error: null } : { data: { user: null }, error: { message: 'invalid token' } }; } },
     channel() { return { on() { return this; }, subscribe() { return this; } }; },
     removeChannel() {},
   };

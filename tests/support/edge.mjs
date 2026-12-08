@@ -17,8 +17,8 @@ function installFastTimers() {
   globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 50 ? 0 : ms, ...args);
 }
 
-export async function loadEdgeFunction(name, { tables, rpc, functions, failReads, env = {}, fetchHandler, fast = true } = {}) {
-  const sb = createFakeSupabase({ tables, rpc, functions, failReads });
+export async function loadEdgeFunction(name, { tables, rpc, functions, failReads, users, env = {}, fetchHandler, fast = true } = {}) {
+  const sb = createFakeSupabase({ tables, rpc, functions, failReads, users });
   const calls = [];
   const fullEnv = { SUPABASE_URL: 'https://teste.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role-teste', ...env };
 
