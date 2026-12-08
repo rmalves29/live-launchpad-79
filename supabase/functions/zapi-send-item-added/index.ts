@@ -11,12 +11,12 @@ import {
   simulateTyping,
 } from "../_shared/anti-block-delay.ts";
 import {
-  sendText as evoSendText,
-  sendButton as evoSendButton,
+  sendText as uazSendText,
+  sendButton as uazSendButton,
   sendPresenceAvailable,
-  sendPresenceComposing,
-  calcTypingDuration,
-} from "../_shared/evolution-api.ts";
+  runTypingSegments,
+  type UazapiConfig,
+} from "../_shared/uazapi-api.ts";
 import { tryPushBeforeWhatsApp } from "../_shared/push-fallback.ts";
 import {
   checkConsent,
@@ -146,8 +146,8 @@ async function getCredentials(supabase: any, tenantId: string, sourceInstanceId?
   };
 
   if (provider === "uazapi") {
-    if (!((integration.uazapi_url && integration.uazapi_token) ? (integration.uazapi_url + "|" + integration.uazapi_token) : null)) return null;
-    return { provider: "uazapi" as const, instanceName: ((integration.uazapi_url && integration.uazapi_token) ? (integration.uazapi_url + "|" + integration.uazapi_token) : null), ...commonFields };
+    if (!integration.uazapi_url || !integration.uazapi_token) return null;
+    return { provider: "uazapi" as const, uaz: { url: integration.uazapi_url, token: integration.uazapi_token } as UazapiConfig, ...commonFields };
   }
 
   if (!integration.zapi_instance_id || !integration.zapi_token) return null;
@@ -580,18 +580,18 @@ serve(async (req) => {
       let zapiMessageId: string | null = null;
 
       if (provider === "uazapi") {
-        const instanceName = (credentials as any).instanceName;
-        await sendPresenceAvailable(instanceName, formattedPhone);
-        await (await import("../_shared/evolution-api.ts")).runTypingSegments(instanceName, formattedPhone, message.length);
+        const uaz = (credentials as any).uaz as UazapiConfig;
+        await sendPresenceAvailable(uaz, formattedPhone);
+        await runTypingSegments(uaz, formattedPhone, message.length);
 
         const shouldUseButton = useButton && resolvedButtonUrl;
         let result = shouldUseButton
-          ? await evoSendButton(instanceName, formattedPhone, message, (credentials as any).buttonLabel || "Pagar Agora", resolvedButtonUrl!)
-          : await evoSendText(instanceName, formattedPhone, message);
+          ? await uazSendButton(uaz, formattedPhone, message, (credentials as any).buttonLabel || "Pagar Agora", resolvedButtonUrl!)
+          : await uazSendText(uaz, formattedPhone, message);
         if (shouldUseButton && !result.success) {
           console.warn("[zapi-send-item-added] uazapi sendButton falhou; tentando fallback texto+link:", result.error);
           const fallbackMessage = message.includes(resolvedButtonUrl!) ? message : `${message}\n\n🔗 ${resolvedButtonUrl}`;
-          result = await evoSendText(instanceName, formattedPhone, fallbackMessage);
+          result = await uazSendText(uaz, formattedPhone, fallbackMessage);
         }
         sendOk = result.success;
         zapiMessageId = result.messageId || null;

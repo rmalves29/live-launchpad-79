@@ -2,15 +2,14 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { simulateTyping, addMessageVariation } from "../_shared/anti-block-delay.ts";
 import {
-  sendText as evoSendText,
-  sendImage as evoSendImage,
-  sendImageByUrl as evoSendImageByUrl,
-  sendPresenceAvailable as evoSendPresenceAvailable,
-  sendPresenceComposing as evoSendPresenceComposing,
-  calcTypingDuration as evoCalcTypingDuration,
-  sendReaction as evoSendReaction,
-  getRandomReactionEmoji as evoGetRandomReactionEmoji,
-} from "../_shared/evolution-api.ts";
+  sendText as uazSendText,
+  sendImage as uazSendImage,
+  sendPresenceAvailable as uazSendPresenceAvailable,
+  sendReaction as uazSendReaction,
+  getRandomReactionEmoji,
+  runTypingSegments,
+  type UazapiConfig,
+} from "../_shared/uazapi-api.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -202,8 +201,8 @@ async function getCredentials(supabase: any, tenantId: string) {
   const provider = data.provider || "zapi";
 
   if (provider === "uazapi") {
-    if (!((data.uazapi_url && data.uazapi_token) ? (data.uazapi_url + "|" + data.uazapi_token) : null)) return null;
-    return { provider: "uazapi" as const, instanceName: ((data.uazapi_url && data.uazapi_token) ? (data.uazapi_url + "|" + data.uazapi_token) : null) };
+    if (!data.uazapi_url || !data.uazapi_token) return null;
+    return { provider: "uazapi" as const, uaz: { url: data.uazapi_url, token: data.uazapi_token } as UazapiConfig };
   }
 
   if (!data.zapi_instance_id || !data.zapi_token) return null;
@@ -268,30 +267,31 @@ async function sendGroupMessageZapi(
 }
 
 async function sendGroupMessageUazapi(
-  instanceName: string,
+  uaz: UazapiConfig,
   groupId: string,
   message: string,
   imageUrl?: string,
   lastMessageId?: string | null,
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const evoGroupId = groupId.includes("@g.us")
+    const jid = groupId.includes("@g.us")
       ? groupId
       : groupId.replace(/-group$/i, "") + "@g.us";
 
-    await evoSendPresenceAvailable(instanceName, evoGroupId);
+    await uazSendPresenceAvailable(uaz, jid);
     await sleep(1500 + Math.random() * 1500);
 
     if (lastMessageId) {
       try {
-        await evoSendReaction(instanceName, evoGroupId, lastMessageId, evoGetRandomReactionEmoji());
+        const r = await uazSendReaction(uaz, jid, lastMessageId, getRandomReactionEmoji());
+        if (!r.success) console.warn(`[sendflow-process] uazapi reaction falhou: ${r.error}`);
         await sleep(600 + Math.random() * 600);
       } catch (reactionError: any) {
-        console.warn(`[sendflow-process] uazapi reaction skipped for ${evoGroupId}: ${reactionError?.message || reactionError}`);
+        console.warn(`[sendflow-process] uazapi reaction skipped for ${jid}: ${reactionError?.message || reactionError}`);
       }
     }
 
-    await (await import("../_shared/evolution-api.ts")).runTypingSegments(instanceName, evoGroupId, message.length);
+    await runTypingSegments(uaz, jid, message.length);
 
     if (imageUrl) {
       // width sozinho faz o Supabase CORTAR as laterais (mantém a altura original).
@@ -301,20 +301,20 @@ async function sendGroupMessageUazapi(
         .replace(/\?.*$/, "") + "?width=800&height=800&resize=contain&quality=75";
 
       // Prefer URL mode for SendFlow groups: it keeps the Edge Function payload tiny and avoids base64 upload timeouts.
-      let imgResult = await evoSendImageByUrl(instanceName, evoGroupId, optimizedImageUrl, message);
+      let imgResult = await uazSendImage(uaz, jid, optimizedImageUrl, message);
       if (imgResult.success) return imgResult;
 
-      console.warn(`[sendflow-process] Evolution sendImageByUrl failed for ${evoGroupId}: ${imgResult.error}. Trying original URL.`);
-      imgResult = await evoSendImageByUrl(instanceName, evoGroupId, imageUrl, message);
+      console.warn(`[sendflow-process] uazapi sendImage failed for ${jid}: ${imgResult.error}. Trying original URL.`);
+      imgResult = await uazSendImage(uaz, jid, imageUrl, message);
       if (imgResult.success) return imgResult;
 
-      console.warn(`[sendflow-process] Evolution media failed for ${evoGroupId}; falling back to text-only. Error: ${imgResult.error}`);
-      const textResult = await evoSendText(instanceName, evoGroupId, message);
+      console.warn(`[sendflow-process] uazapi media failed for ${jid}; falling back to text-only. Error: ${imgResult.error}`);
+      const textResult = await uazSendText(uaz, jid, message);
       if (textResult.success) return textResult;
       return { success: false, error: imgResult.error || textResult.error };
     }
 
-    return await evoSendText(instanceName, evoGroupId, message);
+    return await uazSendText(uaz, jid, message);
   } catch (error: any) {
     return { success: false, error: error.message };
   }
@@ -676,7 +676,7 @@ async function processTaskQueue({
     let result: { success: boolean; error?: string };
     if (credentials.provider === "uazapi") {
       const lastMessageId = await getLatestGroupMessageId(task.group_name, task.group_id);
-      result = await sendGroupMessageUazapi(credentials.instanceName, task.group_id, message, product.image_url || undefined, lastMessageId);
+      result = await sendGroupMessageUazapi(credentials.uaz, task.group_id, message, product.image_url || undefined, lastMessageId);
     } else {
       result = await sendGroupMessageZapi(credentials, task.group_id, message, product.image_url || undefined);
     }

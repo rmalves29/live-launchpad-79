@@ -2,8 +2,7 @@ import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from "../_shared/purchase-limit.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { getGroupAdmins as evoGetGroupAdmins } from "../_shared/evolution-api.ts";
-import { getUazapiConfig, sendText as uazSendText, sendImage as uazSendImage } from "../_shared/uazapi-api.ts";
+import { getUazapiConfig, getGroupAdmins as uazGetGroupAdmins, sendText as uazSendText, sendImage as uazSendImage } from "../_shared/uazapi-api.ts";
 import { firstValidPhone, getBrasiliaDateISO, hashMessage, looksLikeBrazilianPhone, normalizeDigits, normalizeParticipantPhone, normalizePhone } from "../_shared/zapi-phone.ts";
 import { extractProductEntries, isProductBroadcastMessage } from "../_shared/live-comment-codes.ts";
  import { antiBlockDelay, logAntiBlockDelay, antiBlockDelayLive, addMessageVariation, getTypingDelay, simulateTyping } from "../_shared/anti-block-delay.ts";
@@ -668,8 +667,7 @@ serve(async (req) => {
           if (!myInteg || myInteg.provider !== 'uazapi' || !myInteg.uazapi_url || !myInteg.uazapi_token) return null;
 
           const groupJidFull = groupId.includes('@g.us') ? groupId : String(groupId).replace(/-group$/i, '') + '@g.us';
-          const instanceName = `${myInteg.uazapi_url}|${myInteg.uazapi_token}`;
-          const adminPhones = await evoGetGroupAdmins(instanceName, groupJidFull);
+          const adminPhones = await uazGetGroupAdmins({ url: myInteg.uazapi_url, token: myInteg.uazapi_token }, groupJidFull);
           if (!adminPhones.length) return null;
 
           const { data: candidates } = await supabase

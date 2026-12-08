@@ -9,11 +9,11 @@ import {
   simulateTyping,
 } from "../_shared/anti-block-delay.ts";
 import {
-  sendText as evoSendText,
+  sendText as uazSendText,
   sendPresenceAvailable,
-  sendPresenceComposing,
-  calcTypingDuration,
-} from "../_shared/evolution-api.ts";
+  runTypingSegments,
+  type UazapiConfig,
+} from "../_shared/uazapi-api.ts";
 import { tryPushBeforeWhatsApp } from "../_shared/push-fallback.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
@@ -53,8 +53,8 @@ async function getCredentials(supabase: any, tenantId: string) {
 
   const provider = data.provider || "zapi";
   if (provider === "uazapi") {
-    if (!((data.uazapi_url && data.uazapi_token) ? (data.uazapi_url + "|" + data.uazapi_token) : null)) return null;
-    return { provider: "uazapi" as const, instanceName: ((data.uazapi_url && data.uazapi_token) ? (data.uazapi_url + "|" + data.uazapi_token) : null), disabled: false };
+    if (!data.uazapi_url || !data.uazapi_token) return null;
+    return { provider: "uazapi" as const, uaz: { url: data.uazapi_url, token: data.uazapi_token } as UazapiConfig, disabled: false };
   }
   if (!data.zapi_instance_id || !data.zapi_token) return null;
   return {
@@ -188,9 +188,9 @@ serve(async (req) => {
     let zapiZaapId: string | null = null;
 
     if (credentials.provider === "uazapi") {
-      await sendPresenceAvailable(credentials.instanceName, formattedPhone);
-      await (await import("../_shared/evolution-api.ts")).runTypingSegments(credentials.instanceName, formattedPhone, message.length);
-      const result = await evoSendText(credentials.instanceName, formattedPhone, message);
+      await sendPresenceAvailable(credentials.uaz, formattedPhone);
+      await runTypingSegments(credentials.uaz, formattedPhone, message.length);
+      const result = await uazSendText(credentials.uaz, formattedPhone, message);
       sendOk = result.success;
     } else {
       await simulateTyping(credentials.instanceId, credentials.token, credentials.clientToken, formattedPhone, message.length, true);

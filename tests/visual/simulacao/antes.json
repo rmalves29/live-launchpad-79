@@ -1,0 +1,804 @@
+{
+  "pix_entrega_cupom_percentual": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "buscou pelo telefone",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "selecionou todos",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "abriu finalizar (frete calculado pelo CEP do cadastro)",
+        "avisos": [],
+        "total": "Total: R$ 322,33"
+      },
+      {
+        "tipo": "passo",
+        "acao": "escolheu Entrega padrão",
+        "avisos": [],
+        "total": "Total: R$ 338,23"
+      },
+      {
+        "tipo": "passo",
+        "acao": "aplicou cupom BEMVINDA (10%)",
+        "avisos": [
+          "Cupom Aplicado! Desconto de R$ 33,93 aplicado"
+        ],
+        "total": "Total: R$ 304,30"
+      },
+      {
+        "tipo": "gravacao",
+        "metodo": "PATCH",
+        "tabela": "coupons",
+        "filtro": "?id=eq.c1",
+        "corpo": {
+          "used_count": 4
+        }
+      },
+      {
+        "tipo": "funcao",
+        "nome": "create-payment",
+        "corpo": {
+          "order_ids": [
+            5001,
+            5002
+          ],
+          "order_id": 5001,
+          "cartItems": [
+            {
+              "product_name": "Colar Aurora Dourado",
+              "product_code": "C101",
+              "qty": 1,
+              "unit_price": 89.9
+            },
+            {
+              "product_name": "Brinco Gota Cristal",
+              "product_code": "C102",
+              "qty": 1,
+              "unit_price": 49.9
+            },
+            {
+              "product_name": "Pulseira Elos Finos",
+              "product_code": "C103",
+              "qty": 1,
+              "unit_price": 59.9
+            },
+            {
+              "product_name": "Anel Solitário Prata",
+              "product_code": "C104",
+              "qty": 2,
+              "unit_price": 39.9
+            },
+            {
+              "product_name": "Choker Pérolas",
+              "product_code": "C105",
+              "qty": 1,
+              "unit_price": 29.9
+            },
+            {
+              "product_name": "Tornozeleira Estrela",
+              "product_code": "C106",
+              "qty": 1,
+              "unit_price": 29.9
+            }
+          ],
+          "customerData": {
+            "name": "Cliente Exemplo",
+            "phone": "11900000000",
+            "cpf": "529.982.247-25",
+            "email": "cliente@exemplo.com"
+          },
+          "addressData": {
+            "cep": "01310100",
+            "street": "Avenida Paulista",
+            "number": "1000",
+            "complement": "Ap 1",
+            "neighborhood": "Bela Vista",
+            "city": "São Paulo",
+            "state": "SP"
+          },
+          "shippingCost": 15.9,
+          "shippingData": {
+            "service_id": "custom_1",
+            "service_name": "Entrega padrão",
+            "company_name": "Envio",
+            "provider": null,
+            "price": 15.9,
+            "delivery_time": "Chega em 5 a 8 dias úteis"
+          },
+          "total": "304.3",
+          "coupon_discount": 33.93,
+          "coupon_code": "BEMVINDA",
+          "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+          "tenant_slug": "exemplo",
+          "merge_observation": null,
+          "payment_method": "pix",
+          "pix_discount": 16.97
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "clicou em pagar",
+        "avisos": [],
+        "total": ""
+      }
+    ],
+    "resumoChamadas": [
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 0
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": "BEMVINDA",
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      }
+    ]
+  },
+  "cartao_entrega_cupom_fixo_trocado": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "buscou pelo telefone",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "selecionou todos",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "abriu finalizar (frete calculado pelo CEP do cadastro)",
+        "avisos": [],
+        "total": "Total: R$ 322,33"
+      },
+      {
+        "tipo": "passo",
+        "acao": "escolheu Entrega padrão",
+        "avisos": [],
+        "total": "Total: R$ 338,23"
+      },
+      {
+        "tipo": "passo",
+        "acao": "aplicou BEMVINDA",
+        "avisos": [
+          "Cupom Aplicado! Desconto de R$ 33,93 aplicado"
+        ],
+        "total": "Total: R$ 304,30"
+      },
+      {
+        "tipo": "passo",
+        "acao": "removeu o cupom",
+        "avisos": [
+          "Cupom Removido O cupom foi removido do pedido"
+        ],
+        "total": "Total: R$ 338,23"
+      },
+      {
+        "tipo": "passo",
+        "acao": "aplicou DEZREAIS (R$ 10)",
+        "avisos": [
+          "Cupom Aplicado! Desconto de R$ 10,00 aplicado"
+        ],
+        "total": "Total: R$ 328,23"
+      },
+      {
+        "tipo": "passo",
+        "acao": "escolheu cartão",
+        "avisos": [
+          "Cupom Aplicado! Desconto de R$ 10,00 aplicado"
+        ],
+        "total": "Total: R$ 345,20"
+      },
+      {
+        "tipo": "gravacao",
+        "metodo": "PATCH",
+        "tabela": "coupons",
+        "filtro": "?id=eq.c2",
+        "corpo": {
+          "used_count": 1
+        }
+      },
+      {
+        "tipo": "funcao",
+        "nome": "create-payment",
+        "corpo": {
+          "order_ids": [
+            5001,
+            5002
+          ],
+          "order_id": 5001,
+          "cartItems": [
+            {
+              "product_name": "Colar Aurora Dourado",
+              "product_code": "C101",
+              "qty": 1,
+              "unit_price": 89.9
+            },
+            {
+              "product_name": "Brinco Gota Cristal",
+              "product_code": "C102",
+              "qty": 1,
+              "unit_price": 49.9
+            },
+            {
+              "product_name": "Pulseira Elos Finos",
+              "product_code": "C103",
+              "qty": 1,
+              "unit_price": 59.9
+            },
+            {
+              "product_name": "Anel Solitário Prata",
+              "product_code": "C104",
+              "qty": 2,
+              "unit_price": 39.9
+            },
+            {
+              "product_name": "Choker Pérolas",
+              "product_code": "C105",
+              "qty": 1,
+              "unit_price": 29.9
+            },
+            {
+              "product_name": "Tornozeleira Estrela",
+              "product_code": "C106",
+              "qty": 1,
+              "unit_price": 29.9
+            }
+          ],
+          "customerData": {
+            "name": "Cliente Exemplo",
+            "phone": "11900000000",
+            "cpf": "529.982.247-25",
+            "email": "cliente@exemplo.com"
+          },
+          "addressData": {
+            "cep": "01310100",
+            "street": "Avenida Paulista",
+            "number": "1000",
+            "complement": "Ap 1",
+            "neighborhood": "Bela Vista",
+            "city": "São Paulo",
+            "state": "SP"
+          },
+          "shippingCost": 15.9,
+          "shippingData": {
+            "service_id": "custom_1",
+            "service_name": "Entrega padrão",
+            "company_name": "Envio",
+            "provider": null,
+            "price": 15.9,
+            "delivery_time": "Chega em 5 a 8 dias úteis"
+          },
+          "total": "345.2",
+          "coupon_discount": 10,
+          "coupon_code": "DEZREAIS",
+          "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+          "tenant_slug": "exemplo",
+          "merge_observation": null,
+          "payment_method": "card",
+          "pix_discount": 0
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "clicou em pagar",
+        "avisos": [],
+        "total": ""
+      }
+    ],
+    "resumoChamadas": [
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 0
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": "BEMVINDA",
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": "DEZREAIS",
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": "DEZREAIS",
+        "payment_method": "card",
+        "shipping_cost": 15.9
+      }
+    ]
+  },
+  "retirada_pagar_na_loja": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "buscou pelo telefone",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "selecionou todos",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "abriu finalizar (frete calculado pelo CEP do cadastro)",
+        "avisos": [],
+        "total": "Total: R$ 322,33"
+      },
+      {
+        "tipo": "passo",
+        "acao": "escolheu Retirar na Loja",
+        "avisos": [],
+        "total": "Total: R$ 322,33"
+      },
+      {
+        "tipo": "passo",
+        "acao": "marcou pagar na retirada",
+        "avisos": [],
+        "total": "Total: R$ 339,30"
+      },
+      {
+        "tipo": "funcao",
+        "nome": "create-payment",
+        "corpo": {
+          "order_ids": [
+            5001,
+            5002
+          ],
+          "order_id": 5001,
+          "cartItems": [
+            {
+              "product_name": "Colar Aurora Dourado",
+              "product_code": "C101",
+              "qty": 1,
+              "unit_price": 89.9
+            },
+            {
+              "product_name": "Brinco Gota Cristal",
+              "product_code": "C102",
+              "qty": 1,
+              "unit_price": 49.9
+            },
+            {
+              "product_name": "Pulseira Elos Finos",
+              "product_code": "C103",
+              "qty": 1,
+              "unit_price": 59.9
+            },
+            {
+              "product_name": "Anel Solitário Prata",
+              "product_code": "C104",
+              "qty": 2,
+              "unit_price": 39.9
+            },
+            {
+              "product_name": "Choker Pérolas",
+              "product_code": "C105",
+              "qty": 1,
+              "unit_price": 29.9
+            },
+            {
+              "product_name": "Tornozeleira Estrela",
+              "product_code": "C106",
+              "qty": 1,
+              "unit_price": 29.9
+            }
+          ],
+          "customerData": {
+            "name": "Cliente Exemplo",
+            "phone": "11900000000",
+            "cpf": "529.982.247-25",
+            "email": "cliente@exemplo.com"
+          },
+          "addressData": {
+            "cep": "01310100",
+            "street": "Avenida Paulista",
+            "number": "1000",
+            "complement": "Ap 1",
+            "neighborhood": "Bela Vista",
+            "city": "São Paulo",
+            "state": "SP"
+          },
+          "shippingCost": 0,
+          "shippingData": {
+            "service_id": "custom_2",
+            "service_name": "Retirar na Loja",
+            "company_name": "Retirada",
+            "provider": null,
+            "price": 0,
+            "delivery_time": "Imediato"
+          },
+          "total": "339.3",
+          "coupon_discount": 0,
+          "coupon_code": null,
+          "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+          "tenant_slug": "exemplo",
+          "merge_observation": null,
+          "payment_method": "pay_on_pickup",
+          "pix_discount": 0
+        }
+      },
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "clicou em pagar",
+        "avisos": [
+          "Pedido confirmado! Você escolheu pagar na retirada. Pague na loja quando retirar o pedido."
+        ],
+        "total": ""
+      }
+    ],
+    "resumoChamadas": [
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 0
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pay_on_pickup",
+        "shipping_cost": 0
+      }
+    ]
+  },
+  "um_pedido_so_e_erros": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "buscou pelo telefone",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "marcou só o pedido #5002",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "abriu finalizar",
+        "avisos": [],
+        "total": "Total: R$ 189,52"
+      },
+      {
+        "tipo": "passo",
+        "acao": "clicou em pagar",
+        "avisos": [
+          "Selecione o frete Escolha uma opção de frete antes de prosseguir com o pagamento."
+        ],
+        "total": "Total: R$ 189,52"
+      },
+      {
+        "tipo": "passo",
+        "acao": "digitou CPF inválido",
+        "avisos": [
+          "Selecione o frete Escolha uma opção de frete antes de prosseguir com o pagamento."
+        ],
+        "total": "Total: R$ 205,42"
+      },
+      {
+        "tipo": "passo",
+        "acao": "clicou em pagar",
+        "avisos": [
+          "CPF inválido O CPF informado não é válido. Verifique os números digitados."
+        ],
+        "total": "Total: R$ 205,42"
+      },
+      {
+        "tipo": "passo",
+        "acao": "cupom que não existe",
+        "avisos": [
+          "Código Inválido Cupom ou brinde não encontrado"
+        ],
+        "total": "Total: R$ 205,42"
+      },
+      {
+        "tipo": "passo",
+        "acao": "cupom vencido",
+        "avisos": [
+          "Cupom Expirado Este cupom já expirou"
+        ],
+        "total": "Total: R$ 205,42"
+      },
+      {
+        "tipo": "passo",
+        "acao": "voltou para a lista",
+        "avisos": [
+          "Cupom Expirado Este cupom já expirou"
+        ],
+        "total": ""
+      }
+    ],
+    "resumoChamadas": [
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 0
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      }
+    ]
+  },
+  "busca_por_instagram": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "lookup_type": "instagram",
+          "handle": "clienteexemplo"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "buscou pelo @",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "selecionou todos",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "abriu finalizar (frete calculado pelo CEP do cadastro)",
+        "avisos": [],
+        "total": "Total: R$ 322,33"
+      },
+      {
+        "tipo": "passo",
+        "acao": "clicou em pagar",
+        "avisos": [
+          "CPF obrigatório Informe um CPF válido (11 dígitos) para finalizar o pedido"
+        ],
+        "total": "Total: R$ 338,23"
+      }
+    ],
+    "resumoChamadas": [
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 0
+      },
+      {
+        "tenant_id": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "order_ids": [
+          5001,
+          5002
+        ],
+        "phone": "11900000000",
+        "coupon_code": null,
+        "payment_method": "pix",
+        "shipping_cost": 15.9
+      }
+    ]
+  },
+  "telefone_sem_pedidos_e_vazio": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "passo",
+        "acao": "buscou sem digitar telefone",
+        "avisos": [
+          "Erro Informe seu telefone"
+        ],
+        "total": ""
+      }
+    ],
+    "resumoChamadas": []
+  },
+  "historico": {
+    "erro": null,
+    "eventos": [
+      {
+        "tipo": "funcao",
+        "nome": "public-checkout-orders",
+        "corpo": {
+          "tenant_slug": "exemplo",
+          "customer_phone": "11900000000"
+        }
+      },
+      {
+        "tipo": "passo",
+        "acao": "buscou histórico",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "abriu detalhes",
+        "avisos": [],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "copiou rastreio",
+        "avisos": [
+          "Código copiado!"
+        ],
+        "total": ""
+      },
+      {
+        "tipo": "passo",
+        "acao": "ocultou detalhes",
+        "avisos": [
+          "Código copiado!"
+        ],
+        "total": ""
+      }
+    ],
+    "resumoChamadas": []
+  }
+}

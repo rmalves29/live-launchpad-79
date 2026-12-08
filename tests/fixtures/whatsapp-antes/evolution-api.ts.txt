@@ -30,7 +30,7 @@ import {
   getRandomReactionEmoji as uazGetRandomReactionEmoji,
   sendReaction as uazSendReaction,
   type UazapiConfig,
-} from "./uazapi-api.ts";
+} from "../_shared/uazapi-api.ts";
 
 function parseCfg(instanceName: string): UazapiConfig | null {
   if (!instanceName || !instanceName.includes("|")) return null;

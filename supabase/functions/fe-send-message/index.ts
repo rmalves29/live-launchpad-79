@@ -2,15 +2,15 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
-  sendText as evoSendText,
-  sendImageByUrl as evoSendImageByUrl,
-  sendAudio as evoSendAudio,
-  sendVideo as evoSendVideo,
-  sendVideoNote as evoSendVideoNote,
-  sendPoll as evoSendPoll,
-  getGroupParticipants as evoGetGroupParticipants,
-} from "../_shared/evolution-api.ts";
-import { sendMedia as uazSendMedia } from "../_shared/uazapi-api.ts";
+  sendText as uazSendText,
+  sendImage as uazSendImage,
+  sendAudio as uazSendAudio,
+  sendVideo as uazSendVideo,
+  sendVideoNote as uazSendVideoNote,
+  sendPoll as uazSendPoll,
+  sendMedia as uazSendMedia,
+  type UazapiConfig,
+} from "../_shared/uazapi-api.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
 const corsHeaders = {
@@ -55,8 +55,8 @@ async function getCredentials(supabase: any, tenantId: string) {
   const provider = data.provider || "zapi";
 
   if (provider === "uazapi") {
-    if (!((data.uazapi_url && data.uazapi_token) ? (data.uazapi_url + "|" + data.uazapi_token) : null)) return null;
-    return { provider: "uazapi", instanceName: ((data.uazapi_url && data.uazapi_token) ? (data.uazapi_url + "|" + data.uazapi_token) : null) };
+    if (!data.uazapi_url || !data.uazapi_token) return null;
+    return { provider: "uazapi", uaz: { url: data.uazapi_url, token: data.uazapi_token } as UazapiConfig };
   }
 
   if (!data.zapi_instance_id || !data.zapi_token) return null;
@@ -155,10 +155,10 @@ async function sendToGroupZapi(
   }
 }
 
-// ─── EVOLUTION API ────────────────────────────────────────────────────────────
+// ─── UAZAPI ──────────────────────────────────────────────────────────────────
 
-async function sendToGroupEvolution(
-  instanceName: string,
+async function sendToGroupUazapi(
+  uaz: UazapiConfig,
   groupJid: string,
   contentType: string,
   contentText?: string,
@@ -168,47 +168,45 @@ async function sendToGroupEvolution(
   viewOnce?: boolean
 ): Promise<{ success: boolean; error?: string; messageId?: string }> {
   try {
-    // Evolution API expects WhatsApp JID format "<id>@g.us"; convert from Z-API "<id>-group" if needed
-    const evoJid = groupJid.includes("@g.us")
+    // A uazapi usa o formato "<id>@g.us"; converte do formato da Z-API "<id>-group" se precisar
+    const jid = groupJid.includes("@g.us")
       ? groupJid
       : groupJid.replace(/-group$/i, "") + "@g.us";
 
     // Visualização única: só imagem, vídeo e áudio. Se falhar, NÃO cai para envio comum (a pessoa pediu que não ficasse salvo).
     if (viewOnce && (contentType === "image" || contentType === "video" || contentType === "audio")) {
-      const [url, token] = instanceName.split("|");
-      if (!url || !token) return { success: false, error: "uazapi nao configurada" };
-      return await uazSendMedia({ url, token }, evoJid, contentType, mediaUrl || "", contentType === "audio" ? undefined : contentText || undefined, undefined, true);
+      return await uazSendMedia(uaz, jid, contentType, mediaUrl || "", contentType === "audio" ? undefined : contentText || undefined, undefined, true);
     }
 
     switch (contentType) {
       case "text": {
-        return await evoSendText(instanceName, evoJid, contentText || "");
+        return await uazSendText(uaz, jid, contentText || "");
       }
       case "image": {
-        const imgResult = await evoSendImageByUrl(instanceName, evoJid, mediaUrl || "", contentText || "");
+        const imgResult = await uazSendImage(uaz, jid, mediaUrl || "", contentText || "");
         if (!imgResult.success && contentText?.trim()) {
-          console.warn(`[fe-send-message] Evolution media failed for group ${evoJid}; falling back to text. Error: ${imgResult.error}`);
-          const textResult = await evoSendText(instanceName, evoJid, contentText);
+          console.warn(`[fe-send-message] uazapi media failed for group ${jid}; falling back to text. Error: ${imgResult.error}`);
+          const textResult = await uazSendText(uaz, jid, contentText);
           if (textResult.success) return textResult;
         }
         return imgResult;
       }
       case "poll":
-        return await evoSendPoll(instanceName, evoJid, contentText || "", pollOptions || [], pollSelectableCount || 1);
+        return await uazSendPoll(uaz, jid, contentText || "", pollOptions || [], pollSelectableCount || 1);
       case "audio":
-        return await evoSendAudio(instanceName, evoJid, mediaUrl || "");
+        return await uazSendAudio(uaz, jid, mediaUrl || "");
       case "video":
-        return await evoSendVideo(instanceName, evoJid, mediaUrl || "", contentText);
+        return await uazSendVideo(uaz, jid, mediaUrl || "", contentText);
       case "video_note": {
         // Vídeo redondo de verdade (ptv). Se o WhatsApp recusar o formato, cai para vídeo comum para a mensagem não se perder.
-        let res = await evoSendVideoNote(instanceName, evoJid, mediaUrl || "");
+        let res = await uazSendVideoNote(uaz, jid, mediaUrl || "");
         if (!res.success) {
-          console.warn(`[fe-send-message] ptv falhou para ${evoJid} (${res.error}); enviando como vídeo comum`);
-          res = await evoSendVideo(instanceName, evoJid, mediaUrl || "");
+          console.warn(`[fe-send-message] ptv falhou para ${jid} (${res.error}); enviando como vídeo comum`);
+          res = await uazSendVideo(uaz, jid, mediaUrl || "");
         }
         if (contentText && contentText.trim()) {
           await new Promise((r) => setTimeout(r, 800));
-          await evoSendText(instanceName, evoJid, contentText);
+          await uazSendText(uaz, jid, contentText);
         }
         return res;
       }
@@ -335,7 +333,7 @@ serve(async (req) => {
 
           if (creds.provider === "uazapi") {
             const viewOnce = viewOnceByMessage.get(groupToMessageId.get(group.id) || "") === true;
-            const result = await sendToGroupEvolution(creds.instanceName!, group.group_jid, content_type, content_text, media_url, poll_options, poll_selectable_count, viewOnce);
+            const result = await sendToGroupUazapi(creds.uaz!, group.group_jid, content_type, content_text, media_url, poll_options, poll_selectable_count, viewOnce);
             sent = result.success;
             errMsg = result.error;
             waMessageId = result.messageId;
