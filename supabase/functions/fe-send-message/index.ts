@@ -12,6 +12,7 @@ import {
   type UazapiConfig,
 } from "../_shared/uazapi-api.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
+import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -238,6 +239,10 @@ serve(async (req) => {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+
+    // Só a própria loja (usuário logado dela ou super admin) e o agendador (chave de serviço) mandam nos grupos.
+    const acesso = await authorizeTenantCaller(req, supabase, tenant_id);
+    if (!acesso.ok) return guardResponse(acesso, corsHeaders);
 
     if (content_type === "poll") {
       const opts = (poll_options || []).map((o) => (o || "").trim()).filter(Boolean);
