@@ -2025,6 +2025,7 @@ export type Database = {
       fe_messages: {
         Row: {
           campaign_id: string | null
+          carousel_cards: Json | null
           content_text: string | null
           content_type: string
           created_at: string | null
@@ -2049,6 +2050,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           campaign_id?: string | null
+          carousel_cards?: Json | null
           content_text?: string | null
           content_type?: string
           created_at?: string | null
@@ -2072,6 +2074,7 @@ export type Database = {
         }
         Update: {
           campaign_id?: string | null
+          carousel_cards?: Json | null
           content_text?: string | null
           content_type?: string
           created_at?: string | null
