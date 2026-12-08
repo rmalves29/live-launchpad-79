@@ -1,19 +1,15 @@
 // Run with Node 24+: node --test tests/live-upsell.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { applyUpsell, upsellConfig } from '../supabase/functions/_shared/live-upsell.ts';
-import * as client from '../src/lib/live-upsell.ts';
 import { applyQtyTiers } from '../supabase/functions/_shared/live-qty-tiers.ts';
 
 const cfg = upsellConfig({ enabled: true, product_id: 10, discount_pct: 20 });
 
-test('servidor e vitrine usam o mesmo arquivo', () => {
-  assert.equal(
-    readFileSync(new URL('../supabase/functions/_shared/live-upsell.ts', import.meta.url), 'utf8'),
-    readFileSync(new URL('../src/lib/live-upsell.ts', import.meta.url), 'utf8'),
-  );
-  assert.deepEqual(client.upsellConfig({ enabled: true, product_id: 10, discount_pct: 20 }), cfg);
+test('a tela usa a regra do servidor (sem cópia em src/lib)', () => {
+  assert.equal(existsSync(new URL('../src/lib/live-upsell.ts', import.meta.url)), false);
+  assert.deepEqual(upsellConfig({ enabled: true, product_id: 10, discount_pct: 20 }), cfg);
 });
 
 test('desconto em 1 unidade, com outro produto no pedido', () => {

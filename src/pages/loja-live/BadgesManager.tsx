@@ -11,7 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import { toast } from '@/hooks/use-toast';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { useLiveFeatures } from './useLiveFeatures';
-import { textColorFor } from '@/lib/live-badges';
+import { textColorFor } from '../../../supabase/functions/_shared/live-badges.ts';
 
 type BadgeRow = { id: string; name: string; color: string; sort: number };
 type Prod = { id: number; code: string; name: string };

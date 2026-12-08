@@ -1,6 +1,5 @@
 // Loja da Live: preço por quantidade ("3 peças = R$ 99,90") e frete grátis a partir de X itens.
-// ESTE ARQUIVO EXISTE IGUAL EM DOIS LUGARES: supabase/functions/_shared/live-qty-tiers.ts (servidor) e
-// src/lib/live-qty-tiers.ts (vitrine). Mude os dois juntos; o teste tests/live-qty-tiers.test.mjs confere que são iguais.
+// Um arquivo só: o servidor (live-shop) e a vitrine (LiveShop.tsx, QtyPricingManager.tsx) importam este mesmo arquivo.
 //
 // Regra: vale a MAIOR faixa que cabe na quantidade de peças elegíveis (uma vez só) e o resto sai pelo preço normal.
 // Ex.: faixas 3 e 5, carrinho com 7 peças => faixa de 5 + 2 peças a preço normal. A faixa só entra se sair mais barata

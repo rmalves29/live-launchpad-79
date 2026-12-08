@@ -3,7 +3,7 @@ import { fetchCustomShippingOptions } from '@/hooks/useCustomShippingOptions';
 import { getActiveShippingIntegrations, shippingProviderLabel, type ActiveShippingIntegration, type ShippingProvider } from '@/lib/shipping-utils';
 import { addDeliveryDays, loadExtraDeliveryDays } from '@/lib/shipping-days';
 import { computeCouponDiscount } from '../../supabase/functions/_shared/coupon-rules.ts';
-import type { QtyFreeShip, QtyPricingConfig } from '@/lib/live-qty-tiers';
+import type { QtyFreeShip, QtyPricingConfig } from '../../supabase/functions/_shared/live-qty-tiers.ts';
 
 // ---------------------------------------------------------------- tipos
 export interface LiveVariant {
@@ -82,7 +82,7 @@ export interface LiveFeatures {
   /** só vale com o pré-cadastro ligado */
   numero_sorte?: boolean;
   roleta?: { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number; colors?: string[]; ring?: string };
-  /** preço por quantidade + frete grátis por itens (ver src/lib/live-qty-tiers.ts) */
+  /** preço por quantidade + frete grátis por itens (ver supabase/functions/_shared/live-qty-tiers.ts) */
   qtd?: QtyPricingConfig;
   /** prova social: aviso "[nome] comprou [item]" com vendas reais */
   prova_social?: { enabled: boolean; interval_sec: number };

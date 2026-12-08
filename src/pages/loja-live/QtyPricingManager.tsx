@@ -12,7 +12,7 @@ import { toast } from '@/hooks/use-toast';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { useLiveFeatures } from './useLiveFeatures';
 import { calculateLiveShipping, onlyDigits, type ShippingOption } from '@/lib/live-shop';
-import { qtyPricingConfig, type QtyFreeShip, type QtyPricingConfig } from '@/lib/live-qty-tiers';
+import { qtyPricingConfig, type QtyFreeShip, type QtyPricingConfig } from '../../../supabase/functions/_shared/live-qty-tiers.ts';
 
 type TierRow = { qty: string; price: string };
 type Prod = { id: number; code: string; name: string; live_qty_tier: boolean };

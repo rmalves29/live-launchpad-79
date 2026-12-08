@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
-import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '@/lib/purchase-limit';
+import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../../../supabase/functions/_shared/purchase-limit.ts';
 import { getBrasiliaDateISO, formatBrasiliaDate } from '@/lib/date-utils';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';

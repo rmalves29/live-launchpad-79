@@ -1,22 +1,18 @@
 // Run with Node 24+: node --test tests/live-qty-tiers.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import * as server from '../supabase/functions/_shared/live-qty-tiers.ts';
-import * as client from '../src/lib/live-qty-tiers.ts';
 
 const T = [{ qty: 3, price: 99.9 }, { qty: 5, price: 149.9 }];
 const L = (price, qty, eligible = true) => ({ price, qty, eligible });
 const total = (lines, r) => Math.round(lines.reduce((s, l, i) => s + r.units[i] * l.qty, 0) * 100) / 100;
 
-test('servidor e vitrine usam o mesmo arquivo', () => {
-  assert.equal(
-    readFileSync(new URL('../supabase/functions/_shared/live-qty-tiers.ts', import.meta.url), 'utf8'),
-    readFileSync(new URL('../src/lib/live-qty-tiers.ts', import.meta.url), 'utf8'),
-  );
+test('a tela usa a regra do servidor (sem cópia em src/lib)', () => {
+  assert.equal(existsSync(new URL('../src/lib/live-qty-tiers.ts', import.meta.url)), false);
 });
 
-for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
+for (const [name, m] of [['servidor e vitrine', server]]) {
   test(`${name}: quantidade exata da faixa`, () => {
     const lines = [L(39.9, 3)];
     const r = m.applyQtyTiers(lines, T);
@@ -92,7 +88,7 @@ for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
   });
 }
 
-for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
+for (const [name, m] of [['servidor e vitrine', server]]) {
   const P = [{ qty: 2, price: 199 }, { qty: 3, price: 179 }, { qty: 4, price: 165 }, { qty: 5, price: 159 }, { qty: 6, price: 149 }];
   test(`${name}: valor por peça — config lê unit`, () => {
     assert.equal(m.qtyPricingConfig({ enabled: true, unit: 'piece', tiers: P }).unit, 'piece');
@@ -127,7 +123,7 @@ for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
   });
 }
 
-for (const [name, m] of [['servidor', server], ['vitrine', client]]) {
+for (const [name, m] of [['servidor e vitrine', server]]) {
   const O = [{ qty: 3, price: 150 }, { qty: 4, price: 149 }, { qty: 5, price: 148 }];
   test(`${name}: preço do pedido — config lê unit order`, () => {
     assert.equal(m.qtyPricingConfig({ enabled: true, unit: 'order', tiers: O }).unit, 'order');

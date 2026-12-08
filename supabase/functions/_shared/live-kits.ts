@@ -1,5 +1,5 @@
 // Loja da Live: kit com escolha das peças ("3 peças por R$ 49,90", a cliente escolhe os modelos e pode repetir).
-// ESTE ARQUIVO EXISTE IGUAL EM supabase/functions/_shared/live-kits.ts e src/lib/live-kits.ts (o teste confere).
+// Usado pelo servidor (live-shop) e pela vitrine (LiveShop.tsx importa este mesmo arquivo).
 //
 // Regra de valor (servidor): conta as peças elegíveis de cada kit no carrinho e aplica o preço do kit a cada grupo
 // completo (7 peças num kit de 3 = 2 kits + 1 peça a preço normal). Vale também para peças adicionadas pelo card normal.

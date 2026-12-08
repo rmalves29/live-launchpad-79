@@ -1,21 +1,17 @@
 // Run with Node 24+: node --test tests/live-kits.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { applyKits, cleanKits, kitProgress } from '../supabase/functions/_shared/live-kits.ts';
-import * as client from '../src/lib/live-kits.ts';
 import { applyUpsell } from '../supabase/functions/_shared/live-upsell.ts';
 import { applyQtyTiers } from '../supabase/functions/_shared/live-qty-tiers.ts';
 
 const K3 = cleanKits([{ id: 'k3', name: 'Kit 3', pieces: 3, price: 49.9, product_ids: [10, 11, 12, 20] }])[0];
 const total = (lines, r) => Math.round(lines.reduce((s, l, i) => s + r.units[i] * l.qty, 0) * 100) / 100;
 
-test('servidor e vitrine usam o mesmo arquivo', () => {
-  assert.equal(
-    readFileSync(new URL('../supabase/functions/_shared/live-kits.ts', import.meta.url), 'utf8'),
-    readFileSync(new URL('../src/lib/live-kits.ts', import.meta.url), 'utf8'),
-  );
-  assert.deepEqual(client.cleanKits([{ id: 'k3', name: 'Kit 3', pieces: 3, price: 49.9, product_ids: [10, 11, 12, 20] }])[0], K3);
+test('a tela usa a regra do servidor (sem cópia em src/lib)', () => {
+  assert.equal(existsSync(new URL('../src/lib/live-kits.ts', import.meta.url)), false);
+  assert.deepEqual(cleanKits([{ id: 'k3', name: 'Kit 3', pieces: 3, price: 49.9, product_ids: [10, 11, 12, 20] }])[0], K3);
 });
 
 test('1 kit com modelos diferentes', () => {

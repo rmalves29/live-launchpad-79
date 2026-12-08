@@ -1,14 +1,11 @@
 // Run with Node 24+: node --test tests/live-badges.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { badgesConfig, bestSellers, cardBadges, cleanColor, makeBadge, textColorFor } from '../supabase/functions/_shared/live-badges.ts';
 
-test('servidor e painel usam o mesmo arquivo', () => {
-  assert.equal(
-    readFileSync(new URL('../supabase/functions/_shared/live-badges.ts', import.meta.url), 'utf8'),
-    readFileSync(new URL('../src/lib/live-badges.ts', import.meta.url), 'utf8'),
-  );
+test('a tela usa a regra do servidor (sem cópia em src/lib)', () => {
+  assert.equal(existsSync(new URL('../src/lib/live-badges.ts', import.meta.url)), false);
 });
 
 test('mais vendido: soma por produto pai, mínimo de 2 peças, top 3, empate pelo menor id', () => {
