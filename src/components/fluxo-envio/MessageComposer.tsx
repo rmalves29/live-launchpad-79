@@ -8,13 +8,15 @@ import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
-import { Send, Clock, Image, Music, Video, FileText, Loader2, Upload, X, Ban, Eye, Circle, Pencil, AtSign, BarChart3, Plus, Trash2 } from 'lucide-react';
+import { Send, Clock, Image, Music, Video, FileText, Loader2, Upload, X, Ban, Eye, Circle, Pencil, AtSign, BarChart3, Plus, Trash2, GalleryHorizontal } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
+import CarouselCardsEditor from './CarouselCardsEditor';
+import { cleanCarouselCards, parseCarouselCards, validateCarousel, type CarouselCard } from '@/lib/fe-carousel';
 import SequenceSteps, { canViewOnce, viewOnceEnabledFor, cleanStepPoll, stepDelaySeconds, validateStep, type SeqStep } from './SequenceSteps';
 
 interface FeGroup {
@@ -37,11 +39,12 @@ export default function MessageComposer() {
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [contentType, setContentType] = useState<'text' | 'image' | 'audio' | 'video' | 'video_note' | 'poll'>('text');
+  const [contentType, setContentType] = useState<'text' | 'image' | 'audio' | 'video' | 'video_note' | 'poll' | 'carousel'>('text');
   const [editingMessage, setEditingMessage] = useState<any>(null);
   const [contentText, setContentText] = useState('');
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
   const [pollMultiple, setPollMultiple] = useState(false);
+  const [carouselCards, setCarouselCards] = useState<CarouselCard[]>([]);
   const [viewOnce, setViewOnce] = useState(false);
   const [whatsappProvider, setWhatsappProvider] = useState<string | null>(null);
   const [mediaUrl, setMediaUrl] = useState('');
@@ -66,6 +69,8 @@ export default function MessageComposer() {
       .then(({ data }) => setWhatsappProvider(((data as any)?.provider as string | undefined) ?? null));
   }, [tenant]);
   const viewOnceAvailable = whatsappProvider === 'uazapi' || viewOnceEnabledFor(tenant?.id);
+  // Carrossel de produtos só existe na UazAPI.
+  const carouselAvailable = whatsappProvider === 'uazapi';
 
   
   const [messages, setMessages] = useState<any[]>([]);
@@ -83,7 +88,7 @@ export default function MessageComposer() {
       supabase.from('fe_campaigns' as any).select('id, name').eq('tenant_id', tenant.id).eq('is_active', true).order('name'),
       supabase.from('fe_messages' as any).select('*').eq('tenant_id', tenant.id).order('created_at', { ascending: false }).limit(20),
       supabase.from('fe_messages' as any).select('group_id, sent_at').eq('tenant_id', tenant.id).not('sent_at', 'is', null).order('sent_at', { ascending: false }).limit(2000),
-      supabase.from('fe_messages' as any).select('id, group_id, campaign_id, content_type, content_text, scheduled_at, created_at, sequence_step, delay_seconds').eq('tenant_id', tenant.id).eq('status', 'pending').order('scheduled_at', { ascending: true }).limit(1000),
+      supabase.from('fe_messages' as any).select('id, group_id, campaign_id, content_type, content_text, carousel_cards, scheduled_at, created_at, sequence_step, delay_seconds').eq('tenant_id', tenant.id).eq('status', 'pending').order('scheduled_at', { ascending: true }).limit(1000),
     ]);
     const lastByGroup: Record<string, string> = {};
     ((sentAgg as any).data || []).forEach((r: any) => {
@@ -116,6 +121,19 @@ export default function MessageComposer() {
     }
     if (new Set(opts.map(o => o.toLowerCase())).size !== opts.length) {
       toast({ title: 'Há opções repetidas na enquete', variant: 'destructive' });
+      return false;
+    }
+    return true;
+  };
+
+  const validateCarouselMessage = (): boolean => {
+    if (!carouselAvailable) {
+      toast({ title: 'Carrossel requer UazAPI', description: 'Conecte o WhatsApp pela UazAPI em Integrações para enviar carrossel.', variant: 'destructive' });
+      return false;
+    }
+    const err = validateCarousel(carouselCards);
+    if (err) {
+      toast({ title: err, variant: 'destructive' });
       return false;
     }
     return true;
@@ -213,10 +231,10 @@ export default function MessageComposer() {
 
   // Agrupa agendados iguais (mesmo horário, texto e campanha) para cancelar um lote de uma vez.
   const scheduledBatches = (() => {
-    const map = new Map<string, { key: string; scheduled_at: string; text: string; type: string; step: number; delay: number; ids: string[]; groupIds: string[] }>();
+    const map = new Map<string, { key: string; scheduled_at: string; text: string; type: string; step: number; delay: number; ids: string[]; groupIds: string[]; cards: number }>();
     for (const m of scheduledMsgs) {
       const key = [m.scheduled_at, m.campaign_id || '', m.content_type, m.sequence_step || 1, (m.content_text || '').slice(0, 80)].join('|');
-      const b = map.get(key) || { key, scheduled_at: m.scheduled_at, text: m.content_text || '', type: m.content_type, step: m.sequence_step || 1, delay: m.delay_seconds || 0, ids: [], groupIds: [] };
+      const b = map.get(key) || { key, scheduled_at: m.scheduled_at, text: m.content_text || '', type: m.content_type, step: m.sequence_step || 1, delay: m.delay_seconds || 0, ids: [], groupIds: [], cards: Array.isArray(m.carousel_cards) ? m.carousel_cards.length : 0 };
       b.ids.push(m.id);
       if (m.group_id) b.groupIds.push(m.group_id);
       map.set(key, b);
@@ -252,6 +270,8 @@ export default function MessageComposer() {
 
     if (contentType === 'poll') {
       if (!validatePoll()) return;
+    } else if (contentType === 'carousel') {
+      if (!validateCarouselMessage()) return;
     } else if (contentType !== 'text' && !mediaUrl) {
       toast({ title: 'Anexe um arquivo para enviar', variant: 'destructive' });
       return;
@@ -304,7 +324,8 @@ export default function MessageComposer() {
         campaign_id: targetType === 'campaign' ? selectedCampaignId : null,
         content_type: contentType,
         content_text: contentText || null,
-        media_url: mediaUrl || null,
+        media_url: contentType === 'carousel' ? null : (mediaUrl || null),
+        carousel_cards: contentType === 'carousel' ? cleanCarouselCards(carouselCards) : null,
         view_once: viewOnceAvailable && canViewOnce(contentType) && viewOnce,
         poll_options: contentType === 'poll' ? cleanPollOptions() : null,
         poll_selectable_count: contentType === 'poll' ? (pollMultiple ? cleanPollOptions().length : 1) : null,
@@ -364,6 +385,7 @@ export default function MessageComposer() {
             media_url: mediaUrl,
             poll_options: contentType === 'poll' ? cleanPollOptions() : undefined,
             poll_selectable_count: contentType === 'poll' ? (pollMultiple ? cleanPollOptions().length : 1) : undefined,
+            carousel_cards: contentType === 'carousel' ? cleanCarouselCards(carouselCards) : undefined,
             mention_all: mentionAll,
             message_ids: targetGroupIds.map(gid => (insertedMessages as any[] | null)?.find(m => m.group_id === gid)?.id),
             async: true,
@@ -396,6 +418,7 @@ export default function MessageComposer() {
       setExtraSteps([]);
       setContentText('');
       resetPoll();
+      setCarouselCards([]);
       setMentionAll(false);
       clearMedia();
       setSelectedGroupIds([]);
@@ -414,6 +437,7 @@ export default function MessageComposer() {
     video: <Video className="h-4 w-4" />,
     video_note: <Circle className="h-4 w-4" />,
     poll: <BarChart3 className="h-4 w-4" />,
+    carousel: <GalleryHorizontal className="h-4 w-4" />,
   };
 
   const startEditMessage = (m: any) => {
@@ -429,6 +453,7 @@ export default function MessageComposer() {
     } else {
       resetPoll();
     }
+    setCarouselCards(m.content_type === 'carousel' ? parseCarouselCards(m.carousel_cards) : []);
     setSendMode(m.scheduled_at ? 'scheduled' : 'instant');
     if (m.scheduled_at) {
       const d = new Date(m.scheduled_at);
@@ -441,12 +466,14 @@ export default function MessageComposer() {
   const saveEditMessage = async () => {
     if (!editingMessage) return;
     if (contentType === 'poll' && !validatePoll()) return;
+    if (contentType === 'carousel' && !validateCarouselMessage()) return;
     setSending(true);
     try {
       const updateData: any = {
         content_type: contentType,
         content_text: contentText || null,
-        media_url: mediaUrl || null,
+        media_url: contentType === 'carousel' ? null : (mediaUrl || null),
+        carousel_cards: contentType === 'carousel' ? cleanCarouselCards(carouselCards) : null,
         ...(viewOnceAvailable ? { view_once: canViewOnce(contentType) && viewOnce } : {}),
         poll_options: contentType === 'poll' ? cleanPollOptions() : null,
         poll_selectable_count: contentType === 'poll' ? (pollMultiple ? cleanPollOptions().length : 1) : null,
@@ -459,6 +486,7 @@ export default function MessageComposer() {
       setContentText('');
       setViewOnce(false);
       resetPoll();
+      setCarouselCards([]);
       clearMedia();
       fetchData();
     } catch (err: any) {
@@ -502,22 +530,35 @@ export default function MessageComposer() {
                   { key: 'video', label: 'Vídeo' },
                   { key: 'video_note', label: 'Vídeo Redondo' },
                   { key: 'poll', label: 'Enquete' },
+                  { key: 'carousel', label: 'Carrossel' },
                 ] as const).map(t => (
                   <Button key={t.key} variant={contentType === t.key ? 'default' : 'outline'} size="sm"
+                    disabled={t.key === 'carousel' && !carouselAvailable && contentType !== 'carousel'}
+                    title={t.key === 'carousel' && !carouselAvailable ? 'Carrossel requer UazAPI' : undefined}
                     onClick={() => { setContentType(t.key); clearMedia(); setMentionAll(false); if (!canViewOnce(t.key)) setViewOnce(false); }}>
                     {contentTypeIcon[t.key]}
                     <span className="ml-1">{t.label}</span>
                   </Button>
                 ))}
               </div>
+              <p className={`text-xs mt-1.5 ${contentType === 'carousel' && !carouselAvailable ? 'text-destructive' : 'text-muted-foreground'}`}>
+                {carouselAvailable
+                  ? 'Carrossel: vários produtos lado a lado, cada um com foto e botão. Funciona só com o WhatsApp conectado pela UazAPI.'
+                  : 'Carrossel requer UazAPI: fica disponível quando o WhatsApp da loja está conectado pela UazAPI (em Integrações).'}
+              </p>
             </div>
 
             {/* Text */}
             <div>
-              <Label>{contentType === 'poll' ? 'Pergunta da enquete' : 'Mensagem'}</Label>
-              <Textarea placeholder={contentType === 'poll' ? 'Ex: Qual coleção você quer ver na live?' : 'Digite sua mensagem...'} value={contentText}
-                onChange={(e) => setContentText(e.target.value)} rows={contentType === 'poll' ? 2 : 4} />
+              <Label>{contentType === 'poll' ? 'Pergunta da enquete' : contentType === 'carousel' ? 'Texto antes do carrossel (opcional)' : 'Mensagem'}</Label>
+              <Textarea placeholder={contentType === 'poll' ? 'Ex: Qual coleção você quer ver na live?' : contentType === 'carousel' ? 'Ex: Confira as novidades de hoje' : 'Digite sua mensagem...'} value={contentText}
+                onChange={(e) => setContentText(e.target.value)} rows={contentType === 'poll' || contentType === 'carousel' ? 2 : 4} />
             </div>
+
+            {/* Carousel cards */}
+            {contentType === 'carousel' && tenant && (
+              <CarouselCardsEditor cards={carouselCards} onChange={setCarouselCards} tenantId={tenant.id} />
+            )}
 
             {/* Poll options */}
             {contentType === 'poll' && (
@@ -552,7 +593,7 @@ export default function MessageComposer() {
             )}
 
             {/* Mention toggle */}
-            {contentType !== 'poll' && (
+            {contentType !== 'poll' && contentType !== 'carousel' && (
             <div className="flex items-center gap-2 p-2 rounded-lg border border-border bg-muted/30">
               <Checkbox checked={mentionAll} onCheckedChange={(v) => setMentionAll(!!v)} id="mention-all" />
               <label htmlFor="mention-all" className="text-sm font-medium text-foreground flex items-center gap-1.5 cursor-pointer">
@@ -581,7 +622,7 @@ export default function MessageComposer() {
             )}
 
             {/* File upload for media */}
-            {contentType !== 'text' && contentType !== 'poll' && (
+            {contentType !== 'text' && contentType !== 'poll' && contentType !== 'carousel' && (
               <div>
                 <Label>{contentType === 'image' ? 'Imagem' : contentType === 'audio' ? 'Áudio' : contentType === 'video_note' ? 'Vídeo (será enviado redondo)' : 'Vídeo'}</Label>
                 <input
@@ -695,7 +736,7 @@ export default function MessageComposer() {
                   {sending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Pencil className="h-4 w-4 mr-1" />}
                   Salvar Edição
                 </Button>
-                <Button variant="outline" onClick={() => { setEditingMessage(null); setContentText(''); resetPoll(); clearMedia(); }}>
+                <Button variant="outline" onClick={() => { setEditingMessage(null); setContentText(''); resetPoll(); setCarouselCards([]); clearMedia(); }}>
                   Cancelar
                 </Button>
               </div>
@@ -741,6 +782,7 @@ export default function MessageComposer() {
                           <Clock className="h-3 w-3 inline mr-1" />
                           {new Date(b.scheduled_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}
                         </span>
+                        {b.type === 'carousel' && <Badge variant="outline">Carrossel · {b.cards} cartões</Badge>}
                         <Badge variant="secondary" className="ml-auto">{b.ids.length} grupo(s)</Badge>
                       </div>
                       {b.text && <p className="text-sm text-foreground line-clamp-2">{b.text}</p>}
@@ -782,6 +824,7 @@ export default function MessageComposer() {
                       {contentTypeIcon[m.content_type as keyof typeof contentTypeIcon]}
                       <Badge className={statusColors[m.status] || ''}>{m.status}</Badge>
                       {m.view_once && <Badge variant="outline" className="gap-1"><Eye className="h-3 w-3" />Visualização única</Badge>}
+                      {m.content_type === 'carousel' && <Badge variant="outline">Carrossel · {parseCarouselCards(m.carousel_cards).length} cartões</Badge>}
                       <span className="text-xs text-muted-foreground ml-auto">
                         {new Date(m.created_at).toLocaleString('pt-BR')}
                       </span>
@@ -794,6 +837,9 @@ export default function MessageComposer() {
                     )}
                     {m.content_type === 'poll' && Array.isArray(m.poll_options) && (
                       <p className="text-xs text-muted-foreground line-clamp-1">Opções: {m.poll_options.join(' · ')}</p>
+                    )}
+                    {m.content_type === 'carousel' && parseCarouselCards(m.carousel_cards).length > 0 && (
+                      <p className="text-xs text-muted-foreground line-clamp-1">Cartões: {parseCarouselCards(m.carousel_cards).map(c => c.title).join(' · ')}</p>
                     )}
                     {m.scheduled_at && (
                       <p className="text-xs text-muted-foreground mt-1">
@@ -858,6 +904,28 @@ export default function MessageComposer() {
                     <ul className="mt-1 space-y-1">
                       {viewMessage.poll_options.map((o: string, i: number) => (
                         <li key={i} className="text-sm text-foreground bg-muted/30 px-3 py-2 rounded-lg">{o}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {viewMessage.content_type === 'carousel' && (
+                  <div>
+                    <Label className="text-xs text-muted-foreground">
+                      Carrossel · {parseCarouselCards(viewMessage.carousel_cards).length} cartões
+                    </Label>
+                    <ul className="mt-1 space-y-2 max-h-72 overflow-y-auto">
+                      {parseCarouselCards(viewMessage.carousel_cards).map((c, i) => (
+                        <li key={i} className="flex gap-3 bg-muted/30 p-2 rounded-lg">
+                          {c.image_url && <img src={c.image_url} alt="" className="h-14 w-14 rounded object-cover border border-border shrink-0" />}
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-foreground">{i + 1}. {c.title}</p>
+                            <p className="text-xs text-muted-foreground">{c.description}</p>
+                            <p className="text-xs text-foreground mt-0.5">
+                              Botão "{c.button_text}":{' '}
+                              <a href={c.product_url} target="_blank" rel="noopener noreferrer" className="text-primary underline break-all">{c.product_url}</a>
+                            </p>
+                          </div>
+                        </li>
                       ))}
                     </ul>
                   </div>

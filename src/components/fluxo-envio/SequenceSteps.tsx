@@ -14,7 +14,7 @@ import { BarChart3, Circle, Eye, FileText, Image, Loader2, Music, Plus, Trash2, 
 export type StepType = 'text' | 'image' | 'audio' | 'video' | 'video_note' | 'poll';
 
 /** Só imagem, vídeo e áudio têm visualização única no WhatsApp. */
-export const canViewOnce = (t: StepType) => t === 'image' || t === 'video' || t === 'audio';
+export const canViewOnce = (t: StepType | 'carousel') => t === 'image' || t === 'video' || t === 'audio';
 
 /** Empresas com a opção liberada (por enquanto só a Mania de Mulher, para teste). */
 const VIEW_ONCE_TENANT_IDS = ['08f2b1b9-3988-489e-8186-c60f0c0b0622'];
