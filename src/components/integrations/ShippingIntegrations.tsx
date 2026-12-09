@@ -1,3 +1,4 @@
+import ProviderOAuthConnect from '@/components/integrations/ProviderOAuthConnect';
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -175,6 +176,10 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
         client_secret: formData.client_secret || null,
         is_active: true,
         updated_at: new Date().toISOString(),
+        // trocou o token conectado pelo botão por um colado: a renovação automática deixa de valer para ele
+        ...((integration as any)?.connected_via === 'oauth' && (formData.access_token || null) !== (integration?.access_token || null)
+          ? { connected_via: 'manual', refresh_token: null, expires_at: null, oauth_status: null, oauth_last_error: null }
+          : {}),
       };
 
       if (integration) {
@@ -310,6 +315,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        <ProviderOAuthConnect tenantId={tenantId} provider="melhor_envio" onChanged={() => queryClient.invalidateQueries({ queryKey: ['shipping-integration', tenantId] })} />
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>

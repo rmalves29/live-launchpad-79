@@ -58,3 +58,12 @@ verify_jwt = false
 
 [functions.sorteio-grupos]
 verify_jwt = false
+
+[functions.provider-oauth]
+verify_jwt = false
+
+[functions.provider-oauth-callback]
+verify_jwt = false
+
+[functions.provider-oauth-refresh]
+verify_jwt = false

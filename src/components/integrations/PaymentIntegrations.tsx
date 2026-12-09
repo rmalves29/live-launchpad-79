@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, CheckCircle2, AlertCircle, CreditCard, DollarSign } from 'lucide-react';
+import ProviderOAuthConnect from '@/components/integrations/ProviderOAuthConnect';
 
 interface PaymentIntegrationsProps {
   tenantId: string;
@@ -111,6 +112,10 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
         enable_pix: formData.enable_pix,
         enable_credit_card: formData.enable_credit_card,
         updated_at: new Date().toISOString(),
+        // trocou o token conectado pelo botão por um colado: a renovação automática deixa de valer para ele
+        ...((integration as any)?.connected_via === 'oauth' && (formData.access_token || null) !== (integration?.access_token || null)
+          ? { connected_via: 'manual', refresh_token: null, token_expires_at: null, oauth_status: null, oauth_last_error: null }
+          : {}),
       };
 
       if (integration) {
@@ -252,6 +257,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        <ProviderOAuthConnect tenantId={tenantId} provider="mercado_pago" onChanged={() => queryClient.invalidateQueries({ queryKey: ['payment-integration', tenantId] })} />
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>
