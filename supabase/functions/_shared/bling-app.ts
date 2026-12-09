@@ -13,6 +13,19 @@ export function cartzyBlingApp(): BlingAppCreds | null {
   return id && secret ? { client_id: id, client_secret: secret } : null;
 }
 
+// Fase de teste: o botão "Conectar com Bling" (aplicativo do Cartzy) só aparece para estas lojas.
+// Para liberar para todas, esvazie a lista.
+export const CARTZY_APP_PILOT_TENANTS: string[] = [
+  "b82a01c9-dbab-4f4d-b412-bb29fca58ffd", // Cartzy (cartzy-e5fde2)
+  "d5671cfb-9c42-4c44-8f94-0a19a39473d8", // Cartzy (orderzap)
+];
+
+/** A loja pode usar a conexão com um clique? (segredos configurados + liberada na fase de teste) */
+export function cartzyAppAllowedFor(tenantId: string): boolean {
+  if (!cartzyBlingApp()) return false;
+  return CARTZY_APP_PILOT_TENANTS.length === 0 || CARTZY_APP_PILOT_TENANTS.includes(String(tenantId));
+}
+
 export function usesCartzyApp(integ: any): boolean {
   return String(integ?.app_mode || "") === "cartzy";
 }

@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
-import { blingAppCreds, cartzyBlingApp } from "../_shared/bling-app.ts";
+import { blingAppCreds, cartzyAppAllowedFor, cartzyBlingApp } from "../_shared/bling-app.ts";
 import { randomCode } from "../_shared/provider-oauth.ts";
 
 const corsHeaders = {
@@ -36,13 +36,13 @@ serve(async (req) => {
 
     // Ação: o aplicativo único do Cartzy está configurado? (mostra o botão "Conectar com Bling")
     if (action === "app_info") {
-      return json({ cartzy_app_available: !!cartzyBlingApp() });
+      return json({ cartzy_app_available: cartzyAppAllowedFor(reqBody.tenant_id) });
     }
 
     // Ação: conexão com um clique pelo aplicativo do Cartzy (a loja só entra com o login dela e aprova)
     if (action === "authorize_cartzy") {
       const app = cartzyBlingApp();
-      if (!app) return json({ error: "Conexão com um clique ainda não liberada. Use a opção com aplicativo próprio." }, 400);
+      if (!app || !cartzyAppAllowedFor(reqBody.tenant_id)) return json({ error: "Conexão com um clique ainda não liberada. Use a opção com aplicativo próprio." }, 400);
       const state = randomCode();
       await supabase.from("provider_oauth_states").delete().lt("expires_at", new Date(Date.now() - 86_400_000).toISOString());
       const { error: stErr } = await supabase.from("provider_oauth_states").insert({
