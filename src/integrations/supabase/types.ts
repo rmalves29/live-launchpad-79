@@ -2870,6 +2870,7 @@ export type Database = {
       integration_bling: {
         Row: {
           access_token: string | null
+          app_mode: string
           bling_company_id: string | null
           bling_deposit_id: number | null
           bling_deposit_name: string | null
@@ -2908,6 +2909,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           access_token?: string | null
+          app_mode?: string
           bling_company_id?: string | null
           bling_deposit_id?: number | null
           bling_deposit_name?: string | null
@@ -2945,6 +2947,7 @@ export type Database = {
         }
         Update: {
           access_token?: string | null
+          app_mode?: string
           bling_company_id?: string | null
           bling_deposit_id?: number | null
           bling_deposit_name?: string | null
@@ -3182,15 +3185,23 @@ export type Database = {
           access_token: string | null
           client_id: string | null
           client_secret: string | null
+          connected_via: string
           created_at: string
           enable_credit_card: boolean
           enable_pix: boolean
           environment: string
           id: string
           is_active: boolean
+          oauth_account_id: string | null
+          oauth_connected_at: string | null
+          oauth_last_error: string | null
+          oauth_last_refresh_at: string | null
+          oauth_status: string | null
           pix_discount_percent: number | null
           public_key: string | null
+          refresh_token: string | null
           tenant_id: string
+          token_expires_at: string | null
           updated_at: string
           webhook_secret: string | null
         }
@@ -3199,15 +3210,23 @@ export type Database = {
           access_token?: string | null
           client_id?: string | null
           client_secret?: string | null
+          connected_via?: string
           created_at?: string
           enable_credit_card?: boolean
           enable_pix?: boolean
           environment?: string
           id?: string
           is_active?: boolean
+          oauth_account_id?: string | null
+          oauth_connected_at?: string | null
+          oauth_last_error?: string | null
+          oauth_last_refresh_at?: string | null
+          oauth_status?: string | null
           pix_discount_percent?: number | null
           public_key?: string | null
+          refresh_token?: string | null
           tenant_id: string
+          token_expires_at?: string | null
           updated_at?: string
           webhook_secret?: string | null
         }
@@ -3215,15 +3234,23 @@ export type Database = {
           access_token?: string | null
           client_id?: string | null
           client_secret?: string | null
+          connected_via?: string
           created_at?: string
           enable_credit_card?: boolean
           enable_pix?: boolean
           environment?: string
           id?: string
           is_active?: boolean
+          oauth_account_id?: string | null
+          oauth_connected_at?: string | null
+          oauth_last_error?: string | null
+          oauth_last_refresh_at?: string | null
+          oauth_status?: string | null
           pix_discount_percent?: number | null
           public_key?: string | null
+          refresh_token?: string | null
           tenant_id?: string
+          token_expires_at?: string | null
           updated_at?: string
           webhook_secret?: string | null
         }
@@ -5982,6 +6009,55 @@ export type Database = {
         }
         Relationships: []
       }
+      provider_oauth_states: {
+        Row: {
+          code_verifier: string | null
+          created_at: string
+          expires_at: string
+          provider: string
+          state: string
+          tenant_id: string
+          used_at: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          code_verifier?: string | null
+          created_at?: string
+          expires_at: string
+          provider: string
+          state: string
+          tenant_id: string
+          used_at?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          code_verifier?: string | null
+          created_at?: string
+          expires_at?: string
+          provider?: string
+          state?: string
+          tenant_id?: string
+          used_at?: string | null
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "provider_oauth_states_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "provider_oauth_states_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       purchase_limits: {
         Row: {
           created_at: string
@@ -6625,12 +6701,17 @@ export type Database = {
           client_id: string | null
           client_secret: string | null
           company_id: number | null
+          connected_via: string
           created_at: string | null
           enabled_services: string | null
           expires_at: string | null
           from_cep: string | null
           id: string
           is_active: boolean
+          oauth_connected_at: string | null
+          oauth_last_error: string | null
+          oauth_last_refresh_at: string | null
+          oauth_status: string | null
           provider: string
           refresh_token: string | null
           sandbox: boolean
@@ -6649,12 +6730,17 @@ export type Database = {
           client_id?: string | null
           client_secret?: string | null
           company_id?: number | null
+          connected_via?: string
           created_at?: string | null
           enabled_services?: string | null
           expires_at?: string | null
           from_cep?: string | null
           id?: string
           is_active?: boolean
+          oauth_connected_at?: string | null
+          oauth_last_error?: string | null
+          oauth_last_refresh_at?: string | null
+          oauth_status?: string | null
           provider?: string
           refresh_token?: string | null
           sandbox?: boolean
@@ -6672,12 +6758,17 @@ export type Database = {
           client_id?: string | null
           client_secret?: string | null
           company_id?: number | null
+          connected_via?: string
           created_at?: string | null
           enabled_services?: string | null
           expires_at?: string | null
           from_cep?: string | null
           id?: string
           is_active?: boolean
+          oauth_connected_at?: string | null
+          oauth_last_error?: string | null
+          oauth_last_refresh_at?: string | null
+          oauth_status?: string | null
           provider?: string
           refresh_token?: string | null
           sandbox?: boolean
