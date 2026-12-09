@@ -78,6 +78,7 @@ interface Tenant {
   enable_sendflow?: boolean | null;
   admin_email: string | null;
   created_at: string;
+  affiliate_id?: string | null;
 }
 
 interface TenantCredential {
@@ -146,6 +147,7 @@ export default function EmpresasIndex() {
   const [formAccessType, setFormAccessType] = useState<'tenant_admin' | 'super_admin'>('tenant_admin');
   const [formAffiliateId, setFormAffiliateId] = useState<string | null>(null);
   const [affKey, setAffKey] = useState(0);
+  const [affiliateNames, setAffiliateNames] = useState<Record<string, string>>({});
   const [formInstagram, setFormInstagram] = useState('');
   
   // Logo upload states
@@ -221,12 +223,15 @@ export default function EmpresasIndex() {
 
       const { data, error: fetchError } = await supabase
         .from('tenants')
-        .select('id, name, slug, email, logo_url, is_active, is_blocked, trial_ends_at, subscription_ends_at, plan_type, monthly_fee, enable_live, enable_sendflow, admin_email, created_at, signup_status, signup_created_at, billing_phone')
+        .select('id, name, slug, email, logo_url, is_active, is_blocked, trial_ends_at, subscription_ends_at, plan_type, monthly_fee, enable_live, enable_sendflow, admin_email, created_at, signup_status, signup_created_at, billing_phone, affiliate_id')
         .order('name');
 
       if (fetchError) throw fetchError;
 
       setTenants(data || []);
+
+      const { data: affData } = await supabase.from('platform_affiliates' as any).select('id, nome');
+      setAffiliateNames(Object.fromEntries(((affData as any[]) || []).map((a) => [a.id, a.nome])));
 
       // Carregar credenciais
       const { data: credentialsData, error: credentialsError } = await supabase
@@ -293,6 +298,8 @@ export default function EmpresasIndex() {
       setFormIsActive(tenant.is_active);
       setFormIsBlocked(tenant.is_blocked || false);
       setFormBlockedReason('');
+      setFormAffiliateId(tenant.affiliate_id ?? null);
+      setAffKey((k) => k + 1);
       
       // Verificar o tipo de acesso do usuário admin
       if (credential?.email) {
@@ -396,6 +403,11 @@ export default function EmpresasIndex() {
       let tenantId: string;
 
       if (editingTenant) {
+        // Indicação: só grava se mudou (comissão passa a sair nos próximos pagamentos)
+        if ((formAffiliateId ?? null) !== (editingTenant.affiliate_id ?? null)) {
+          tenantData.affiliate_id = formAffiliateId;
+          tenantData.affiliate_attributed_at = formAffiliateId ? new Date().toISOString() : null;
+        }
         // Atualizar tenant
         const { error: updateError } = await supabase
           .from('tenants')
@@ -1119,6 +1131,10 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                   </div>
                 )}
 
+                {editingTenant && (
+                  <AffiliateSelect key={affKey} value={formAffiliateId} onChange={setFormAffiliateId} />
+                )}
+
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="trial_days">Prazo de Acesso (dias)</Label>
@@ -1538,6 +1554,11 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                               </Badge>
                             )}
                             <p className="text-xs text-muted-foreground">{tenant.slug}</p>
+                            {tenant.affiliate_id && (
+                              <p className="text-xs font-medium text-primary mt-1">
+                                Indicado por {affiliateNames[tenant.affiliate_id] || 'afiliado'}
+                              </p>
+                            )}
                             {tenant.email && (
                               <p className="text-xs text-muted-foreground mt-1">{tenant.email}</p>
                             )}
