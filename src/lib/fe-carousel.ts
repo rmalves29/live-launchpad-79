@@ -106,3 +106,26 @@ export function validateCarousel(cards: CarouselCard[]): string | null {
   }
   return null;
 }
+
+// ─── Mensagem com botão (09/12/2026) ─────────────────────────────────────────
+// Um botão de link com o texto (CTA) que o lojista escreve na hora. Salvo em fe_messages.carousel_cards
+// como lista de 1 cartão (content_type = 'button'); a foto é opcional e vai em media_url.
+export const BUTTON_TEXT_MAX = CAROUSEL_LIMITS.button_text;
+export const BUTTON_DEFAULT_TEXT = CAROUSEL_DEFAULT_BUTTON;
+
+export function buildButtonCard(buttonText: string, url: string, imageUrl?: string | null): CarouselCard {
+  return { title: '', description: '', button_text: (buttonText || '').trim(), image_url: (imageUrl || '').trim(), product_url: (url || '').trim(), product_id: null };
+}
+
+/** Retorna a mensagem de erro (ou null se a mensagem com botão pode ser enviada). */
+export function validateButtonMessage(text: string, buttonText: string, url: string): string | null {
+  if (!(text || '').trim()) return 'Escreva a mensagem que vai junto com o botão';
+  const b = (buttonText || '').trim();
+  if (!b) return 'Escreva o texto do botão';
+  if (b.length > BUTTON_TEXT_MAX) return `O texto do botão passa de ${BUTTON_TEXT_MAX} caracteres`;
+  if (b.includes('|')) return 'O texto do botão não pode ter o caractere |';
+  const u = (url || '').trim();
+  if (!u) return 'Informe o link do botão';
+  if (!isHttpsUrl(u)) return 'O link do botão precisa começar com https://';
+  return null;
+}

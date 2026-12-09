@@ -21,6 +21,7 @@ type Msg = {
   media_url: string | null;
   poll_options: unknown;
   poll_selectable_count: number | null;
+  carousel_cards: unknown;
   scheduled_at: string;
   depends_on: string | null;
   delay_seconds: number | null;
@@ -44,7 +45,7 @@ serve(async (req) => {
     // Pendentes que vencem agora ou nos próximos ~55 s (inclui etapas que dependem de outra mensagem).
     const { data: candidates, error } = await supabase
       .from("fe_messages")
-      .select("id, tenant_id, group_id, content_type, content_text, media_url, poll_options, poll_selectable_count, scheduled_at, depends_on, delay_seconds")
+      .select("id, tenant_id, group_id, content_type, content_text, media_url, poll_options, poll_selectable_count, carousel_cards, scheduled_at, depends_on, delay_seconds")
       .eq("status", "pending")
       .not("scheduled_at", "is", null)
       .lte("scheduled_at", horizon)
@@ -108,6 +109,7 @@ serve(async (req) => {
             media_url: msg.media_url,
             poll_options: msg.poll_options,
             poll_selectable_count: msg.poll_selectable_count,
+            carousel_cards: msg.carousel_cards ?? undefined, // carrossel e mensagem com botão (09/12/2026)
           }),
         });
         const payload = await sendRes.json().catch(() => null);

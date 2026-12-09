@@ -155,6 +155,60 @@ export async function sendButton(
   }
 }
 
+// Mensagem com UM botão de link e texto livre no botão (CTA), com foto opcional no topo.
+// Fluxo de Envio (09/12/2026). Formato UazAPI /send/menu type "button": choices ["Texto|https://link"].
+export async function sendLinkButton(
+  cfg: UazapiConfig,
+  phone: string,
+  message: string,
+  buttonLabel: string,
+  buttonUrl: string,
+  imageUrl?: string | null,
+  footerText?: string,
+): Promise<{ success: boolean; messageId?: string; error?: string }> {
+  try {
+    const label = (buttonLabel || "").toString().replace(/\|/g, " ").trim().slice(0, 20);
+    const url = (buttonUrl || "").toString().trim();
+    if (!label || !url) return { success: false, error: "Botão sem texto ou sem link" };
+    const body: Record<string, unknown> = { number: phone, type: "button", text: message, choices: [`${label}|${url}`] };
+    if (imageUrl) body.imageButton = imageUrl;
+    if (footerText) body.footerText = footerText;
+    const res = await fetchWithTimeout(`${trimUrl(cfg.url)}/send/menu`, {
+      method: "POST",
+      headers: instanceHeaders(cfg.token),
+      body: JSON.stringify(body),
+    }, 60_000);
+    return await readResult(res);
+  } catch (e: any) {
+    return { success: false, error: e.name === "AbortError" ? "uazapi timeout sendLinkButton" : e.message };
+  }
+}
+
+// Carrossel de produtos: cada cartão com foto, texto e um botão de link (CTA livre). UazAPI /send/carousel.
+export async function sendCarousel(
+  cfg: UazapiConfig,
+  phone: string,
+  message: string,
+  cards: Array<{ title: string; description: string; button_text: string; image_url: string; product_url: string }>,
+): Promise<{ success: boolean; messageId?: string; error?: string }> {
+  try {
+    if (!Array.isArray(cards) || cards.length < 2) return { success: false, error: "Carrossel precisa de pelo menos 2 cartões" };
+    const carousel = cards.slice(0, 10).map((c) => ({
+      text: [c.title ? `*${c.title}*` : "", c.description || ""].filter(Boolean).join("\n"),
+      image: c.image_url,
+      buttons: [{ id: c.product_url, text: (c.button_text || "Comprar").replace(/\|/g, " ").trim().slice(0, 20), type: "URL" }],
+    }));
+    const res = await fetchWithTimeout(`${trimUrl(cfg.url)}/send/carousel`, {
+      method: "POST",
+      headers: instanceHeaders(cfg.token),
+      body: JSON.stringify({ number: phone, text: message || " ", carousel }),
+    }, 60_000);
+    return await readResult(res);
+  } catch (e: any) {
+    return { success: false, error: e.name === "AbortError" ? "uazapi timeout sendCarousel" : e.message };
+  }
+}
+
 export async function sendPoll(
   cfg: UazapiConfig,
   phone: string,

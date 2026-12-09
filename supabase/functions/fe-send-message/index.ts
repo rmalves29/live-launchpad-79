@@ -9,6 +9,8 @@ import {
   sendVideoNote as uazSendVideoNote,
   sendPoll as uazSendPoll,
   sendMedia as uazSendMedia,
+  sendLinkButton as uazSendLinkButton,
+  sendCarousel as uazSendCarousel,
   type UazapiConfig,
 } from "../_shared/uazapi-api.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
@@ -21,11 +23,46 @@ const corsHeaders = {
 
 const ZAPI_BASE_URL = "https://api.z-api.io";
 
+type Card = { title: string; description: string; button_text: string; image_url: string; product_url: string };
+
+const isHttps = (u: unknown) => /^https:\/\/[^\s]+\.[^\s]+/i.test(String(u || "").trim());
+function cleanCards(raw: unknown): Card[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((c) => c && typeof c === "object").map((c: any) => ({
+    title: String(c.title ?? "").trim(), description: String(c.description ?? "").trim(),
+    button_text: String(c.button_text ?? "").trim(), image_url: String(c.image_url ?? "").trim(), product_url: String(c.product_url ?? "").trim(),
+  }));
+}
+/** Erro de validação do carrossel/botão (ou null). */
+function cardsError(type: string, cards: Card[], text?: string): string | null {
+  if (type === "button") {
+    const c = cards[0];
+    if (!text?.trim()) return "Mensagem com botão precisa de texto";
+    if (!c || !c.button_text || c.button_text.length > 20) return "Texto do botão vazio ou com mais de 20 caracteres";
+    if (!isHttps(c.product_url)) return "Link do botão precisa começar com https://";
+    return null;
+  }
+  if (cards.length < 2 || cards.length > 10) return "Carrossel precisa de 2 a 10 cartões";
+  for (const c of cards) {
+    if (!c.button_text || c.button_text.length > 20) return "Cada cartão precisa de texto de botão (até 20 caracteres)";
+    if (!isHttps(c.image_url) || !isHttps(c.product_url)) return "Cada cartão precisa de imagem e link com https://";
+  }
+  return null;
+}
+/** Reserva quando o botão/carrossel não sai: o texto com os links, para a mensagem não se perder. */
+function fallbackText(type: string, text: string | undefined, cards: Card[]): string {
+  if (type === "button") return `${(text || "").trim()}\n\n👉 ${cards[0].button_text}: ${cards[0].product_url}`.trim();
+  const lines = cards.map((c) => `• ${c.title}${c.description ? ` (${c.description})` : ""}: ${c.product_url}`);
+  return [(text || "").trim(), ...lines].filter(Boolean).join("\n");
+}
+
 interface SendRequest {
   tenant_id: string;
   group_ids: string[];
   message_ids?: string[];
-  content_type: "text" | "image" | "audio" | "video" | "video_note" | "poll";
+  content_type: "text" | "image" | "audio" | "video" | "video_note" | "poll" | "carousel" | "button";
+  // Carrossel (2-10 cartões) ou mensagem com botão (1 cartão): texto do botão escolhido pela loja. Só UazAPI.
+  carousel_cards?: Card[];
   content_text?: string;
   media_url?: string;
   poll_options?: string[];
@@ -166,7 +203,8 @@ async function sendToGroupUazapi(
   mediaUrl?: string,
   pollOptions?: string[],
   pollSelectableCount?: number,
-  viewOnce?: boolean
+  viewOnce?: boolean,
+  cards: Card[] = []
 ): Promise<{ success: boolean; error?: string; messageId?: string }> {
   try {
     // A uazapi usa o formato "<id>@g.us"; converte do formato da Z-API "<id>-group" se precisar
@@ -194,6 +232,17 @@ async function sendToGroupUazapi(
       }
       case "poll":
         return await uazSendPoll(uaz, jid, contentText || "", pollOptions || [], pollSelectableCount || 1);
+      case "button":
+      case "carousel": {
+        // Botão com o CTA da loja. O link também vai no fim do texto (em alguns aparelhos/WhatsApp Web o botão não aparece em grupos).
+        const res = contentType === "button"
+          ? await uazSendLinkButton(uaz, jid, fallbackText("button", contentText, cards), cards[0].button_text, cards[0].product_url, mediaUrl || cards[0].image_url || null)
+          : await uazSendCarousel(uaz, jid, contentText || "", cards);
+        if (res.success) return res;
+        console.warn(`[fe-send-message] ${contentType} falhou para ${jid} (${res.error}); enviando como texto com link`);
+        const txt = await uazSendText(uaz, jid, fallbackText(contentType, contentText, cards));
+        return txt.success ? txt : res;
+      }
       case "audio":
         return await uazSendAudio(uaz, jid, mediaUrl || "");
       case "video":
@@ -232,6 +281,7 @@ serve(async (req) => {
 
     const body: SendRequest = await req.json();
     const { tenant_id, group_ids, message_ids, content_type, content_text, media_url, mention_all, poll_options, poll_selectable_count } = body;
+    const cards = cleanCards(body.carousel_cards);
 
 
     if (!tenant_id || !group_ids?.length) {
@@ -251,6 +301,13 @@ serve(async (req) => {
           status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
+    } else if (content_type === "carousel" || content_type === "button") {
+      const err = cardsError(content_type, cards, content_text);
+      if (err) {
+        return new Response(JSON.stringify({ error: err }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
     } else if (content_type !== "text" && !media_url) {
       return new Response(JSON.stringify({ error: "media_url e obrigatorio para imagem, audio e video" }), {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -260,6 +317,12 @@ serve(async (req) => {
     const creds = await getCredentials(supabase, tenant_id);
     if (!creds) {
       return new Response(JSON.stringify({ error: "WhatsApp nao configurado" }), {
+        status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if ((content_type === "carousel" || content_type === "button") && creds.provider !== "uazapi") {
+      return new Response(JSON.stringify({ error: "Carrossel e mensagem com botão só funcionam com o WhatsApp conectado pela UazAPI" }), {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -338,7 +401,7 @@ serve(async (req) => {
 
           if (creds.provider === "uazapi") {
             const viewOnce = viewOnceByMessage.get(groupToMessageId.get(group.id) || "") === true;
-            const result = await sendToGroupUazapi(creds.uaz!, group.group_jid, content_type, content_text, media_url, poll_options, poll_selectable_count, viewOnce);
+            const result = await sendToGroupUazapi(creds.uaz!, group.group_jid, content_type, content_text, media_url, poll_options, poll_selectable_count, viewOnce, cards);
             sent = result.success;
             errMsg = result.error;
             waMessageId = result.messageId;
