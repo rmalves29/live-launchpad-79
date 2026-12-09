@@ -1,6 +1,7 @@
 // refresh-all-tokens v2.0 - Proactive token renewal for all integrations (Bling + Melhor Envio)
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { blingAppCreds } from "../_shared/bling-app.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -71,7 +72,7 @@ async function refreshBlingTokens(supabase: any, tenantMap: Map<string, string>)
 
   const { data: integrations, error } = await supabase
     .from("integration_bling")
-    .select("id, tenant_id, client_id, client_secret, refresh_token, token_expires_at, is_active")
+    .select("id, tenant_id, client_id, client_secret, refresh_token, token_expires_at, is_active, app_mode")
     .eq("is_active", true)
     .not("refresh_token", "is", null);
 
@@ -98,7 +99,7 @@ async function refreshBlingTokens(supabase: any, tenantMap: Map<string, string>)
       continue;
     }
 
-    if (!integration.client_id || !integration.client_secret) {
+    if (!blingAppCreds(integration)) {
       results.push({
         tenant_id: integration.tenant_id,
         tenant_name: tenantName,
@@ -111,7 +112,7 @@ async function refreshBlingTokens(supabase: any, tenantMap: Map<string, string>)
 
     try {
       console.log(`[refresh-tokens] Bling: Refreshing token for ${tenantName}`);
-      const credentials = btoa(`${integration.client_id}:${integration.client_secret}`);
+      const credentials = btoa(`${blingAppCreds(integration)!.client_id}:${blingAppCreds(integration)!.client_secret}`);
 
       const tokenResponse = await fetch(BLING_TOKEN_URL, {
         method: "POST",

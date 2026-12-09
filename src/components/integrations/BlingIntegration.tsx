@@ -68,6 +68,7 @@ interface BlingIntegrationData {
   bling_store_name: string | null;
   bling_deposit_id?: number | null;
   bling_deposit_name?: string | null;
+  app_mode?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -212,6 +213,26 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     enabled: !!tenantId,
   });
 
+  // Conexão com um clique: o aplicativo do Cartzy no Bling está configurado?
+  const { data: appInfo } = useQuery({
+    queryKey: ['bling-app-info', tenantId],
+    queryFn: async () => {
+      const session = await supabase.auth.getSession();
+      const response = await fetch(
+        `https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/bling-oauth?action=app_info`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.data.session?.access_token}` },
+          body: JSON.stringify({ tenant_id: tenantId }),
+        }
+      );
+      if (!response.ok) return { cartzy_app_available: false };
+      return await response.json() as { cartzy_app_available: boolean };
+    },
+    enabled: !!tenantId,
+    staleTime: 5 * 60_000,
+  });
+
   // Verificar status OAuth
   const { data: oauthStatus, isLoading: statusLoading } = useQuery({
     queryKey: ['bling-oauth-status', tenantId],
@@ -345,11 +366,12 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
 
   // Mutation para iniciar OAuth
   const authorizeMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (mode?: 'cartzy' | 'proprio') => {
       setIsAuthorizing(true);
+      const useCartzy = (mode ?? (integration?.app_mode === 'cartzy' ? 'cartzy' : 'proprio')) === 'cartzy';
 
       const response = await fetch(
-        `https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/bling-oauth?action=authorize`,
+        `https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/bling-oauth?action=${useCartzy ? 'authorize_cartzy' : 'authorize'}`,
         {
           method: 'POST',
           headers: {
@@ -443,7 +465,9 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
   const activeModulesCount = Object.values(modules).filter(Boolean).length;
 
   // Verificar se as credenciais estão preenchidas
-  const hasCredentials = !!(clientId && clientSecret);
+  const usesCartzyApp = integration?.app_mode === 'cartzy';
+  const cartzyAppAvailable = !!appInfo?.cartzy_app_available;
+  const hasCredentials = usesCartzyApp || !!(clientId && clientSecret);
   const isAuthorized = oauthStatus?.authorized;
   const isExpired = oauthStatus?.is_expired;
 
@@ -521,10 +545,42 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
         </CardHeader>
       </Card>
 
-      {/* Credenciais */}
+      {/* Conexão com um clique (aplicativo do Cartzy) */}
+      {cartzyAppAvailable && !usesCartzyApp && (
+        <Card className="border-primary">
+          <CardHeader>
+            <CardTitle className="text-lg">Conectar com um clique</CardTitle>
+            <CardDescription>
+              Entre com o login do seu Bling e aprove o acesso. Não precisa criar aplicativo nem copiar chaves.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {integration?.client_id && (
+              <p className="text-sm text-muted-foreground">
+                Hoje esta loja usa um aplicativo próprio. Ao conectar por aqui, ela passa a usar o aplicativo do Cartzy.
+              </p>
+            )}
+            <Button
+              onClick={() => authorizeMutation.mutate('cartzy')}
+              disabled={isAuthorizing || authorizeMutation.isPending}
+              size="lg"
+            >
+              {isAuthorizing || authorizeMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <ExternalLink className="h-4 w-4 mr-2" />
+              )}
+              Conectar com Bling
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Credenciais (aplicativo próprio) */}
+      {!usesCartzyApp && (
       <Card>
         <CardHeader>
-          <CardTitle className="text-lg">Credenciais da API</CardTitle>
+          <CardTitle className="text-lg">{cartzyAppAvailable ? 'Ou use um aplicativo próprio' : 'Credenciais da API'}</CardTitle>
           <CardDescription>
             Obtenha suas credenciais no{' '}
             <a 
@@ -601,6 +657,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {/* Autorização OAuth */}
       {hasCredentials && (
@@ -617,7 +674,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
                 <Alert className="border-green-500 bg-green-50 dark:bg-green-950">
                   <CheckCircle2 className="h-4 w-4 text-green-600" />
                   <AlertDescription className="text-green-800 dark:text-green-200">
-                    <strong>Conectado!</strong> A integração com o Bling está ativa.
+                    <strong>Conectado!</strong> A integração com o Bling está ativa{usesCartzyApp ? ' (pelo aplicativo do Cartzy)' : ''}.
                     {oauthStatus?.expires_at && (
                       <span className="block text-sm mt-1">
                         Token expira em: {formatBrasiliaDateTime(oauthStatus.expires_at)}

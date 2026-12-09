@@ -1,4 +1,5 @@
 import { makeProductCodeAllocator } from "./next-product-code.ts";
+import { blingAppCreds, cartzyBlingApp } from "./bling-app.ts";
 // Sincronização Bling → Cartzy disparada pelos avisos (webhooks) de produto e de estoque.
 // Regras:
 //  - Só mexe em produto que já está vinculado (products.bling_product_id). Nunca cria produto solto nem apaga nada.
@@ -30,6 +31,12 @@ function sameString(a: string, b: string): boolean {
 export async function findIntegrationBySignature(supabase: any, raw: string, header: string | null, companyId?: string | null): Promise<any | null> {
   const sig = String(header || "").replace(/^sha256=/i, "").trim().toLowerCase();
   if (!sig) return null;
+  // Aplicativo único do Cartzy (conexão com um clique): a assinatura é a mesma para todas as lojas que o usam,
+  // então quem decide é SEMPRE o companyId do aviso. Nunca entrega sem ter certeza da loja.
+  const app = cartzyBlingApp();
+  if (app && sameString(await hmacHex(app.client_secret, raw), sig)) {
+    return await findCartzyAppIntegration(supabase, String(companyId || "").trim());
+  }
   const { data: list } = await supabase.from("integration_bling").select("*").eq("is_active", true).not("client_secret", "is", null);
   const matches: any[] = [];
   for (const integ of list || []) {
@@ -46,12 +53,37 @@ export async function findIntegrationBySignature(supabase: any, raw: string, hea
   return matches.length === 1 ? matches[0] : null;
 }
 
+// Loja do aviso assinado pelo aplicativo do Cartzy.
+// 1) companyId já gravado numa integração 'cartzy' ativa → é ela.
+// 2) Empresa ainda não gravada em nenhuma integração e só UMA loja 'cartzy' ativa sem empresa → aprende e grava.
+// 3) Qualquer outro caso → recusa (null).
+async function findCartzyAppIntegration(supabase: any, company: string): Promise<any | null> {
+  if (!company) return null;
+  const { data: exact } = await supabase.from("integration_bling").select("*")
+    .eq("is_active", true).eq("app_mode", "cartzy").eq("bling_company_id", company).limit(2);
+  if (exact && exact.length === 1) return exact[0];
+  if (exact && exact.length > 1) return null;
+  const { data: claimed } = await supabase.from("integration_bling").select("tenant_id").eq("bling_company_id", company).limit(1);
+  if (claimed && claimed.length) return null; // empresa de outra loja (ou de integração desativada)
+  const { data: pending } = await supabase.from("integration_bling").select("*")
+    .eq("is_active", true).eq("app_mode", "cartzy").is("bling_company_id", null).limit(2);
+  if (!pending || pending.length !== 1) return null;
+  const integ = pending[0];
+  const { error } = await supabase.from("integration_bling").update({ bling_company_id: company })
+    .eq("id", integ.id).is("bling_company_id", null);
+  if (error) return null;
+  console.log(`[bling] empresa ${company} aprendida pelo primeiro aviso: tenant=${integ.tenant_id}`);
+  return { ...integ, bling_company_id: company };
+}
+
 // Diagnóstico de assinatura inválida (só para o registro, nunca autoriza nada):
 // diz se o aviso veio sem assinatura ou se ela bate com o secret de uma integração DESATIVADA
 // — o caso típico é a loja ter reconectado o Bling com outro aplicativo e os avisos seguirem no app antigo.
 export async function diagnoseSignature(supabase: any, raw: string, header: string | null): Promise<Record<string, unknown>> {
   const sig = String(header || "").replace(/^sha256=/i, "").trim().toLowerCase();
   if (!sig) return { motivo: "sem_assinatura" };
+  const app = cartzyBlingApp();
+  if (app && sameString(await hmacHex(app.client_secret, raw), sig)) return { motivo: "app_cartzy_empresa_nao_identificada" };
   const { data: ativas } = await supabase.from("integration_bling").select("tenant_id, client_secret").eq("is_active", true).not("client_secret", "is", null);
   const iguais: string[] = [];
   for (const integ of ativas || []) {
@@ -67,11 +99,11 @@ export async function diagnoseSignature(supabase: any, raw: string, header: stri
 
 // ---------- token + chamadas ----------
 async function refreshToken(supabase: any, integ: any): Promise<string | null> {
-  if (!integ.refresh_token || !integ.client_id || !integ.client_secret) return null;
+  if (!integ.refresh_token || !blingAppCreds(integ)) return null;
   try {
     const res = await fetch(`${BLING}/oauth/token`, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", 'enable-jwt': '1', Authorization: `Basic ${btoa(`${integ.client_id}:${integ.client_secret}`)}` },
+      headers: { "Content-Type": "application/x-www-form-urlencoded", 'enable-jwt': '1', Authorization: `Basic ${btoa(`${blingAppCreds(integ)!.client_id}:${blingAppCreds(integ)!.client_secret}`)}` },
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: integ.refresh_token }),
     });
     if (!res.ok) return null;

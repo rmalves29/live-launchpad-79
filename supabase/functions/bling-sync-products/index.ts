@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { blingAppCreds } from "../_shared/bling-app.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -212,13 +213,13 @@ function extractBlingIdFromSearch(text: string, codigo: string): number | null {
  * Refresh Bling OAuth token
  */
 async function refreshBlingToken(supabase: any, integration: any): Promise<string | null> {
-  if (!integration.refresh_token || !integration.client_id || !integration.client_secret) {
+  if (!integration.refresh_token || !blingAppCreds(integration)) {
     console.error('[bling-sync-products] Missing credentials for token refresh');
     return null;
   }
 
   try {
-    const credentials = btoa(`${integration.client_id}:${integration.client_secret}`);
+    const credentials = btoa(`${blingAppCreds(integration)!.client_id}:${blingAppCreds(integration)!.client_secret}`);
 
     const response = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
       method: 'POST',

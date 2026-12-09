@@ -11,6 +11,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { makeProductCodeAllocator, insertWithFreshCode } from "../_shared/next-product-code.ts";
 import { resolveBlingImage } from "../_shared/bling-image.ts";
+import { blingAppCreds } from "../_shared/bling-app.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -27,11 +28,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- token ----------
 async function refreshToken(supabase: any, integ: any): Promise<string | null> {
-  if (!integ.refresh_token || !integ.client_id || !integ.client_secret) return null;
+  if (!integ.refresh_token || !blingAppCreds(integ)) return null;
   try {
     const res = await fetch(`${BLING}/oauth/token`, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", 'enable-jwt': '1', Authorization: `Basic ${btoa(`${integ.client_id}:${integ.client_secret}`)}` },
+      headers: { "Content-Type": "application/x-www-form-urlencoded", 'enable-jwt': '1', Authorization: `Basic ${btoa(`${blingAppCreds(integ)!.client_id}:${blingAppCreds(integ)!.client_secret}`)}` },
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: integ.refresh_token }),
     });
     if (!res.ok) return null;

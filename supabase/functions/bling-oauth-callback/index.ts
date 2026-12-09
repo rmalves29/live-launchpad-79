@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { cartzyBlingApp } from "../_shared/bling-app.ts";
 
 // Bling OAuth2 Token URL
 const BLING_TOKEN_URL = "https://api.bling.com.br/Api/v3/oauth/token";
@@ -49,6 +50,13 @@ serve(async (req) => {
       redirectUrl.searchParams.set("bling", "error");
       redirectUrl.searchParams.set("reason", "Parâmetros inválidos - code ou state faltando");
       return Response.redirect(redirectUrl.toString(), 302);
+    }
+
+    // Conexão com um clique (aplicativo do Cartzy): o state é um código de uso único gravado em provider_oauth_states.
+    if (!state.startsWith('{') && !state.startsWith('%7B')) {
+      const { data: st } = await supabase.from("provider_oauth_states").select("*")
+        .eq("state", state).eq("provider", "bling").maybeSingle();
+      if (st) return await finishCartzyApp(supabase, supabaseUrl, publicBaseUrl, st, code);
     }
 
     // Decodificar state para obter tenant_id
@@ -213,3 +221,89 @@ serve(async (req) => {
     return Response.redirect(redirectUrl.toString(), 302);
   }
 });
+
+const back = (publicBaseUrl: string, ok: boolean, reason?: string) => {
+  const u = new URL("/integracoes", publicBaseUrl);
+  u.searchParams.set("bling", ok ? "success" : "error");
+  if (reason) u.searchParams.set("reason", reason);
+  return Response.redirect(u.toString(), 302);
+};
+
+// Lê o identificador da empresa no Bling (é o companyId que vem nos avisos). Sem ele, o primeiro aviso ensina.
+async function readCompanyId(accessToken: string): Promise<string | null> {
+  try {
+    const r = await fetch("https://api.bling.com.br/Api/v3/empresas/me/dados-basicos", {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json", "enable-jwt": "1" },
+    });
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    const id = j?.data?.id;
+    return typeof id === "string" && /^[a-f0-9]{16,64}$/i.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+// deno-lint-ignore no-explicit-any
+async function finishCartzyApp(supabase: any, supabaseUrl: string, publicBaseUrl: string, st: any, code: string): Promise<Response> {
+  if (st.used_at || new Date(st.expires_at).getTime() < Date.now()) {
+    return back(publicBaseUrl, false, "Link de conexão vencido. Clique em Conectar com Bling de novo.");
+  }
+  await supabase.from("provider_oauth_states").update({ used_at: new Date().toISOString() }).eq("state", st.state);
+  const app = cartzyBlingApp();
+  if (!app) return back(publicBaseUrl, false, "Conexão com um clique não configurada.");
+
+  const tokenResponse = await fetch(BLING_TOKEN_URL, {
+    method: "POST",
+    headers: {
+      "enable-jwt": "1", Authorization: `Basic ${btoa(`${app.client_id}:${app.client_secret}`)}`,
+      "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json",
+    },
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${supabaseUrl}/functions/v1/bling-oauth-callback` }),
+  });
+  const raw = await tokenResponse.text();
+  let t: any = null;
+  try { t = JSON.parse(raw); } catch { /* resposta inválida */ }
+  if (!tokenResponse.ok || !t?.access_token) {
+    console.error("[bling-oauth-callback] cartzy app: troca do código falhou", tokenResponse.status, raw.slice(0, 200));
+    return back(publicBaseUrl, false, "O Bling recusou a autorização. Tente de novo.");
+  }
+
+  const tenantId = st.tenant_id;
+  const companyId = await readCompanyId(t.access_token);
+  if (companyId) {
+    const { data: other } = await supabase.from("integration_bling").select("tenant_id").eq("bling_company_id", companyId).neq("tenant_id", tenantId).limit(1);
+    if (other && other.length) {
+      console.error(`[bling-oauth-callback] empresa ${companyId} já ligada a outra loja (${other[0].tenant_id}); tenant=${tenantId}`);
+      return back(publicBaseUrl, false, "Esta conta do Bling já está conectada a outra loja no Cartzy. Fale com o suporte.");
+    }
+  }
+
+  const expiresAt = new Date(Date.now() + (Number(t.expires_in) || 21600) * 1000).toISOString();
+  const patch: Record<string, unknown> = {
+    app_mode: "cartzy",
+    client_id: null,
+    client_secret: null,
+    access_token: t.access_token,
+    refresh_token: t.refresh_token,
+    token_expires_at: expiresAt,
+    bling_company_id: companyId,
+    is_active: true,
+    updated_at: new Date().toISOString(),
+  };
+  if (!companyId) delete patch.bling_company_id; // não apaga uma empresa já conhecida
+  const { data: existing } = await supabase.from("integration_bling").select("id").eq("tenant_id", tenantId).maybeSingle();
+  const { error } = existing
+    ? await supabase.from("integration_bling").update(patch).eq("id", existing.id)
+    : await supabase.from("integration_bling").insert({
+      tenant_id: tenantId, ...patch,
+      sync_orders: true, sync_products: true, sync_stock: false, sync_invoices: true,
+      sync_marketplaces: true, sync_ecommerce: true, sync_logistics: true,
+    });
+  if (error) {
+    console.error("[bling-oauth-callback] cartzy app: erro ao salvar", error.message);
+    return back(publicBaseUrl, false, "Erro ao salvar a conexão. Tente de novo.");
+  }
+  console.log(`[bling-oauth-callback] conectado pelo aplicativo do Cartzy: tenant=${tenantId} empresa=${companyId || "(aprende no 1º aviso)"}`);
+  return back(publicBaseUrl, true);
+}

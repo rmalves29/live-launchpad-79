@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { blingAppCreds } from "../_shared/bling-app.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -65,7 +66,7 @@ serve(async (req) => {
     // 3. Buscar token Bling
     const { data: blingConfig } = await supabase
       .from('integration_bling')
-      .select('access_token, refresh_token, client_id, client_secret, token_expires_at')
+      .select('access_token, refresh_token, client_id, client_secret, token_expires_at, app_mode')
       .eq('tenant_id', tenant_id)
       .eq('is_active', true)
       .maybeSingle();
@@ -84,9 +85,9 @@ serve(async (req) => {
       const bufferMs = 5 * 60 * 1000;
       if (expiresAt.getTime() - Date.now() < bufferMs) {
         log('Token expirado, renovando...');
-        if (blingConfig.refresh_token && blingConfig.client_id && blingConfig.client_secret) {
+        if (blingConfig.refresh_token && blingAppCreds(blingConfig)) {
           try {
-            const credentials = btoa(`${blingConfig.client_id}:${blingConfig.client_secret}`);
+            const credentials = btoa(`${blingAppCreds(blingConfig)!.client_id}:${blingAppCreds(blingConfig)!.client_secret}`);
             const refreshRes = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
               method: 'POST',
               headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'enable-jwt': '1', 'Authorization': `Basic ${credentials}` },

@@ -1,0 +1,31 @@
+// Aplicativo do Bling usado por uma integração.
+// - app_mode = 'cartzy': a loja conectou com um clique pelo aplicativo único do Cartzy
+//   (segredos BLING_APP_CLIENT_ID / BLING_APP_CLIENT_SECRET; nunca ficam na tabela, que a loja consegue ler).
+// - app_mode = 'proprio' (padrão, como sempre foi): a loja criou o próprio aplicativo e salvou client_id/secret.
+// deno-lint-ignore-file no-explicit-any
+
+export type BlingAppCreds = { client_id: string; client_secret: string };
+
+/** Aplicativo único do Cartzy no Bling, ou null se os segredos não estão configurados. */
+export function cartzyBlingApp(): BlingAppCreds | null {
+  const id = (Deno.env.get("BLING_APP_CLIENT_ID") || "").trim();
+  const secret = (Deno.env.get("BLING_APP_CLIENT_SECRET") || "").trim();
+  return id && secret ? { client_id: id, client_secret: secret } : null;
+}
+
+export function usesCartzyApp(integ: any): boolean {
+  return String(integ?.app_mode || "") === "cartzy";
+}
+
+/** Credenciais certas para renovar o token / trocar o código desta integração. */
+export function blingAppCreds(integ: any): BlingAppCreds | null {
+  if (usesCartzyApp(integ)) return cartzyBlingApp();
+  if (integ?.client_id && integ?.client_secret) return { client_id: String(integ.client_id), client_secret: String(integ.client_secret) };
+  return null;
+}
+
+/** Cabeçalho Basic para o endpoint de token do Bling (ou null sem credenciais). */
+export function blingBasicAuth(integ: any): string | null {
+  const c = blingAppCreds(integ);
+  return c ? `Basic ${btoa(`${c.client_id}:${c.client_secret}`)}` : null;
+}

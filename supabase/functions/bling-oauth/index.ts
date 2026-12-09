@@ -1,5 +1,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
+import { blingAppCreds, cartzyBlingApp } from "../_shared/bling-app.ts";
+import { randomCode } from "../_shared/provider-oauth.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -22,10 +25,44 @@ serve(async (req) => {
 
     const url = new URL(req.url);
     const action = url.searchParams.get("action");
+    const reqBody = await req.json().catch(() => ({}));
+    // Toda ação age sobre um tenant: só a própria loja (ou super admin / chamada interna) pode.
+    if (!reqBody?.tenant_id) {
+      return new Response(JSON.stringify({ error: "tenant_id é obrigatório" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+    const guard = await authorizeTenantCaller(req, supabase, String(reqBody.tenant_id));
+    if (!guard.ok) return guardResponse(guard, corsHeaders);
+    const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
-    // Ação: Iniciar OAuth - gera a URL de autorização
+    // Ação: o aplicativo único do Cartzy está configurado? (mostra o botão "Conectar com Bling")
+    if (action === "app_info") {
+      return json({ cartzy_app_available: !!cartzyBlingApp() });
+    }
+
+    // Ação: conexão com um clique pelo aplicativo do Cartzy (a loja só entra com o login dela e aprova)
+    if (action === "authorize_cartzy") {
+      const app = cartzyBlingApp();
+      if (!app) return json({ error: "Conexão com um clique ainda não liberada. Use a opção com aplicativo próprio." }, 400);
+      const state = randomCode();
+      await supabase.from("provider_oauth_states").delete().lt("expires_at", new Date(Date.now() - 86_400_000).toISOString());
+      const { error: stErr } = await supabase.from("provider_oauth_states").insert({
+        state, tenant_id: reqBody.tenant_id, provider: "bling", user_id: (guard as any).userId || null,
+        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+      if (stErr) {
+        console.error("[bling-oauth] state:", stErr.message);
+        return json({ error: "Não foi possível iniciar a conexão" }, 500);
+      }
+      const params = new URLSearchParams({
+        response_type: "code", client_id: app.client_id,
+        redirect_uri: `${supabaseUrl}/functions/v1/bling-oauth-callback`, state,
+      });
+      return json({ authorization_url: `${BLING_AUTH_URL}?${params.toString()}` });
+    }
+
+    // Ação: Iniciar OAuth - gera a URL de autorização (aplicativo próprio da loja)
     if (action === "authorize") {
-      const { tenant_id } = await req.json();
+      const { tenant_id } = reqBody;
 
       if (!tenant_id) {
         return new Response(
@@ -86,7 +123,7 @@ serve(async (req) => {
 
     // Ação: Verificar status do token
     if (action === "status") {
-      const { tenant_id } = await req.json();
+      const { tenant_id } = reqBody;
 
       if (!tenant_id) {
         return new Response(
@@ -97,7 +134,7 @@ serve(async (req) => {
 
       const { data: integration, error } = await supabase
         .from("integration_bling")
-        .select("access_token, refresh_token, token_expires_at, is_active")
+        .select("access_token, refresh_token, token_expires_at, is_active, app_mode, bling_company_id")
         .eq("tenant_id", tenant_id)
         .single();
 
@@ -121,7 +158,9 @@ serve(async (req) => {
           authorized: hasValidToken,
           is_active: integration.is_active,
           is_expired: isExpired,
-          expires_at: integration.token_expires_at
+          expires_at: integration.token_expires_at,
+          app_mode: integration.app_mode || "proprio",
+          company_identified: !!integration.bling_company_id
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -129,7 +168,7 @@ serve(async (req) => {
 
     // Ação: Refresh token
     if (action === "refresh") {
-      const { tenant_id } = await req.json();
+      const { tenant_id } = reqBody;
 
       if (!tenant_id) {
         return new Response(
@@ -151,8 +190,10 @@ serve(async (req) => {
         );
       }
 
-      // Fazer requisição para renovar o token
-      const credentials = btoa(`${integration.client_id}:${integration.client_secret}`);
+      // Fazer requisição para renovar o token (aplicativo próprio ou o do Cartzy)
+      const creds = blingAppCreds(integration);
+      if (!creds) return json({ error: "Credenciais do aplicativo não encontradas" }, 400);
+      const credentials = btoa(`${creds.client_id}:${creds.client_secret}`);
       
       const tokenResponse = await fetch(BLING_TOKEN_URL, {
         method: "POST",

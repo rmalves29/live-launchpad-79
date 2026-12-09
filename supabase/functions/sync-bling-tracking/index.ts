@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
+import { blingAppCreds } from "../_shared/bling-app.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -37,9 +38,9 @@ async function getValidAccessToken(supabase: any, integration: any): Promise<str
     const now = new Date();
     if (expiresAt.getTime() - now.getTime() < 5 * 60 * 1000) {
       console.log("[sync-bling-tracking] Token expirado, renovando...");
-      if (!integration.refresh_token || !integration.client_id || !integration.client_secret) return null;
+      if (!integration.refresh_token || !blingAppCreds(integration)) return null;
       try {
-        const credentials = btoa(`${integration.client_id}:${integration.client_secret}`);
+        const credentials = btoa(`${blingAppCreds(integration)!.client_id}:${blingAppCreds(integration)!.client_secret}`);
         const response = await fetch("https://api.bling.com.br/Api/v3/oauth/token", {
           method: "POST",
           headers: {

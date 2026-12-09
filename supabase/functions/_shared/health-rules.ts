@@ -84,13 +84,13 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
 
   // 5–7) Bling: configuração das integrações ativas
   const { data: blings } = await supabase.from("integration_bling")
-    .select("tenant_id, client_id, client_secret, token_expires_at, bling_company_id").eq("is_active", true);
+    .select("tenant_id, client_id, client_secret, token_expires_at, bling_company_id, app_mode").eq("is_active", true);
   const active = blings || [];
   const names = await tenantNames(supabase, active.map((b: any) => b.tenant_id));
   const nm = (id: string) => names.get(id) || id;
 
   for (const b of active) {
-    if (!b.client_id || !b.client_secret) {
+    if (b.app_mode !== "cartzy" && (!b.client_id || !b.client_secret)) {
       alerts.push({
         key: `bling_sem_credenciais_${b.tenant_id}`,
         title: `Bling da ${nm(b.tenant_id)}: integração ativa sem as credenciais do aplicativo`,
@@ -110,6 +110,17 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
         severity: "error",
       });
     }
+  }
+  const semEmpresa = active.filter((b: any) => b.app_mode === "cartzy" && !b.bling_company_id);
+  if (semEmpresa.length > 1) {
+    alerts.push({
+      key: "bling_app_cartzy_sem_empresa",
+      title: `Bling (aplicativo do Cartzy): ${semEmpresa.length} lojas ainda sem a empresa identificada (${semEmpresa.map((b: any) => nm(b.tenant_id)).join(", ")})`,
+      problem: "Avisos de produto/estoque dessas lojas são recusados até cada uma ter a empresa do Bling gravada.",
+      hint: "Reconectar o Bling nessas lojas (a empresa é lida na conexão) ou gravar integration_bling.bling_company_id.",
+      detail: { tenants: semEmpresa.map((b: any) => b.tenant_id) },
+      severity: "warn",
+    });
   }
   const byClient = new Map<string, any[]>();
   for (const b of active) if (b.client_id) byClient.set(b.client_id, [...(byClient.get(b.client_id) || []), b]);

@@ -3,6 +3,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
 import { blingFetchWithRetry, chooseLogisticServiceAlias, delay, formatBlingPhone, getFrenetServiceCodeCandidate, inferFrenetCarrierName, isDuplicateNumeroError, isInsufficientStockError, isValidCPF, matchesLogisticService, normalizeFrenetServiceLabel, normalizeShippingText, normalizeUF, stripFrenetPrefix, validEmailOrEmpty, type BlingFetchResult } from "../_shared/bling-order-helpers.ts";
+import { blingAppCreds } from "../_shared/bling-app.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -256,13 +257,13 @@ async function ensureBlingNoStockServiceProduct(accessToken: string): Promise<nu
 }
 
 async function refreshBlingToken(supabase: any, integration: any): Promise<string | null> {
-  if (!integration.refresh_token || !integration.client_id || !integration.client_secret) {
+  if (!integration.refresh_token || !blingAppCreds(integration)) {
     console.error('[bling-sync-orders] Missing credentials for token refresh');
     return null;
   }
 
   try {
-    const credentials = btoa(`${integration.client_id}:${integration.client_secret}`);
+    const credentials = btoa(`${blingAppCreds(integration)!.client_id}:${blingAppCreds(integration)!.client_secret}`);
 
     const response = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
       method: 'POST',
@@ -1662,7 +1663,7 @@ serve(async (req) => {
       // Fetch all active Bling integrations
       const { data: allIntegrations, error: allIntError } = await supabase
         .from('integration_bling')
-        .select('tenant_id, access_token, refresh_token, client_id, client_secret, token_expires_at, sync_orders')
+        .select('tenant_id, access_token, refresh_token, client_id, client_secret, token_expires_at, sync_orders, app_mode')
         .eq('is_active', true)
         .not('access_token', 'is', null);
       
