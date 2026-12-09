@@ -3,7 +3,7 @@
 // O token vai para o mesmo campo que o token colado à mão já usava, então cobrança e frete seguem iguais.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { backToPanel, callbackUrl, isProvider, oauthApp, parseTokenResponse, tokenRequest, type OAuthProvider } from "../_shared/provider-oauth.ts";
+import { meUserAgent, backToPanel, callbackUrl, isProvider, oauthApp, parseTokenResponse, tokenRequest, type OAuthProvider } from "../_shared/provider-oauth.ts";
 
 const env = (k: string) => Deno.env.get(k);
 const panel = () => env("PUBLIC_BASE_URL") || "https://app.cartzy.com.br";
@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
     const app = oauthApp(provider, env);
     if (!app) return back(provider, "error", "Conexão automática ainda não liberada.");
 
-    const tr = tokenRequest(provider, app, { type: "authorization_code", code, redirectUri: callbackUrl(supabaseUrl), codeVerifier: st.code_verifier || undefined });
+    const tr = tokenRequest(provider, app, { type: "authorization_code", code, redirectUri: callbackUrl(supabaseUrl), codeVerifier: st.code_verifier || undefined }, meUserAgent(env));
     const resp = await fetch(tr.url, { method: "POST", headers: tr.headers, body: tr.body });
     const tok = parseTokenResponse(provider, resp.status, await resp.text());
     if (!tok.ok) {

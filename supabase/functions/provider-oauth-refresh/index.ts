@@ -3,7 +3,7 @@
 // a integração (o token atual segue valendo até vencer) — a tela da integração pede para conectar de novo.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { RENEW_BEFORE_MS, oauthApp, parseTokenResponse, tokenRequest, type OAuthProvider } from "../_shared/provider-oauth.ts";
+import { meUserAgent, RENEW_BEFORE_MS, oauthApp, parseTokenResponse, tokenRequest, type OAuthProvider } from "../_shared/provider-oauth.ts";
 
 const env = (k: string) => Deno.env.get(k);
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
@@ -22,7 +22,7 @@ async function renew(supabase: any, provider: OAuthProvider) {
   const { data: rows } = await t.filter(supabase.from(t.table).select(`id, tenant_id, refresh_token, ${t.expires}`))
     .eq("connected_via", "oauth").not("refresh_token", "is", null).lte(t.expires, limit).limit(200);
   for (const row of rows || []) {
-    const tr = tokenRequest(provider, app, { type: "refresh_token", refreshToken: row.refresh_token });
+    const tr = tokenRequest(provider, app, { type: "refresh_token", refreshToken: row.refresh_token }, meUserAgent(env));
     let tok;
     try {
       const resp = await fetch(tr.url, { method: "POST", headers: tr.headers, body: tr.body });

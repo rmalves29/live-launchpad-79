@@ -116,3 +116,10 @@ test('renovação usa a mesma conta para gravar e não desliga a integração qu
   assert.match(src, /oauth_status: tok\.invalidGrant \? "reconectar"/);
   assert.doesNotMatch(src, /is_active: false/);
 });
+
+test('User-Agent do Melhor Envio: e-mail vem do segredo ME_CONTACT_EMAIL', () => {
+  assert.equal(o.meUserAgent(() => undefined), 'Cartzy (app.cartzy.com.br)');
+  assert.equal(o.meUserAgent((k) => (k === 'ME_CONTACT_EMAIL' ? ' dev@exemplo.com ' : undefined)), 'Cartzy (dev@exemplo.com)');
+  const r = o.tokenRequest('melhor_envio', APP, { type: 'refresh_token', refreshToken: 'R' }, 'Cartzy (dev@exemplo.com)');
+  assert.equal(r.headers['User-Agent'], 'Cartzy (dev@exemplo.com)');
+});

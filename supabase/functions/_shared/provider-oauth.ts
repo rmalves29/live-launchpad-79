@@ -39,7 +39,11 @@ export const RENEW_BEFORE_MS: Record<OAuthProvider, number> = {
 /** o state (código de uso único do botão) vale 10 minutos */
 export const STATE_TTL_MS = 10 * 60_000;
 
-export const ME_USER_AGENT = "Cartzy (contato@cartzy.com.br)";
+/** O Melhor Envio pede "Aplicação (e-mail de contato técnico)" em cada chamada; o e-mail vem do segredo ME_CONTACT_EMAIL. */
+export function meUserAgent(env: (k: string) => string | undefined): string {
+  const email = (env("ME_CONTACT_EMAIL") || "").trim();
+  return `Cartzy (${email || "app.cartzy.com.br"})`;
+}
 
 export function isProvider(v: unknown): v is OAuthProvider {
   return v === "mercado_pago" || v === "melhor_envio";
@@ -106,6 +110,7 @@ export function tokenRequest(
   provider: OAuthProvider,
   app: OAuthApp,
   grant: { type: "authorization_code"; code: string; redirectUri: string; codeVerifier?: string } | { type: "refresh_token"; refreshToken: string },
+  userAgent = "Cartzy (app.cartzy.com.br)",
 ): TokenRequest {
   const body: Record<string, string> = { client_id: app.clientId, client_secret: app.clientSecret, grant_type: grant.type };
   if (grant.type === "authorization_code") {
@@ -116,7 +121,7 @@ export function tokenRequest(
     body.refresh_token = grant.refreshToken;
   }
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
-  if (provider === "melhor_envio") headers["User-Agent"] = ME_USER_AGENT;
+  if (provider === "melhor_envio") headers["User-Agent"] = userAgent;
   return { url: TOKEN_URL[provider], headers, body: JSON.stringify(body) };
 }
 
