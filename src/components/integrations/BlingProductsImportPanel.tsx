@@ -1,6 +1,7 @@
 /**
  * Importar produtos do Bling para o Cartzy.
- * Passo 1: "Buscar produtos" mostra uma prévia (nada é gravado). Passo 2: "Importar selecionados" cria no Cartzy.
+ * Passo 1: "Buscar produtos" mostra uma prévia (nada é gravado, nem estoque). Passo 2: "Importar selecionados" cria no Cartzy.
+ * Estoque (09/12/2026): a prévia só mostra quantos produtos mudariam; gravar é o botão "Atualizar estoque com o Bling", com confirmação.
  * O saldo vem do depósito escolhido na integração; o código do Bling vai para o SKU ERP; produtos com variação viram pai + filhos.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -33,6 +34,8 @@ interface PreviewRow {
   status: 'novo' | 'existe' | 'vinculado';
   cartzy_id: number | null;
 }
+
+interface StockChange { bling_id: number; cartzy_id: number; de: number; para: number; nome: string }
 
 interface ImportResult {
   bling_id: number;
@@ -89,6 +92,9 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<Record<number, ImportResult>>({});
+  const [stockPending, setStockPending] = useState<StockChange[]>([]);
+  const [confirmStock, setConfirmStock] = useState(false);
+  const [applyingStock, setApplyingStock] = useState(false);
 
   const listKey = `${storeId}|${onlyStock}|${withInactive}`;
 
@@ -126,11 +132,12 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
     cancelRef.current = false;
     const map = new Map<number, PreviewRow>();
     let finished = false;
-    let stockUpdated = 0;
+    const pending = new Map<number, StockChange>();
+    setStockPending([]);
     try {
       for (let pg = 1; pg <= MAX_PAGES && !cancelRef.current; pg++) {
         const data = await call({ tenant_id: tenantId, action: 'preview', page: pg, search: '', store_id: storeId ? Number(storeId) : null, only_stock: onlyStock, include_inactive: withInactive });
-        stockUpdated += Number(data.stock_updated) || 0;
+        for (const c of (data.stock_pending || []) as StockChange[]) pending.set(c.cartzy_id, c);
         // o mesmo produto pai pode voltar em páginas diferentes (as variações caem em páginas distintas): junta em vez de repetir
         for (const r of data.rows as PreviewRow[]) {
           const before = map.get(r.bling_id);
@@ -149,8 +156,9 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
         setRows(list);
         setSavedAt(at);
         writeCache(tenantId, { key: listKey, at, rows: list });
-        toast.success(`${list.length} produtos carregados do Bling e salvos neste navegador.${stockUpdated ? ` Estoque atualizado no Cartzy em ${stockUpdated} produto(s).` : ''}`);
+        toast.success(`${list.length} produtos carregados do Bling e salvos neste navegador.${pending.size ? ` ${pending.size} produto(s) estão com estoque diferente do Bling (nada foi alterado).` : ''}`);
       }
+      setStockPending(Array.from(pending.values()));
       setPage(0);
       setSelected(new Set());
       setResults({});
@@ -158,6 +166,26 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
       toast.error(e?.message || 'Erro ao buscar produtos do Bling');
     } finally {
       setLoading(false);
+    }
+  }
+
+  // Grava no Cartzy o estoque do Bling, só depois da confirmação (em blocos de 200).
+  async function applyStock() {
+    setApplyingStock(true);
+    let updated = 0, skipped = 0;
+    try {
+      for (let i = 0; i < stockPending.length; i += 200) {
+        const data = await call({ tenant_id: tenantId, action: 'apply_stock', changes: stockPending.slice(i, i + 200) });
+        updated += Number(data.stock_updated) || 0;
+        skipped += Number(data.skipped) || 0;
+      }
+      toast.success(`Estoque atualizado com o Bling em ${updated} produto(s).${skipped ? ` ${skipped} pulado(s) porque o estoque mudou desde a busca.` : ''}`);
+      setStockPending([]);
+    } catch (e: any) {
+      toast.error(e?.message || 'Erro ao atualizar o estoque');
+    } finally {
+      setApplyingStock(false);
+      setConfirmStock(false);
     }
   }
 
@@ -277,6 +305,34 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
             </Button>
           )}
         </div>
+
+        {stockPending.length > 0 && !loading && (() => {
+          const zeram = stockPending.filter((c) => c.para === 0).length;
+          return (
+            <Alert>
+              <Package className="h-4 w-4" />
+              <AlertDescription className="space-y-2">
+                <p><b>{stockPending.length} produto(s)</b> estão com estoque diferente do depósito{depositName ? <> <b>{depositName}</b></> : null} no Bling.{zeram ? <> <b className="text-destructive">{zeram} ficariam com estoque zero.</b></> : null} Nada foi alterado.</p>
+                {!confirmStock ? (
+                  <Button size="sm" variant="outline" onClick={() => setConfirmStock(true)} disabled={applyingStock || importing}>Atualizar estoque com o Bling</Button>
+                ) : (
+                  <div className="space-y-2 rounded border border-destructive/40 p-2">
+                    <p className="text-sm">Confirma? O estoque desses {stockPending.length} produto(s) no Cartzy vai ficar igual ao do Bling{zeram ? `, e ${zeram} vão para zero (somem da venda)` : ''}. Exemplos:</p>
+                    <ul className="text-xs text-muted-foreground list-disc pl-4">
+                      {stockPending.slice(0, 5).map((c) => <li key={c.cartzy_id}>{c.nome}: {c.de} → {c.para}</li>)}
+                    </ul>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="destructive" onClick={applyStock} disabled={applyingStock}>
+                        {applyingStock ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}Sim, atualizar estoque
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmStock(false)} disabled={applyingStock}>Cancelar</Button>
+                    </div>
+                  </div>
+                )}
+              </AlertDescription>
+            </Alert>
+          );
+        })()}
 
         {savedAt && !loading && (
           <p className="text-xs text-muted-foreground">

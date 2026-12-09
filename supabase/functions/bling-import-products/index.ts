@@ -315,11 +315,14 @@ serve(async (req) => {
           cartzy_id: linkedRow?.id ?? sameRow?.id ?? null,
         };
       });
-      // Atualiza o estoque no Cartzy dos produtos listados: o saldo do depósito escolhido no Bling vira o estoque do produto.
+      // 09/12/2026: a PRÉVIA NÃO GRAVA MAIS ESTOQUE. Antes, só abrir/paginar esta tela copiava o saldo do depósito do Bling para o
+      // Cartzy (zerou 687 produtos da FL Semi Joias em 19/11). Agora a prévia só calcula as diferenças (stock_pending) e quem
+      // grava é a ação "apply_stock", chamada pelo botão "Atualizar estoque com o Bling" depois da confirmação da loja.
       // Chave: produto já vinculado ao Bling (bling_product_id) ou com o mesmo código ERP (sku_erp = código do Bling).
-      // Só age quando o Bling devolveu o saldo daquele produto (se a consulta de saldos falhar, nada é alterado) e nunca em produto com variações.
+      // Só considera produto cujo saldo o Bling devolveu (se a consulta de saldos falhar, nada entra) e nunca produto com variações.
       let stockUpdated = 0;
       const stockChanged: Array<{ bling_id: number; cartzy_id: number; de: number; para: number }> = [];
+      const stockPending: Array<{ bling_id: number; cartzy_id: number; de: number; para: number; nome: string }> = [];
       const alvos = out.filter((r) => r.formato !== "V" && balances.has(r.bling_id) && (r.status === "vinculado" || r.status === "existe") && r.cartzy_id);
       if (alvos.length) {
         const { data: atuais } = await supabase.from("products").select("id, stock, sku_erp, bling_product_id").eq("tenant_id", tenantId).in("id", alvos.map((r) => r.cartzy_id));
@@ -331,11 +334,30 @@ serve(async (req) => {
           if (!mesmaChave) continue;
           const novo = Math.max(0, Math.floor(Number(r.saldo) || 0));
           if (Number(p.stock) === novo) continue;
-          const { error: upErr } = await supabase.from("products").update({ stock: novo }).eq("id", p.id).eq("tenant_id", tenantId);
-          if (!upErr) { stockUpdated++; stockChanged.push({ bling_id: r.bling_id, cartzy_id: Number(p.id), de: Number(p.stock) || 0, para: novo }); }
+          stockPending.push({ bling_id: r.bling_id, cartzy_id: Number(p.id), de: Number(p.stock) || 0, para: novo, nome: r.nome });
         }
       }
-      return json({ ok: true, page, has_more: hasMore, ignored, deposit_id: depositId, only_stock: onlyStock, include_inactive: criterio === 5, rows: out, stock_updated: stockUpdated, stock_changed: stockChanged.slice(0, 50) });
+      return json({ ok: true, page, has_more: hasMore, ignored, deposit_id: depositId, only_stock: onlyStock, include_inactive: criterio === 5, rows: out, stock_updated: stockUpdated, stock_changed: stockChanged.slice(0, 50), stock_pending: stockPending });
+    }
+
+    // ======================= ATUALIZAR ESTOQUE (com confirmação da loja) =======================
+    // Recebe as diferenças que a prévia mostrou e grava só as que continuam válidas: mesmo produto da loja, mesma chave do Bling
+    // e estoque do Cartzy igual ao "de" da prévia (se mudou desde então, por venda por exemplo, aquele produto é pulado).
+    if (action === "apply_stock") {
+      const itens = (Array.isArray(body.changes) ? body.changes : []).slice(0, 500)
+        .map((c: any) => ({ cartzy_id: Number(c.cartzy_id), bling_id: Number(c.bling_id), de: Number(c.de), para: Math.max(0, Math.floor(Number(c.para))) }))
+        .filter((c: any) => c.cartzy_id > 0 && c.bling_id > 0 && Number.isFinite(c.de) && Number.isFinite(c.para));
+      if (!itens.length) return json({ error: "Nenhuma alteração de estoque enviada." }, 400);
+      const { data: atuais } = await supabase.from("products").select("id, stock, bling_product_id, sku_erp").eq("tenant_id", tenantId).in("id", itens.map((c: any) => c.cartzy_id));
+      const atual = new Map<number, any>((atuais || []).map((p: any) => [Number(p.id), p]));
+      let updated = 0, skipped = 0;
+      for (const c of itens) {
+        const p = atual.get(c.cartzy_id);
+        if (!p || Number(p.stock) !== c.de || (Number(p.bling_product_id) !== c.bling_id && !p.sku_erp)) { skipped++; continue; }
+        const { error: upErr } = await supabase.from("products").update({ stock: c.para }).eq("id", c.cartzy_id).eq("tenant_id", tenantId).eq("stock", c.de);
+        if (upErr) skipped++; else updated++;
+      }
+      return json({ ok: true, stock_updated: updated, skipped });
     }
 
     // ======================= IMPORTAÇÃO =======================
