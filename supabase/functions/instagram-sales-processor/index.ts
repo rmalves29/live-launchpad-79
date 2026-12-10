@@ -5,6 +5,7 @@
 //      marca a sacola como expirada e avisa a fila de espera (status "available") do produto liberado;
 //   3) sacolas pagas → marca como "paid".
 // action "end_live" {tenant_id, session_id} (usuário logado da empresa): encerra a live e manda o link de todas as sacolas dela.
+// action "list_media" {tenant_id, limit?, after?} (usuário logado): galeria de posts da conta conectada.
 // action "send_now" {tenant_id, bag_id} (usuário logado): manda o link de uma sacola agora.
 // Só age em empresas com tenants.menu_flags.instagram_vendas = true.
 // deno-lint-ignore-file no-explicit-any
@@ -283,6 +284,42 @@ Deno.serve(async (req) => {
         else result.failed++;
       }
       return json({ ok: true, ...result });
+    }
+
+    if (action === 'list_media') {
+      // Galeria: últimos posts/reels da conta conectada (5 por página, "ver mais" usa o cursor `after`).
+      const { data: integ } = await supabase
+        .from('integration_instagram')
+        .select('page_access_token, access_token, instagram_username')
+        .eq('tenant_id', tenantId)
+        .eq('is_active', true)
+        .maybeSingle();
+      const token = integ?.page_access_token || integ?.access_token;
+      if (!token) return json({ error: 'Conecte o Instagram da empresa primeiro' }, 400);
+      const limit = Math.min(Math.max(Number(body?.limit) || 5, 1), 25);
+      const after = body?.after ? `&after=${encodeURIComponent(String(body.after))}` : '';
+      const res = await fetch(
+        `https://graph.instagram.com/v21.0/me/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,media_product_type&limit=${limit}${after}&access_token=${encodeURIComponent(token)}`,
+      );
+      const mj = await res.json().catch(() => ({}));
+      if (!res.ok) return json({ error: mj?.error?.message || 'Não consegui buscar os posts do Instagram' }, 502);
+      const items = (Array.isArray(mj?.data) ? mj.data : [])
+        .filter((m: any) => m.media_product_type !== 'LIVE')
+        .map((m: any) => ({
+          id: String(m.id),
+          caption: m.caption ? String(m.caption).slice(0, 300) : null,
+          image: m.media_type === 'VIDEO' ? (m.thumbnail_url || null) : (m.media_url || m.thumbnail_url || null),
+          is_video: m.media_type === 'VIDEO',
+          permalink: m.permalink || null,
+          timestamp: m.timestamp || null,
+          comments_count: m.comments_count ?? null,
+        }));
+      return json({
+        ok: true,
+        username: integ?.instagram_username || null,
+        items,
+        next: mj?.paging?.next ? (mj?.paging?.cursors?.after || null) : null,
+      });
     }
 
     if (action === 'send_now') {

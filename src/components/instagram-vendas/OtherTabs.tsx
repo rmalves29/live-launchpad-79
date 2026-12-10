@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Clock, ImagePlus, MessageCircle, Plus, Search, Send, Trash2, Wallet } from 'lucide-react';
+import { Clock, ImagePlus, MessageCircle, Search, Send, Trash2, Wallet } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import type { IgData } from './useInstagramVendas';
@@ -15,22 +15,76 @@ import { BAG_STATUS, dt, money, summarize } from './data';
 const db = supabase as any;
 
 /* ---------------- Posts que vendem ---------------- */
+type IgMedia = { id: string; caption: string | null; image: string | null; is_video: boolean; permalink: string | null; timestamp: string | null; comments_count: number | null };
+
+function parseCodes(v: string) {
+  return v.split(/[,\s]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
+}
+
+function MediaCard({ m, existing, tenantId, onSaved }: { m: IgMedia; existing?: SalePost; tenantId: string; onSaved: () => void }) {
+  const [codes, setCodes] = useState((existing?.accepted_codes || []).join(', '));
+  const [saving, setSaving] = useState(false);
+  const active = !!existing?.is_active;
+
+  const save = async (activate: boolean) => {
+    setSaving(true);
+    const list = parseCodes(codes);
+    const payload = { accepted_codes: list.length ? list : null, is_active: activate };
+    const { error } = existing
+      ? await db.from('instagram_sale_posts').update(payload).eq('id', existing.id)
+      : await db.from('instagram_sale_posts').insert({ tenant_id: tenantId, media_id: m.id, title: m.caption ? m.caption.split('\n')[0].slice(0, 80) : null, ...payload });
+    setSaving(false);
+    if (error) return toast.error('Não salvou: ' + error.message);
+    toast.success(activate ? 'Post vendendo' : 'Post pausado');
+    onSaved();
+  };
+
+  return (
+    <Card className={`overflow-hidden ${active ? 'ring-2 ring-pink-500' : ''}`}>
+      <a href={m.permalink || undefined} target="_blank" rel="noreferrer" className="block relative aspect-square bg-muted">
+        {m.image ? <img src={m.image} alt="" className="h-full w-full object-cover" loading="lazy" /> : <div className="h-full w-full flex items-center justify-center text-xs text-muted-foreground">sem imagem</div>}
+        {m.is_video && <span className="absolute top-2 left-2 text-[10px] rounded bg-black/60 text-white px-1.5 py-0.5">Reels</span>}
+        {active && <span className="absolute top-2 right-2 text-[10px] rounded bg-pink-600 text-white px-1.5 py-0.5">Vendendo</span>}
+      </a>
+      <CardContent className="pt-3 space-y-2">
+        <div className="text-xs text-muted-foreground line-clamp-2 min-h-[2rem]">{m.caption || 'Sem legenda'}</div>
+        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>{m.timestamp ? dt(m.timestamp) : ''}</span>
+          {m.comments_count != null && <span className="flex items-center gap-1"><MessageCircle className="h-3 w-3" /> {m.comments_count}</span>}
+        </div>
+        <Input placeholder="Códigos: C001, C002 (vazio = todos)" value={codes} onChange={(e) => setCodes(e.target.value)} className="h-8 text-xs" />
+        {active ? (
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" className="flex-1" disabled={saving} onClick={() => save(true)}>Salvar códigos</Button>
+            <Button size="sm" variant="ghost" disabled={saving} onClick={() => save(false)}>Pausar</Button>
+          </div>
+        ) : (
+          <Button size="sm" className="w-full" disabled={saving} onClick={() => save(true)}>Vender neste post</Button>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { posts, comments, productsByCode } = data;
-  const [form, setForm] = useState({ media_id: '', title: '', codes: '', ends_at: '' });
+  const [media, setMedia] = useState<IgMedia[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const add = async () => {
-    if (!form.media_id.trim()) return toast.error('Informe o ID da publicação');
-    const codes = form.codes.split(/[,\s]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
-    const { error } = await db.from('instagram_sale_posts').insert({
-      tenant_id: tenantId, media_id: form.media_id.trim(), title: form.title.trim() || null,
-      accepted_codes: codes.length ? codes : null, ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
-    });
-    if (error) return toast.error('Não salvou: ' + error.message);
-    setForm({ media_id: '', title: '', codes: '', ends_at: '' });
-    toast.success('Post liberado para vender');
-    data.reload();
+  const load = async (after?: string | null) => {
+    setLoading(true);
+    setLoadError(null);
+    const { data: r, error } = await supabase.functions.invoke('instagram-sales-processor', { body: { action: 'list_media', tenant_id: tenantId, limit: 5, after: after || undefined } });
+    setLoading(false);
+    if (error || r?.error) { setLoadError(r?.error || 'Não consegui buscar os posts do Instagram'); return; }
+    setMedia((prev) => (after ? [...prev, ...(r.items || [])] : (r.items || [])));
+    setNext(r.next || null);
   };
+  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tenantId]);
+
+  const byMedia = useMemo(() => new Map(posts.map((p) => [p.media_id, p])), [posts]);
   const toggle = async (p: SalePost) => { await db.from('instagram_sale_posts').update({ is_active: !p.is_active }).eq('id', p.id); data.reload(); };
   const remove = async (p: SalePost) => { if (confirm('Tirar este post da lista de posts que vendem?')) { await db.from('instagram_sale_posts').delete().eq('id', p.id); data.reload(); } };
 
@@ -38,18 +92,28 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
     <div className="space-y-4">
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><ImagePlus className="h-4 w-4 text-pink-600" /> Liberar um post para vender</CardTitle>
-          <CardDescription>Comentários com código só viram pedido nos posts desta lista. Deixe os códigos em branco para aceitar qualquer produto.</CardDescription>
+          <CardTitle className="text-base flex items-center gap-2"><ImagePlus className="h-4 w-4 text-pink-600" /> Seus posts no Instagram</CardTitle>
+          <CardDescription>Escolha o post, digite os códigos dos produtos e clique em "Vender neste post". Comentários com esses códigos viram sacola.</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-[1.3fr_1fr_1fr_1fr_auto] items-end">
-          <div className="space-y-1"><Label className="text-xs">ID da publicação</Label><Input placeholder="ex.: 17912345678901234" value={form.media_id} onChange={(e) => setForm({ ...form, media_id: e.target.value })} /></div>
-          <div className="space-y-1"><Label className="text-xs">Nome</Label><Input placeholder="Coleção Trevo" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
-          <div className="space-y-1"><Label className="text-xs">Códigos aceitos</Label><Input placeholder="C001, C004" value={form.codes} onChange={(e) => setForm({ ...form, codes: e.target.value })} /></div>
-          <div className="space-y-1"><Label className="text-xs">Vende até</Label><Input type="datetime-local" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} /></div>
-          <Button onClick={add}><Plus className="h-4 w-4" /> Adicionar</Button>
+        <CardContent className="space-y-3">
+          {loadError ? (
+            <div className="text-sm text-red-600 flex items-center justify-between gap-2">{loadError}<Button size="sm" variant="outline" onClick={() => load()}>Tentar de novo</Button></div>
+          ) : media.length === 0 && loading ? (
+            <div className="text-sm text-muted-foreground py-8 text-center">Buscando seus posts…</div>
+          ) : media.length === 0 ? (
+            <div className="text-sm text-muted-foreground py-8 text-center">Nenhum post encontrado na conta conectada.</div>
+          ) : (
+            <div className="grid gap-3 grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
+              {media.map((m) => <MediaCard key={m.id + (byMedia.get(m.id)?.id || '')} m={m} existing={byMedia.get(m.id)} tenantId={tenantId} onSaved={data.reload} />)}
+            </div>
+          )}
+          {next && !loadError && (
+            <div className="text-center"><Button variant="outline" disabled={loading} onClick={() => load(next)}>{loading ? 'Carregando…' : 'Ver mais'}</Button></div>
+          )}
         </CardContent>
       </Card>
 
+      <div className="text-sm font-semibold pt-2">Posts liberados</div>
       {posts.length === 0 ? (
         <Card className="border-dashed"><CardContent className="py-12 text-center text-sm text-muted-foreground">Nenhum post liberado ainda.</CardContent></Card>
       ) : (
