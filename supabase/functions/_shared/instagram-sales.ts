@@ -76,7 +76,9 @@ export function liveAcceptsProduct(
   settings: InstagramSalesSettings,
   productId: number,
 ): boolean {
-  const mode = session?.live_mode || settings.live_mode;
+  // Sem sessão aberta (a live é detectada sozinha pelos comentários), todos os códigos valem.
+  if (!session) return true;
+  const mode = session.live_mode || settings.live_mode;
   if (mode === 'all_codes') return true;
   return !!session?.showing_product_id && Number(session.showing_product_id) === Number(productId);
 }
@@ -128,7 +130,8 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
   items_count: number; total_amount: number;
 }) {
   const now = new Date();
-  const sendAfter = row.is_live
+  // Live com sessão aberta: link sai no "Encerrar". Sem sessão (live detectada sozinha) ou post: N min após o último código.
+  const sendAfter = row.is_live && ctx.session
     ? null
     : new Date(now.getTime() + ctx.settings.post_send_delay_minutes * 60_000).toISOString();
   const phone = row.customer_phone && !row.customer_phone.startsWith('@') ? row.customer_phone : null;

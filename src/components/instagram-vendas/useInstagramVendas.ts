@@ -1,0 +1,63 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { supabase } from '@/integrations/supabase/client';
+import type { Bag, CommentRow, Product, SalePost, Settings } from './data';
+import { groupLives } from './data';
+
+const db = supabase as any;
+const DAYS = 90;
+
+/** Carrega tudo que o painel usa e mantém atualizado em tempo real. */
+export function useInstagramVendas(tenantId: string | undefined, enabled: boolean) {
+  const [loading, setLoading] = useState(true);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [posts, setPosts] = useState<SalePost[]>([]);
+  const [bags, setBags] = useState<Bag[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [comments, setComments] = useState<CommentRow[]>([]);
+  const timer = useRef<number | null>(null);
+
+  const load = useCallback(async () => {
+    if (!tenantId) return;
+    const since = new Date(Date.now() - DAYS * 86_400_000).toISOString();
+    const [s, p, b, pr, c] = await Promise.all([
+      db.from('instagram_sales_settings').select('*').eq('tenant_id', tenantId).maybeSingle(),
+      db.from('instagram_sale_posts').select('*').eq('tenant_id', tenantId).order('created_at', { ascending: false }),
+      db.from('instagram_sale_bags').select('*').eq('tenant_id', tenantId).order('last_comment_at', { ascending: false }).limit(500),
+      db.from('products').select('id, code, name, stock, price, image_url').eq('tenant_id', tenantId).eq('is_active', true).limit(5000),
+      db.from('instagram_live_comments')
+        .select('id, username, comment_text, product_code, comment_status, matched_qty, created_at, is_live, media_id, order_id')
+        .eq('tenant_id', tenantId).gte('created_at', since)
+        .order('created_at', { ascending: false }).limit(5000),
+    ]);
+    setSettings(s.data || { tenant_id: tenantId, live_mode: 'all_codes', reservation_minutes: 15, post_send_delay_minutes: 30, ignored_usernames: [] });
+    setPosts(p.data || []);
+    setBags(b.data || []);
+    setProducts(pr.data || []);
+    setComments(c.data || []);
+    setLoading(false);
+  }, [tenantId]);
+
+  // Várias mudanças seguidas (live movimentada) viram uma recarga só.
+  const reload = useCallback(() => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(load, 800);
+  }, [load]);
+
+  useEffect(() => {
+    if (!tenantId || !enabled) return;
+    load();
+    const ch = supabase
+      .channel(`ig-vendas-${tenantId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_sale_bags', filter: `tenant_id=eq.${tenantId}` }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_live_comments', filter: `tenant_id=eq.${tenantId}` }, reload)
+      .subscribe();
+    return () => { supabase.removeChannel(ch); if (timer.current) window.clearTimeout(timer.current); };
+  }, [tenantId, enabled, load, reload]);
+
+  const productsByCode = useMemo(() => new Map(products.map((p) => [p.code.toUpperCase(), p])), [products]);
+  const lives = useMemo(() => groupLives(comments), [comments]);
+
+  return { loading, settings, setSettings, posts, bags, products, productsByCode, comments, lives, reload: load };
+}
+
+export type IgData = ReturnType<typeof useInstagramVendas>;

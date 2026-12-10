@@ -1,0 +1,228 @@
+import { useMemo, useState } from 'react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Clock, ImagePlus, MessageCircle, Plus, Search, Send, Trash2, Wallet } from 'lucide-react';
+import { supabase } from '@/integrations/supabase/client';
+import { toast } from 'sonner';
+import type { IgData } from './useInstagramVendas';
+import type { Bag, SalePost, Settings } from './data';
+import { BAG_STATUS, dt, money, summarize } from './data';
+
+const db = supabase as any;
+
+/* ---------------- Posts que vendem ---------------- */
+export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
+  const { posts, comments, productsByCode } = data;
+  const [form, setForm] = useState({ media_id: '', title: '', codes: '', ends_at: '' });
+
+  const add = async () => {
+    if (!form.media_id.trim()) return toast.error('Informe o ID da publicação');
+    const codes = form.codes.split(/[,\s]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
+    const { error } = await db.from('instagram_sale_posts').insert({
+      tenant_id: tenantId, media_id: form.media_id.trim(), title: form.title.trim() || null,
+      accepted_codes: codes.length ? codes : null, ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
+    });
+    if (error) return toast.error('Não salvou: ' + error.message);
+    setForm({ media_id: '', title: '', codes: '', ends_at: '' });
+    toast.success('Post liberado para vender');
+    data.reload();
+  };
+  const toggle = async (p: SalePost) => { await db.from('instagram_sale_posts').update({ is_active: !p.is_active }).eq('id', p.id); data.reload(); };
+  const remove = async (p: SalePost) => { if (confirm('Tirar este post da lista de posts que vendem?')) { await db.from('instagram_sale_posts').delete().eq('id', p.id); data.reload(); } };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2"><ImagePlus className="h-4 w-4 text-pink-600" /> Liberar um post para vender</CardTitle>
+          <CardDescription>Comentários com código só viram pedido nos posts desta lista. Deixe os códigos em branco para aceitar qualquer produto.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 md:grid-cols-[1.3fr_1fr_1fr_1fr_auto] items-end">
+          <div className="space-y-1"><Label className="text-xs">ID da publicação</Label><Input placeholder="ex.: 17912345678901234" value={form.media_id} onChange={(e) => setForm({ ...form, media_id: e.target.value })} /></div>
+          <div className="space-y-1"><Label className="text-xs">Nome</Label><Input placeholder="Coleção Trevo" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
+          <div className="space-y-1"><Label className="text-xs">Códigos aceitos</Label><Input placeholder="C001, C004" value={form.codes} onChange={(e) => setForm({ ...form, codes: e.target.value })} /></div>
+          <div className="space-y-1"><Label className="text-xs">Vende até</Label><Input type="datetime-local" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} /></div>
+          <Button onClick={add}><Plus className="h-4 w-4" /> Adicionar</Button>
+        </CardContent>
+      </Card>
+
+      {posts.length === 0 ? (
+        <Card className="border-dashed"><CardContent className="py-12 text-center text-sm text-muted-foreground">Nenhum post liberado ainda.</CardContent></Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {posts.map((p) => {
+            const s = summarize(comments.filter((c) => !c.is_live && c.media_id === p.media_id), productsByCode);
+            const expired = p.ends_at && new Date(p.ends_at) < new Date();
+            return (
+              <Card key={p.id} className={`overflow-hidden ${!p.is_active || expired ? 'opacity-70' : ''}`}>
+                <div className="h-1.5 bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600" />
+                <CardContent className="pt-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{p.title || 'Post sem nome'}</div>
+                      <div className="text-xs text-muted-foreground truncate">{p.media_id}</div>
+                    </div>
+                    <Switch checked={p.is_active} onCheckedChange={() => toggle(p)} />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(p.accepted_codes?.length ? p.accepted_codes : ['Todos os códigos']).map((c) => (
+                      <span key={c} className="text-xs rounded-md bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300 px-2 py-0.5">{c}</span>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-muted/60 p-2"><div className="font-bold">{s.comments}</div><div className="text-[11px] text-muted-foreground">comentários</div></div>
+                    <div className="rounded-lg bg-muted/60 p-2"><div className="font-bold">{s.pieces}</div><div className="text-[11px] text-muted-foreground">peças</div></div>
+                    <div className="rounded-lg bg-muted/60 p-2"><div className="font-bold text-sm">{money(s.revenue)}</div><div className="text-[11px] text-muted-foreground">faturado</div></div>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span className="flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> {p.ends_at ? (expired ? `Encerrou ${dt(p.ends_at)}` : `Até ${dt(p.ends_at)}`) : 'Sem prazo'}</span>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => remove(p)}><Trash2 className="h-3.5 w-3.5" /></Button>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Sacolas ---------------- */
+const FILTERS: Array<{ key: string; label: string; match: (b: Bag) => boolean }> = [
+  { key: 'all', label: 'Todas', match: () => true },
+  { key: 'open', label: 'Abertas', match: (b) => b.status === 'open' },
+  { key: 'pending_phone', label: 'Sem WhatsApp', match: (b) => b.status === 'pending_phone' },
+  { key: 'link_sent', label: 'Aguardando pagamento', match: (b) => b.status === 'link_sent' },
+  { key: 'paid', label: 'Pagas', match: (b) => b.status === 'paid' },
+  { key: 'closed', label: 'Expiradas', match: (b) => ['expired', 'cancelled'].includes(b.status) },
+];
+
+export function BagsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
+  const { bags } = data;
+  const [filter, setFilter] = useState('all');
+  const [q, setQ] = useState('');
+  const rows = useMemo(() => {
+    const f = FILTERS.find((x) => x.key === filter)!;
+    const t = q.trim().toLowerCase().replace(/^@/, '');
+    return bags.filter((b) => f.match(b) && (!t || (b.username || '').toLowerCase().includes(t) || (b.customer_phone || '').includes(t)));
+  }, [bags, filter, q]);
+
+  const send = async (b: Bag) => {
+    const { data: r, error } = await supabase.functions.invoke('instagram-sales-processor', { body: { action: 'send_now', tenant_id: tenantId, bag_id: b.id } });
+    if (error || r?.error) return toast.error(r?.error || error?.message);
+    toast[r.ok ? 'success' : 'warning'](r.ok ? 'Link enviado pelo WhatsApp' : 'Cliente ainda sem WhatsApp cadastrado');
+    data.reload();
+  };
+
+  const paid = bags.filter((b) => b.status === 'paid');
+  const waiting = bags.filter((b) => b.status === 'link_sent');
+  const open = bags.filter((b) => ['open', 'pending_phone'].includes(b.status));
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 md:grid-cols-3">
+        <Card className="p-4"><div className="text-xs text-muted-foreground">Sacolas abertas</div><div className="text-2xl font-bold">{open.length}</div><div className="text-xs text-muted-foreground">{money(open.reduce((n, b) => n + Number(b.total_amount), 0))}</div></Card>
+        <Card className="p-4"><div className="text-xs text-muted-foreground">Aguardando pagamento</div><div className="text-2xl font-bold">{waiting.length}</div><div className="text-xs text-muted-foreground">{money(waiting.reduce((n, b) => n + Number(b.total_amount), 0))}</div></Card>
+        <Card className="p-4"><div className="text-xs text-muted-foreground">Pagas</div><div className="text-2xl font-bold text-green-600">{paid.length}</div><div className="text-xs text-muted-foreground">{money(paid.reduce((n, b) => n + Number(b.total_amount), 0))}</div></Card>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-3 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base flex items-center gap-2"><Wallet className="h-4 w-4 text-purple-600" /> Sacolas das clientes</CardTitle>
+            <div className="relative"><Search className="h-4 w-4 absolute left-2.5 top-2.5 text-muted-foreground" /><Input className="pl-8 w-64" placeholder="Buscar @ ou telefone" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {FILTERS.map((f) => (
+              <button key={f.key} onClick={() => setFilter(f.key)}
+                className={`text-xs rounded-full px-3 py-1 border transition ${filter === f.key ? 'bg-primary text-primary-foreground border-primary' : 'hover:bg-muted'}`}>
+                {f.label} <span className="opacity-70">({bags.filter(f.match).length})</span>
+              </button>
+            ))}
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader><TableRow><TableHead>Cliente</TableHead><TableHead>Origem</TableHead><TableHead className="text-right">Peças</TableHead><TableHead className="text-right">Total</TableHead><TableHead>Situação</TableHead><TableHead>Link</TableHead><TableHead /></TableRow></TableHeader>
+            <TableBody>
+              {rows.length === 0 && <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-8">Nenhuma sacola aqui.</TableCell></TableRow>}
+              {rows.map((b) => {
+                const st = BAG_STATUS[b.status] || { label: b.status, tone: 'bg-muted' };
+                return (
+                  <TableRow key={b.id}>
+                    <TableCell><div className="font-medium">@{b.username}</div><div className="text-xs text-muted-foreground">{b.customer_phone || 'sem WhatsApp'}{b.order_id ? ` · pedido #${b.order_id}` : ''}</div></TableCell>
+                    <TableCell><span className="text-xs rounded-md bg-muted px-2 py-0.5">{b.source === 'live' ? 'Live' : 'Post'}</span></TableCell>
+                    <TableCell className="text-right tabular-nums">{b.items_count}</TableCell>
+                    <TableCell className="text-right tabular-nums font-semibold">{money(b.total_amount)}</TableCell>
+                    <TableCell><span className={`text-xs rounded-full px-2.5 py-1 font-medium ${st.tone}`}>{st.label}</span>{b.last_error && <div className="text-[11px] text-destructive mt-1 max-w-[220px]">{b.last_error}</div>}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {b.status === 'link_sent' ? <>Enviado {dt(b.link_sent_at)}<br />Reserva até {dt(b.reserved_until)}</>
+                        : b.send_after && ['open', 'pending_phone'].includes(b.status) ? <>Sai {dt(b.send_after)}</> : '—'}
+                    </TableCell>
+                    <TableCell>
+                      {['open', 'pending_phone', 'link_sent'].includes(b.status) && (
+                        <Button size="sm" variant="outline" onClick={() => send(b)}><Send className="h-3.5 w-3.5" /> {b.status === 'link_sent' ? 'Reenviar' : 'Enviar'}</Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+/* ---------------- Configurações ---------------- */
+export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
+  const s = data.settings;
+  const [ignored, setIgnored] = useState((s?.ignored_usernames || []).join(', '));
+  if (!s) return null;
+
+  const save = async (patch: Partial<Settings>) => {
+    const next = { ...s, ...patch, tenant_id: tenantId, updated_at: new Date().toISOString() };
+    const { error } = await db.from('instagram_sales_settings').upsert(next);
+    if (error) return toast.error('Não salvou: ' + error.message);
+    data.setSettings(next);
+    toast.success('Configuração salva');
+  };
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <Card>
+        <CardHeader><CardTitle className="text-base flex items-center gap-2"><Send className="h-4 w-4 text-green-600" /> Link de pagamento no WhatsApp</CardTitle>
+          <CardDescription>A cliente comenta o código, o produto vai para a sacola dela, e o link do checkout chega pelo WhatsApp com tudo que ela pegou.</CardDescription></CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1">
+            <Label>Mandar o link quantos minutos depois do último código</Label>
+            <Input type="number" min={1} defaultValue={s.post_send_delay_minutes}
+              onBlur={(e) => Number(e.target.value) !== s.post_send_delay_minutes && save({ post_send_delay_minutes: Math.max(1, Number(e.target.value) || 30) })} />
+            <p className="text-xs text-muted-foreground">Vale para posts e lives. Na live, você também pode mandar na hora pelo botão "Mandar links".</p>
+          </div>
+          <div className="space-y-1">
+            <Label>Peças ficam reservadas por (minutos)</Label>
+            <Input type="number" min={5} defaultValue={s.reservation_minutes}
+              onBlur={(e) => Number(e.target.value) !== s.reservation_minutes && save({ reservation_minutes: Math.max(5, Number(e.target.value) || 15) })} />
+            <p className="text-xs text-muted-foreground">Conta a partir do envio do link. Sem pagamento, o estoque volta.</p>
+          </div>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle className="text-base flex items-center gap-2"><MessageCircle className="h-4 w-4 text-blue-600" /> Quem não compra</CardTitle>
+          <CardDescription>Comentários da própria conta já são ignorados. Coloque aqui a equipe e perfis que nunca devem virar pedido.</CardDescription></CardHeader>
+        <CardContent className="space-y-2">
+          <Label>@ separados por vírgula</Label>
+          <Input value={ignored} onChange={(e) => setIgnored(e.target.value)} placeholder="@equipe.loja, @fotografa"
+            onBlur={() => save({ ignored_usernames: ignored.split(/[,\s]+/).map((u) => u.replace(/^@+/, '').trim().toLowerCase()).filter(Boolean) })} />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

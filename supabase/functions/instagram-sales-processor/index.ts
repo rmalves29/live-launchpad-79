@@ -265,6 +265,26 @@ Deno.serve(async (req) => {
       return json({ ok: true, ...result });
     }
 
+    if (action === 'send_media') {
+      // Manda agora o link de todas as sacolas abertas de uma live (media_id), sem precisar de sessão.
+      const mediaId = String(body?.media_id || '');
+      if (!mediaId) return json({ error: 'media_id obrigatório' }, 400);
+      const { data: bags } = await supabase
+        .from('instagram_sale_bags')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('media_id', mediaId)
+        .in('status', ['open', 'pending_phone']);
+      const result = { sent: 0, pending_phone: 0, failed: 0 };
+      for (const bag of bags || []) {
+        const st = await sendBagLink(supabase, cache, bag);
+        if (st === 'link_sent') result.sent++;
+        else if (st === 'pending_phone') result.pending_phone++;
+        else result.failed++;
+      }
+      return json({ ok: true, ...result });
+    }
+
     if (action === 'send_now') {
       const { data: bag } = await supabase
         .from('instagram_sale_bags')
