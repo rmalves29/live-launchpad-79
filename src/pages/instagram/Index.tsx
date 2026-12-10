@@ -1,6 +1,6 @@
 import { Card, CardContent } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Instagram, Loader2, Radio, ImageIcon, ShoppingBag, FileBarChart, Settings2, Receipt } from 'lucide-react';
+import { Instagram, Loader2, Radio, ImageIcon, ShoppingBag, FileBarChart, Settings2 } from 'lucide-react';
 import { useTenant } from '@/hooks/useTenant';
 import { isMenuEnabled } from '@/lib/menu-items';
 import { useInstagramVendas } from '@/components/instagram-vendas/useInstagramVendas';
@@ -57,14 +57,12 @@ export default function InstagramVendas() {
             <TabsTrigger value="live" className="gap-1.5"><Radio className="h-4 w-4" /> Live</TabsTrigger>
             <TabsTrigger value="posts" className="gap-1.5"><ImageIcon className="h-4 w-4" /> Posts que vendem</TabsTrigger>
             <TabsTrigger value="bags" className="gap-1.5"><ShoppingBag className="h-4 w-4" /> Sacolas{openBags ? <span className="ml-1 rounded-full bg-primary text-primary-foreground text-[10px] px-1.5">{openBags}</span> : null}</TabsTrigger>
-            <TabsTrigger value="orders" className="gap-1.5"><Receipt className="h-4 w-4" /> Pedidos</TabsTrigger>
             <TabsTrigger value="reports" className="gap-1.5"><FileBarChart className="h-4 w-4" /> Relatórios</TabsTrigger>
             <TabsTrigger value="settings" className="gap-1.5"><Settings2 className="h-4 w-4" /> Configurações</TabsTrigger>
           </TabsList>
           <TabsContent value="live"><LiveTab data={data} tenantId={tenantId} /></TabsContent>
           <TabsContent value="posts"><PostsTab data={data} tenantId={tenantId} /></TabsContent>
-          <TabsContent value="bags"><BagsTab data={data} tenantId={tenantId} /></TabsContent>
-          <TabsContent value="orders"><OrdersTab tenantId={tenantId} /></TabsContent>
+          <TabsContent value="bags"><div className="space-y-4"><OrdersTab tenantId={tenantId} /><BagsTab data={data} tenantId={tenantId} /></div></TabsContent>
           <TabsContent value="reports"><ReportsTab data={data} /></TabsContent>
           <TabsContent value="settings"><SettingsTab data={data} tenantId={tenantId} /></TabsContent>
         </Tabs>
