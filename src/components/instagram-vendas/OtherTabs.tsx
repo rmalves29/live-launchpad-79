@@ -15,6 +15,13 @@ import { BAG_STATUS, dt, money, summarize } from './data';
 const db = supabase as any;
 
 /* ---------------- Posts que vendem ---------------- */
+type MediaKind = 'reels' | 'posts' | 'stories';
+const KINDS: Array<{ key: MediaKind; label: string; hint: string; empty: string }> = [
+  { key: 'reels', label: 'Reels', hint: 'A cliente comenta o código no reels.', empty: 'Nenhum reels encontrado na conta conectada.' },
+  { key: 'posts', label: 'Posts', hint: 'Fotos e carrosséis. A cliente comenta o código no post.', empty: 'Nenhum post de foto encontrado na conta conectada.' },
+  { key: 'stories', label: 'Stories', hint: 'Só aparecem os stories no ar agora (somem em 24h). A cliente responde o story com o código e a resposta chega pelo Direct.', empty: 'Nenhum story no ar agora.' },
+];
+
 type IgMedia = { id: string; caption: string | null; image: string | null; is_video: boolean; permalink: string | null; timestamp: string | null; comments_count: number | null };
 
 function parseCodes(v: string) {
@@ -43,7 +50,7 @@ function MediaCard({ m, existing, tenantId, onSaved }: { m: IgMedia; existing?: 
     <Card className={`overflow-hidden ${active ? 'ring-2 ring-pink-500' : ''}`}>
       <a href={m.permalink || undefined} target="_blank" rel="noreferrer" className="block relative aspect-square bg-muted">
         {m.image ? <img src={m.image} alt="" className="h-full w-full object-cover" loading="lazy" /> : <div className="h-full w-full flex items-center justify-center text-xs text-muted-foreground">sem imagem</div>}
-        {m.is_video && <span className="absolute top-2 left-2 text-[10px] rounded bg-black/60 text-white px-1.5 py-0.5">Reels</span>}
+        {m.is_video && <span className="absolute top-2 left-2 text-[10px] rounded bg-black/60 text-white px-1.5 py-0.5">Vídeo</span>}
         {active && <span className="absolute top-2 right-2 text-[10px] rounded bg-pink-600 text-white px-1.5 py-0.5">Vendendo</span>}
       </a>
       <CardContent className="pt-3 space-y-2">
@@ -68,21 +75,27 @@ function MediaCard({ m, existing, tenantId, onSaved }: { m: IgMedia; existing?: 
 
 export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { posts, comments, productsByCode } = data;
+  const [kind, setKind] = useState<MediaKind>('reels');
   const [media, setMedia] = useState<IgMedia[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const load = async (after?: string | null) => {
+  const load = async (k: MediaKind, after?: string | null) => {
     setLoading(true);
     setLoadError(null);
-    const { data: r, error } = await supabase.functions.invoke('instagram-sales-processor', { body: { action: 'list_media', tenant_id: tenantId, limit: 5, after: after || undefined } });
+    if (!after) setMedia([]);
+    const { data: r, error } = await supabase.functions.invoke('instagram-sales-processor', { body: { action: 'list_media', tenant_id: tenantId, kind: k, limit: 5, after: after || undefined } });
     setLoading(false);
-    if (error || r?.error) { setLoadError(r?.error || 'Não consegui buscar os posts do Instagram'); return; }
-    setMedia((prev) => (after ? [...prev, ...(r.items || [])] : (r.items || [])));
+    if (error || r?.error) { setLoadError(r?.error || 'Não consegui buscar suas publicações no Instagram'); return; }
+    setMedia((prev) => {
+      if (!after) return r.items || [];
+      const seen = new Set(prev.map((m) => m.id));
+      return [...prev, ...(r.items || []).filter((m: IgMedia) => !seen.has(m.id))];
+    });
     setNext(r.next || null);
   };
-  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tenantId]);
+  useEffect(() => { load(kind); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tenantId, kind]);
 
   const byMedia = useMemo(() => new Map(posts.map((p) => [p.media_id, p])), [posts]);
   const toggle = async (p: SalePost) => { await db.from('instagram_sale_posts').update({ is_active: !p.is_active }).eq('id', p.id); data.reload(); };
@@ -92,23 +105,29 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
     <div className="space-y-4">
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><ImagePlus className="h-4 w-4 text-pink-600" /> Seus posts no Instagram</CardTitle>
-          <CardDescription>Escolha o post, digite os códigos dos produtos e clique em "Vender neste post". Comentários com esses códigos viram sacola.</CardDescription>
+          <CardTitle className="text-base flex items-center gap-2"><ImagePlus className="h-4 w-4 text-pink-600" /> Suas publicações no Instagram</CardTitle>
+          <CardDescription>Escolha a publicação, digite os códigos dos produtos e clique em "Vender neste post". Quem mandar esses códigos ganha a sacola.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {KINDS.map((k) => (
+              <Button key={k.key} size="sm" variant={kind === k.key ? 'default' : 'outline'} onClick={() => setKind(k.key)}>{k.label}</Button>
+            ))}
+          </div>
+          <div className="text-xs text-muted-foreground">{KINDS.find((k) => k.key === kind)?.hint}</div>
           {loadError ? (
-            <div className="text-sm text-red-600 flex items-center justify-between gap-2">{loadError}<Button size="sm" variant="outline" onClick={() => load()}>Tentar de novo</Button></div>
+            <div className="text-sm text-red-600 flex items-center justify-between gap-2">{loadError}<Button size="sm" variant="outline" onClick={() => load(kind)}>Tentar de novo</Button></div>
           ) : media.length === 0 && loading ? (
-            <div className="text-sm text-muted-foreground py-8 text-center">Buscando seus posts…</div>
+            <div className="text-sm text-muted-foreground py-8 text-center">Buscando no Instagram…</div>
           ) : media.length === 0 ? (
-            <div className="text-sm text-muted-foreground py-8 text-center">Nenhum post encontrado na conta conectada.</div>
+            <div className="text-sm text-muted-foreground py-8 text-center">{KINDS.find((k) => k.key === kind)?.empty}</div>
           ) : (
             <div className="grid gap-3 grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
               {media.map((m) => <MediaCard key={m.id + (byMedia.get(m.id)?.id || '')} m={m} existing={byMedia.get(m.id)} tenantId={tenantId} onSaved={data.reload} />)}
             </div>
           )}
           {next && !loadError && (
-            <div className="text-center"><Button variant="outline" disabled={loading} onClick={() => load(next)}>{loading ? 'Carregando…' : 'Ver mais'}</Button></div>
+            <div className="text-center"><Button variant="outline" disabled={loading} onClick={() => load(kind, next)}>{loading ? 'Carregando…' : 'Ver mais'}</Button></div>
           )}
         </CardContent>
       </Card>

@@ -5,7 +5,7 @@
 //      marca a sacola como expirada e avisa a fila de espera (status "available") do produto liberado;
 //   3) sacolas pagas → marca como "paid".
 // action "end_live" {tenant_id, session_id} (usuário logado da empresa): encerra a live e manda o link de todas as sacolas dela.
-// action "list_media" {tenant_id, limit?, after?} (usuário logado): galeria de posts da conta conectada.
+// action "list_media" {tenant_id, kind: reels|posts|stories, limit?, after?} (usuário logado): galeria de posts da conta conectada.
 // action "send_now" {tenant_id, bag_id} (usuário logado): manda o link de uma sacola agora.
 // Só age em empresas com tenants.menu_flags.instagram_vendas = true.
 // deno-lint-ignore-file no-explicit-any
@@ -297,29 +297,69 @@ Deno.serve(async (req) => {
       const token = integ?.page_access_token || integ?.access_token;
       if (!token) return json({ error: 'Conecte o Instagram da empresa primeiro' }, 400);
       const limit = Math.min(Math.max(Number(body?.limit) || 5, 1), 25);
-      const after = body?.after ? `&after=${encodeURIComponent(String(body.after))}` : '';
-      const res = await fetch(
-        `https://graph.instagram.com/v21.0/me/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,media_product_type&limit=${limit}${after}&access_token=${encodeURIComponent(token)}`,
-      );
-      const mj = await res.json().catch(() => ({}));
-      if (!res.ok) return json({ error: mj?.error?.message || 'Não consegui buscar os posts do Instagram' }, 502);
-      const items = (Array.isArray(mj?.data) ? mj.data : [])
-        .filter((m: any) => m.media_product_type !== 'LIVE')
-        .map((m: any) => ({
-          id: String(m.id),
-          caption: m.caption ? String(m.caption).slice(0, 300) : null,
-          image: m.media_type === 'VIDEO' ? (m.thumbnail_url || null) : (m.media_url || m.thumbnail_url || null),
-          is_video: m.media_type === 'VIDEO',
-          permalink: m.permalink || null,
-          timestamp: m.timestamp || null,
-          comments_count: m.comments_count ?? null,
-        }));
-      return json({
-        ok: true,
-        username: integ?.instagram_username || null,
-        items,
-        next: mj?.paging?.next ? (mj?.paging?.cursors?.after || null) : null,
+      const kind = ['reels', 'posts', 'stories'].includes(body?.kind) ? String(body.kind) : 'all';
+      const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,media_product_type';
+      const toItem = (m: any) => ({
+        id: String(m.id),
+        caption: m.caption ? String(m.caption).slice(0, 300) : null,
+        image: m.media_type === 'VIDEO' ? (m.thumbnail_url || m.media_url || null) : (m.media_url || m.thumbnail_url || null),
+        is_video: m.media_type === 'VIDEO',
+        permalink: m.permalink || null,
+        timestamp: m.timestamp || null,
+        comments_count: m.comments_count ?? null,
       });
+      const base = 'https://graph.instagram.com/v21.0';
+
+      if (kind === 'stories') {
+        // Só existem stories no ar agora (24h). A cliente compra respondendo o story no Direct.
+        const res = await fetch(`${base}/me/stories?fields=id,media_type,media_url,thumbnail_url,permalink,timestamp&access_token=${encodeURIComponent(token)}`);
+        const mj = await res.json().catch(() => ({}));
+        if (!res.ok) return json({ error: mj?.error?.message || 'Não consegui buscar os stories do Instagram' }, 502);
+        return json({ ok: true, username: integ?.instagram_username || null, items: (mj?.data || []).map(toItem), next: null });
+      }
+
+      // Reels x Posts: o filtro é por tipo, então pode precisar de mais de uma página da Meta para juntar `limit` itens.
+      const want = (m: any) => m.media_product_type !== 'LIVE' && m.media_product_type !== 'STORY'
+        && (kind === 'all' || (kind === 'reels' ? m.media_product_type === 'REELS' : m.media_product_type !== 'REELS'));
+      // `after` é o cursor da Meta ou "id:<último usado>|<cursor da página>" quando a página anterior foi usada pela metade.
+      let cursor: string | null = body?.after ? String(body.after) : null;
+      let skipUntil: string | null = null;
+      if (cursor?.startsWith('id:')) {
+        const [idPart, ...rest] = cursor.slice(3).split('|');
+        skipUntil = idPart || null;
+        cursor = rest.join('|') || null;
+      }
+      const items: any[] = [];
+      let next: string | null = null;
+      for (let page = 0; page < 6 && items.length < limit; page++) {
+        const after = cursor ? `&after=${encodeURIComponent(cursor)}` : '';
+        const res = await fetch(`${base}/me/media?fields=${fields}&limit=25${after}&access_token=${encodeURIComponent(token)}`);
+        const mj = await res.json().catch(() => ({}));
+        if (!res.ok) return json({ error: mj?.error?.message || 'Não consegui buscar os posts do Instagram' }, 502);
+        const data: any[] = Array.isArray(mj?.data) ? mj.data : [];
+        let stoppedAt = -1;
+        let startAt = 0;
+        if (skipUntil) {
+          const idx = data.findIndex((m) => String(m.id) === skipUntil);
+          startAt = idx >= 0 ? idx + 1 : 0;
+          skipUntil = null;
+        }
+        for (let i = startAt; i < data.length; i++) {
+          if (!want(data[i])) continue;
+          items.push(toItem(data[i]));
+          if (items.length >= limit) { stoppedAt = i; break; }
+        }
+        const hasMore = !!mj?.paging?.next;
+        if (stoppedAt >= 0 && stoppedAt < data.length - 1) {
+          // Parou no meio da página: o próximo "Ver mais" recomeça depois do último item usado.
+          next = `id:${data[stoppedAt].id}|${cursor || ''}`;
+          break;
+        }
+        cursor = hasMore ? (mj?.paging?.cursors?.after || null) : null;
+        next = cursor;
+        if (!cursor) break;
+      }
+      return json({ ok: true, username: integ?.instagram_username || null, items, next });
     }
 
     if (action === 'send_now') {

@@ -86,6 +86,18 @@ interface InstagramWebhookEntry {
       timestamp?: string;
     };
   }>;
+  // Mensagens do Direct (field "messages"). Usado só para "resposta de story" nas Vendas pelo Instagram.
+  messaging?: Array<{
+    sender?: { id?: string };
+    recipient?: { id?: string };
+    timestamp?: number;
+    message?: {
+      mid?: string;
+      text?: string;
+      is_echo?: boolean;
+      reply_to?: { story?: { id?: string; url?: string } };
+    };
+  }>;
 }
 
 interface InstagramWebhookPayload {
@@ -198,6 +210,38 @@ Deno.serve(async (req) => {
         return null;
       });
 
+      // Resposta de story com código → vira um "comentário" do story e segue o mesmo fluxo de venda.
+      // Só para empresas com Vendas pelo Instagram; o resto do Direct continua ignorado aqui.
+      if (salesCtx && Array.isArray(entry.messaging)) {
+        for (const ev of entry.messaging) {
+          const msg = ev.message;
+          const storyId = msg?.reply_to?.story?.id;
+          const senderId = ev.sender?.id;
+          if (!msg || msg.is_echo || !storyId || !senderId || !msg.text || !msg.mid) continue;
+          if (senderId === integration.instagram_account_id || senderId === integration.page_id || senderId === entry.id) continue;
+          let username = '';
+          try {
+            if (pageAccessToken) {
+              const base = useInstagramApi ? 'https://graph.instagram.com/v21.0' : 'https://graph.facebook.com/v19.0';
+              const r = await fetch(`${base}/${senderId}?fields=username&access_token=${encodeURIComponent(pageAccessToken)}`);
+              const j = await r.json().catch(() => ({}));
+              if (r.ok && j?.username) username = String(j.username);
+            }
+          } catch (_) { /* segue sem @ */ }
+          entry.changes = entry.changes || [];
+          entry.changes.push({
+            field: 'comments',
+            value: {
+              from: { id: senderId, username, self_ig_scoped_id: senderId },
+              media: { id: String(storyId), media_product_type: 'STORY' },
+              id: `story_${msg.mid}`.slice(0, 250),
+              text: msg.text,
+            },
+          });
+          console.log(`[${timestamp}] [instagram-webhook] Resposta de story ${storyId} de @${username || senderId}: "${msg.text}"`);
+        }
+      }
+
       if (!entry.changes) continue;
 
       for (const change of entry.changes) {
@@ -221,11 +265,13 @@ Deno.serve(async (req) => {
         const isLiveComment = change.field === 'live_comments' || value.media?.media_product_type === 'LIVE';
         // Comentário de ensaio (modo simulação): cria a venda de verdade, mas não envia DM nem resposta.
         const isSimulated = typeof commentId === 'string' && commentId.startsWith('sim_');
+        // Resposta de story (veio do Direct): sem resposta pública e sem private reply; a DM vai direto.
+        const isStoryReply = typeof commentId === 'string' && commentId.startsWith('story_');
 
         // Resposta pública automática (opcional, por loja). Nunca bloqueia a venda.
         const autoReply = async (kind: 'added' | 'out_of_stock', productName?: string) => {
           try {
-            if (isSimulated || !pageAccessToken || !commentId) return;
+            if (isSimulated || isStoryReply || !pageAccessToken || !commentId) return;
             if (buyerIgId === integration.instagram_account_id || buyerIgId === integration.page_id) return;
             const cfg = integration as any;
             const enabled = kind === 'added' ? cfg.auto_reply_added : cfg.auto_reply_out_of_stock;
@@ -667,7 +713,7 @@ Deno.serve(async (req) => {
             const askPhone =
               `✅ *${product.name}* separado para você!\n\n` +
               `Para receber o link de pagamento no seu WhatsApp, cadastre seu número aqui (leva 1 minuto):\n${cadastroUrl}`;
-            const dmResult = await sendInstagramDM(buyerIgsid || buyerIgId, pageAccessToken, askPhone, useInstagramApi, commentId);
+            const dmResult = await sendInstagramDM(buyerIgsid || buyerIgId, pageAccessToken, askPhone, useInstagramApi, isStoryReply ? null : commentId);
             await logInstagramDm(supabase, {
               tenant_id: tenantId, comment_id: commentId, order_id: order?.id ?? null,
               instagram_user_id: buyerIgId, username: buyerUsername || null,
@@ -736,7 +782,7 @@ Deno.serve(async (req) => {
               }
 
               console.log(`[${timestamp}] [instagram-webhook] Sending DM Cadastro to ${dmRecipientId}, template found: ${!!dmTemplate?.content}`);
-              const dmResult = await sendInstagramDM(dmRecipientId, pageAccessToken, cadastroDmMessage, useInstagramApi, commentId);
+              const dmResult = await sendInstagramDM(dmRecipientId, pageAccessToken, cadastroDmMessage, useInstagramApi, isStoryReply ? null : commentId);
               await logInstagramDm(supabase, {
                 tenant_id: tenantId, comment_id: commentId, order_id: order?.id ?? null,
                 instagram_user_id: buyerIgId, username: buyerUsername || null,
@@ -791,7 +837,7 @@ Deno.serve(async (req) => {
                   `Para finalizar seu pedido, acesse:\n${checkoutUrl}`;
 
               console.log(`[${timestamp}] [instagram-webhook] Sending DM ITEM_ADDED to ${dmRecipientId}, template found: ${!!itemAddedTemplate?.content}`);
-              const dmResult = await sendInstagramDM(dmRecipientId, pageAccessToken, dmMessage, useInstagramApi, commentId);
+              const dmResult = await sendInstagramDM(dmRecipientId, pageAccessToken, dmMessage, useInstagramApi, isStoryReply ? null : commentId);
               await logInstagramDm(supabase, {
                 tenant_id: tenantId, comment_id: commentId, order_id: order?.id ?? null,
                 instagram_user_id: buyerIgId, username: buyerUsername || null,
