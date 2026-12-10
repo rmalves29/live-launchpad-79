@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { StatCard } from '@/components/ui/stat-card';
-import { Hash, ShoppingBag, DollarSign, Wallet, Users, Receipt } from 'lucide-react';
+import { Hash, ShoppingBag, DollarSign, Wallet, Users, Receipt, CheckCircle2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { money } from './data';
 
@@ -9,7 +9,7 @@ const IG_TYPES = ['INSTAGRAM_COMMENT', 'INSTAGRAM_LIVE', 'INSTAGRAM_LIVE_MANYCHA
 
 /** Cards da live a partir dos PEDIDOS reais do Instagram no período (não do comentário). */
 export function OrderKpis({ tenantId, codes, from, to }: { tenantId: string; codes: number; from: string | null; to: string | null }) {
-  const [k, setK] = useState({ orders: 0, sold: 0, paid: 0, clients: 0 });
+  const [k, setK] = useState({ orders: 0, paidOrders: 0, sold: 0, paid: 0, clients: 0 });
 
   useEffect(() => {
     if (!from) return;
@@ -26,6 +26,7 @@ export function OrderKpis({ tenantId, codes, from, to }: { tenantId: string; cod
       const clients = new Set(rows.map((o: any) => String(o.customer_phone || o.customer_name || o.id).replace(/^@/, '').toLowerCase()));
       if (alive) setK({
         orders: rows.length,
+        paidOrders: rows.filter((o: any) => o.is_paid).length,
         sold: rows.reduce((n: number, o: any) => n + Number(o.total_amount || 0), 0),
         paid: rows.filter((o: any) => o.is_paid).reduce((n: number, o: any) => n + Number(o.total_amount || 0), 0),
         clients: clients.size,
@@ -35,9 +36,11 @@ export function OrderKpis({ tenantId, codes, from, to }: { tenantId: string; cod
   }, [tenantId, from, to]);
 
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3">
       <StatCard label="Códigos" value={codes.toLocaleString('pt-BR')} icon={Hash} color="purple" />
       <StatCard label="Pedidos" value={k.orders.toLocaleString('pt-BR')} icon={ShoppingBag} color="amber" />
+      <StatCard label="Pedidos pagos" value={k.paidOrders.toLocaleString('pt-BR')} icon={CheckCircle2} color="green"
+        hint={k.orders ? `${Math.round((k.paidOrders / k.orders) * 100)}% dos pedidos` : undefined} />
       <StatCard label="Valor vendido" value={money(k.sold)} icon={DollarSign} color="blue" />
       <StatCard label="Valor pago" value={money(k.paid)} icon={Wallet} color="green" />
       <StatCard label="Clientes" value={k.clients.toLocaleString('pt-BR')} icon={Users} color="red" />
