@@ -7,6 +7,7 @@
 // action "end_live" {tenant_id, session_id} (usuário logado da empresa): encerra a live e manda o link de todas as sacolas dela.
 // action "list_media" {tenant_id, kind: reels|posts|stories, limit?, after?} (usuário logado): galeria de posts da conta conectada.
 // action "send_now" {tenant_id, bag_id} (usuário logado): manda o link de uma sacola agora.
+// action "charge_media" {tenant_id, media_id} (usuário logado): cobra todas as sacolas sem pagamento de uma live/post/reels/story.
 // Só age em empresas com tenants.menu_flags.instagram_vendas = true.
 // deno-lint-ignore-file no-explicit-any
 
@@ -117,7 +118,7 @@ async function sendLinkByDirect(supabase: any, bag: any, message: string): Promi
 }
 
 /** Manda o link de pagamento de uma sacola. Retorna o novo status. */
-async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Promise<string> {
+async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, prefix = ''): Promise<string> {
   const info = await tenantInfo(supabase, cache, bag.tenant_id);
   if (!info.enabled) return bag.status;
   const now = new Date();
@@ -130,7 +131,7 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Pr
 
   const { phone, name } = await resolvePhone(supabase, bag);
   const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
-  const message = renderPaymentLinkMessage({
+  const message = prefix + renderPaymentLinkMessage({
     name,
     items,
     total,
@@ -354,6 +355,38 @@ Deno.serve(async (req) => {
       const result = { sent: 0, pending_phone: 0, failed: 0 };
       for (const bag of bags || []) {
         const st = await sendBagLink(supabase, cache, bag);
+        if (st === 'link_sent') result.sent++;
+        else if (st === 'pending_phone') result.pending_phone++;
+        else result.failed++;
+      }
+      return json({ ok: true, ...result });
+    }
+
+    if (action === 'charge_media') {
+      // Cobra de uma vez quem ainda não pagou numa live/post/reels/story: link de novo, com lembrete na frente.
+      const mediaId = String(body?.media_id || '');
+      if (!mediaId) return json({ error: 'media_id obrigatório' }, 400);
+      const { data: bags } = await supabase
+        .from('instagram_sale_bags')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('media_id', mediaId)
+        .in('status', ['open', 'pending_phone', 'link_sent']);
+      const orderIds = (bags || []).map((b: any) => b.order_id).filter(Boolean);
+      const paidSet = new Set<number>();
+      if (orderIds.length) {
+        const { data: paid } = await supabase.from('orders').select('id').in('id', orderIds).eq('is_paid', true);
+        for (const p of paid || []) paidSet.add(Number(p.id));
+      }
+      const result = { sent: 0, pending_phone: 0, failed: 0, paid: 0 };
+      const prefix = '⏰ Lembrete: seu pedido ainda está aguardando pagamento.\n\n';
+      for (const bag of bags || []) {
+        if (bag.order_id && paidSet.has(Number(bag.order_id))) {
+          await supabase.from('instagram_sale_bags').update({ status: 'paid', updated_at: new Date().toISOString() }).eq('id', bag.id);
+          result.paid++;
+          continue;
+        }
+        const st = await sendBagLink(supabase, cache, bag, prefix);
         if (st === 'link_sent') result.sent++;
         else if (st === 'pending_phone') result.pending_phone++;
         else result.failed++;
