@@ -16,7 +16,17 @@ interface OrderRow {
   total_amount: number | null;
   is_paid: boolean | null;
   is_cancelled: boolean | null;
+  event_type: string | null;
 }
+
+type Origin = 'Live' | 'Reels' | 'Post' | 'Stories' | 'Instagram';
+const ORIGIN_STYLE: Record<Origin, string> = {
+  Live: 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300',
+  Reels: 'bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300',
+  Post: 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300',
+  Stories: 'bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300',
+  Instagram: 'bg-muted text-muted-foreground',
+};
 
 /** Pedidos que vieram do Instagram (comentário em post/reels/story e live). */
 export function OrdersTab({ tenantId }: { tenantId: string }) {
@@ -24,6 +34,8 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<'all' | 'paid' | 'pending'>('all');
+  const [origins, setOrigins] = useState<Record<number, Origin>>({});
+  const originOf = (o: OrderRow): Origin => String(o.event_type || '').startsWith('INSTAGRAM_LIVE') ? 'Live' : (origins[o.id] || 'Instagram');
 
   useEffect(() => {
     let alive = true;
@@ -32,13 +44,35 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
       const since = new Date(Date.now() - 90 * 86400_000).toISOString();
       const { data } = await db
         .from('orders')
-        .select('id, created_at, customer_name, customer_phone, total_amount, is_paid, is_cancelled')
+        .select('id, created_at, customer_name, customer_phone, total_amount, is_paid, is_cancelled, event_type')
         .eq('tenant_id', tenantId)
         .in('event_type', ['INSTAGRAM_COMMENT', 'INSTAGRAM_LIVE', 'INSTAGRAM_LIVE_MANYCHAT'])
         .gte('created_at', since)
         .order('created_at', { ascending: false })
         .limit(1000);
-      if (alive) { setRows(data || []); setLoading(false); }
+      const list: OrderRow[] = data || [];
+      // Origem: live pelo tipo do pedido; senão pelo comentário que gerou o pedido (story_ = resposta de story)
+      // e pela aba da galeria em que o post foi ativado (reels/posts).
+      const ids = list.filter((o) => !String(o.event_type || '').startsWith('INSTAGRAM_LIVE')).map((o) => o.id);
+      const map: Record<number, Origin> = {};
+      if (ids.length) {
+        const { data: cm } = await db.from('instagram_live_comments').select('order_id, comment_id, media_id, is_live')
+          .eq('tenant_id', tenantId).in('order_id', ids.slice(0, 500));
+        const medias = Array.from(new Set((cm || []).map((c: any) => c.media_id).filter(Boolean)));
+        const kindByMedia: Record<string, string> = {};
+        if (medias.length) {
+          const { data: sp } = await db.from('instagram_sale_posts').select('media_id, media_kind').eq('tenant_id', tenantId).in('media_id', medias);
+          for (const p of sp || []) if (p.media_kind) kindByMedia[p.media_id] = p.media_kind;
+        }
+        for (const c of cm || []) {
+          if (!c.order_id || map[c.order_id]) continue;
+          if (c.is_live) map[c.order_id] = 'Live';
+          else if (String(c.comment_id || '').startsWith('story_') || kindByMedia[c.media_id] === 'stories') map[c.order_id] = 'Stories';
+          else if (kindByMedia[c.media_id] === 'reels') map[c.order_id] = 'Reels';
+          else if (kindByMedia[c.media_id] === 'posts') map[c.order_id] = 'Post';
+        }
+      }
+      if (alive) { setRows(list); setOrigins(map); setLoading(false); }
     })();
     return () => { alive = false; };
   }, [tenantId]);
@@ -86,15 +120,16 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
               <TableHead>Data da compra</TableHead>
               <TableHead>Pedido</TableHead>
               <TableHead>Cliente</TableHead>
+              <TableHead>Origem</TableHead>
               <TableHead className="text-right">Valor da compra</TableHead>
               <TableHead className="text-center">Pago</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-10">Carregando…</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-10">Carregando…</TableCell></TableRow>
             ) : list.length === 0 ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-10">Nenhum pedido do Instagram ainda.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-10">Nenhum pedido do Instagram ainda.</TableCell></TableRow>
             ) : list.map((o) => {
               const c = client(o);
               return (
@@ -105,6 +140,7 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
                     <div className="text-sm font-medium">{c.main}</div>
                     {c.sub && <div className="text-xs text-muted-foreground">{c.sub}</div>}
                   </TableCell>
+                  <TableCell><span className={`text-xs rounded-full px-2 py-0.5 ${ORIGIN_STYLE[originOf(o)]}`}>{originOf(o)}</span></TableCell>
                   <TableCell className="text-right text-sm font-semibold">{money(Number(o.total_amount || 0))}</TableCell>
                   <TableCell className="text-center">
                     {o.is_paid

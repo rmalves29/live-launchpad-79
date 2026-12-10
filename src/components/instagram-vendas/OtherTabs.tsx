@@ -28,7 +28,7 @@ function parseCodes(v: string) {
   return v.split(/[,\s]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
 }
 
-function MediaCard({ m, existing, tenantId, onSaved }: { m: IgMedia; existing?: SalePost; tenantId: string; onSaved: () => void }) {
+function MediaCard({ m, kind, existing, tenantId, onSaved }: { m: IgMedia; kind: MediaKind; existing?: SalePost; tenantId: string; onSaved: () => void }) {
   const [codes, setCodes] = useState((existing?.accepted_codes || []).join(', '));
   const [saving, setSaving] = useState(false);
   const active = !!existing?.is_active;
@@ -36,7 +36,7 @@ function MediaCard({ m, existing, tenantId, onSaved }: { m: IgMedia; existing?: 
   const save = async (activate: boolean) => {
     setSaving(true);
     const list = parseCodes(codes);
-    const payload = { accepted_codes: list.length ? list : null, is_active: activate };
+    const payload = { accepted_codes: list.length ? list : null, is_active: activate, media_kind: kind };
     const { error } = existing
       ? await db.from('instagram_sale_posts').update(payload).eq('id', existing.id)
       : await db.from('instagram_sale_posts').insert({ tenant_id: tenantId, media_id: m.id, title: m.caption ? m.caption.split('\n')[0].slice(0, 80) : null, ...payload });
@@ -123,7 +123,7 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
             <div className="text-sm text-muted-foreground py-8 text-center">{KINDS.find((k) => k.key === kind)?.empty}</div>
           ) : (
             <div className="grid gap-3 grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
-              {media.map((m) => <MediaCard key={m.id + (byMedia.get(m.id)?.id || '')} m={m} existing={byMedia.get(m.id)} tenantId={tenantId} onSaved={data.reload} />)}
+              {media.map((m) => <MediaCard key={m.id + (byMedia.get(m.id)?.id || '')} m={m} kind={kind} existing={byMedia.get(m.id)} tenantId={tenantId} onSaved={data.reload} />)}
             </div>
           )}
           {next && !loadError && (
