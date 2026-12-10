@@ -58,6 +58,64 @@ async function resolvePhone(supabase: any, bag: any): Promise<{ phone: string | 
   return { phone, name: data?.name || null };
 }
 
+/** Manda o link pelo Direct: resposta privada ao último comentário (vale 7 dias) ou mensagem direta (resposta de story / janela de 24h). */
+async function sendLinkByDirect(supabase: any, bag: any, message: string): Promise<{ success: boolean; error?: string; channel?: string }> {
+  const { data: integ } = await supabase
+    .from('integration_instagram')
+    .select('page_access_token, access_token')
+    .eq('tenant_id', bag.tenant_id)
+    .eq('is_active', true)
+    .maybeSingle();
+  const token = integ?.page_access_token || integ?.access_token;
+  if (!token) return { success: false, error: 'Instagram sem token' };
+  const base = integ?.page_access_token ? 'https://graph.facebook.com/v19.0' : 'https://graph.instagram.com/v21.0';
+  const post = async (recipient: Record<string, string>) => {
+    const r = await fetch(`${base}/me/messages?access_token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipient, message: { text: message } }),
+    });
+    if (r.ok) return { success: true };
+    const j = await r.json().catch(() => ({}));
+    return { success: false, error: j?.error?.message || `HTTP ${r.status}` };
+  };
+
+  const { data: last } = await supabase
+    .from('instagram_live_comments')
+    .select('comment_id')
+    .eq('tenant_id', bag.tenant_id)
+    .eq('instagram_user_id', bag.instagram_user_id)
+    .not('comment_id', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const commentId: string | null = last?.comment_id || null;
+
+  let result: { success: boolean; error?: string; channel?: string } = { success: false, error: 'sem comentário' };
+  if (commentId && !commentId.startsWith('story_') && !commentId.startsWith('sim_')) {
+    result = { ...(await post({ comment_id: commentId })), channel: 'private_reply' };
+  }
+  if (!result.success) {
+    const direct = await post({ id: String(bag.instagram_user_id) });
+    result = direct.success ? { ...direct, channel: 'direct' } : { success: false, error: `${result.error} / ${direct.error}` };
+  }
+  try {
+    await supabase.from('instagram_dm_log').insert({
+      tenant_id: bag.tenant_id,
+      comment_id: commentId,
+      order_id: bag.order_id ?? null,
+      instagram_user_id: bag.instagram_user_id,
+      username: bag.username ?? null,
+      dm_type: 'payment_link',
+      message: message.slice(0, 2000),
+      status: result.success ? 'sent' : 'failed',
+      channel: result.channel ?? null,
+      error: result.success ? null : (result.error || 'unknown').slice(0, 500),
+    });
+  } catch (_) { /* log é best-effort */ }
+  return result;
+}
+
 /** Manda o link de pagamento de uma sacola. Retorna o novo status. */
 async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Promise<string> {
   const info = await tenantInfo(supabase, cache, bag.tenant_id);
@@ -71,14 +129,6 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Pr
   }
 
   const { phone, name } = await resolvePhone(supabase, bag);
-  if (!phone) {
-    await supabase
-      .from('instagram_sale_bags')
-      .update({ status: 'pending_phone', last_error: 'cliente sem WhatsApp cadastrado', updated_at: now.toISOString() })
-      .eq('id', bag.id);
-    return 'pending_phone';
-  }
-
   const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
   const message = renderPaymentLinkMessage({
     name,
@@ -86,7 +136,32 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Pr
     total,
     checkoutUrl: `https://app.cartzy.com.br/t/${info.slug}/checkout`,
     reservationMinutes: info.settings.reservation_minutes,
+    template: info.settings.msg_payment_link,
   });
+
+  if (!phone) {
+    // Só tem Instagram: o mesmo link vai pelo Direct.
+    const dm = await sendLinkByDirect(supabase, bag, message);
+    if (!dm.success) {
+      await supabase
+        .from('instagram_sale_bags')
+        .update({ status: 'pending_phone', last_error: `Direct: ${(dm.error || 'falhou').slice(0, 200)}`, updated_at: now.toISOString() })
+        .eq('id', bag.id);
+      return 'pending_phone';
+    }
+    await supabase
+      .from('instagram_sale_bags')
+      .update({
+        status: 'link_sent',
+        link_sent_at: now.toISOString(),
+        reserved_until: new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
+        total_amount: total,
+        last_error: null,
+        updated_at: now.toISOString(),
+      })
+      .eq('id', bag.id);
+    return 'link_sent';
+  }
 
   const res = await fetch(`${SUPABASE_URL}/functions/v1/zapi-send-message`, {
     method: 'POST',

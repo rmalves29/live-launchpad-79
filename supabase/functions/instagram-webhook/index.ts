@@ -697,29 +697,7 @@ Deno.serve(async (req) => {
             });
           }
 
-          const alreadyAskedPhone = async () => {
-            const { count } = await supabase
-              .from('instagram_dm_log')
-              .select('id', { count: 'exact', head: true })
-              .eq('tenant_id', tenantId)
-              .eq('instagram_user_id', buyerIgId)
-              .eq('dm_type', 'cadastro')
-              .gte('created_at', new Date(Date.now() - 24 * 3600_000).toISOString());
-            return (count || 0) > 0;
-          };
-
-          if (!isSimulated && !hasPhone && pageAccessToken && !isOwnerComment && !(await alreadyAskedPhone())) {
-            const cadastroUrl = `https://app.cartzy.com.br/t/${tenantSlug}/cadastro-instagram`;
-            const askPhone =
-              `✅ *${product.name}* separado para você!\n\n` +
-              `Para receber o link de pagamento no seu WhatsApp, cadastre seu número aqui (leva 1 minuto):\n${cadastroUrl}`;
-            const dmResult = await sendInstagramDM(buyerIgsid || buyerIgId, pageAccessToken, askPhone, useInstagramApi, isStoryReply ? null : commentId);
-            await logInstagramDm(supabase, {
-              tenant_id: tenantId, comment_id: commentId, order_id: order?.id ?? null,
-              instagram_user_id: buyerIgId, username: buyerUsername || null,
-              dm_type: 'cadastro', message: askPhone, result: dmResult,
-            });
-          }
+          // O link sai pelo instagram-sales-processor: WhatsApp se a cliente tem número, senão pelo Direct.
           continue;
         }
 

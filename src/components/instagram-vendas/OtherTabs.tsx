@@ -264,6 +264,54 @@ export function BagsTab({ data, tenantId }: { data: IgData; tenantId: string }) 
 }
 
 /* ---------------- Configurações ---------------- */
+/* ---------------- Modelos de mensagem ---------------- */
+const DEFAULT_PAYMENT_LINK =
+  'Oi{{nome}}! Separamos as peças que você pediu no Instagram 🛍️\n\n{{itens}}\n\n' +
+  '🛒 Total: {{total}}\n\nPara finalizar e pagar, é só acessar:\n{{link}}\n\n' +
+  '⏳ Suas peças ficam reservadas por {{minutos}} minutos.';
+
+const SAMPLE: Record<string, string> = {
+  nome: 'Maria', itens: '• 1x Colar Trevo — R$ 89,90\n• 2x Brinco Gota — R$ 79,80', total: 'R$ 169,70',
+  link: 'https://app.cartzy.com.br/t/sualoja/checkout', minutos: '15', produto: 'Colar Trevo',
+};
+
+function previewOf(tpl: string, isDefault: boolean) {
+  return tpl.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => {
+    if (k === 'nome' && isDefault) return ', ' + SAMPLE.nome;
+    return SAMPLE[k] ?? m;
+  });
+}
+
+function TemplateEditor({ title, description, vars, value, fallback, onSave }: {
+  title: string; description: string; vars: Array<[string, string]>; value: string | null | undefined; fallback: string; onSave: (v: string | null) => void;
+}) {
+  const [text, setText] = useState(value && value.trim() ? value : fallback);
+  const isDefault = text.trim() === fallback.trim();
+  return (
+    <div className="space-y-2">
+      <div className="font-medium text-sm">{title}</div>
+      <p className="text-xs text-muted-foreground">{description}</p>
+      <div className="flex flex-wrap gap-1">
+        {vars.map(([k, label]) => (
+          <button key={k} type="button" className="text-[11px] rounded-md bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300 px-2 py-0.5" title={label}
+            onClick={() => setText((t) => t + `{{${k}}}`)}>{`{{${k}}}`} · {label}</button>
+        ))}
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        <textarea className="min-h-[180px] w-full rounded-md border bg-background p-2 text-sm font-mono" value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="rounded-xl bg-[#e5ddd5] dark:bg-[#0b141a] p-3">
+          <div className="ml-auto max-w-[95%] whitespace-pre-wrap rounded-lg bg-[#dcf8c6] dark:bg-[#005c4b] p-2 text-[13px] text-black dark:text-white shadow-sm">{previewOf(text, isDefault)}</div>
+          <div className="mt-1 text-[10px] text-muted-foreground text-right">Prévia com dados de exemplo</div>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" onClick={() => onSave(isDefault ? null : text)}>Salvar modelo</Button>
+        <Button size="sm" variant="ghost" onClick={() => { setText(fallback); onSave(null); }}>Voltar ao padrão</Button>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const s = data.settings;
   const [ignored, setIgnored] = useState((s?.ignored_usernames || []).join(', '));
@@ -281,7 +329,7 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
     <div className="grid gap-4 md:grid-cols-2">
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><Send className="h-4 w-4 text-green-600" /> Link de pagamento no WhatsApp</CardTitle>
-          <CardDescription>A cliente comenta o código, o produto vai para a sacola dela, e o link do checkout chega pelo WhatsApp com tudo que ela pegou.</CardDescription></CardHeader>
+          <CardDescription>A cliente comenta o código e o produto vai para a sacola. O link do checkout chega pelo WhatsApp; se ela só tiver Instagram, chega pelo Direct.</CardDescription></CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-1">
             <Label>Mandar o link quantos minutos depois do último código</Label>
@@ -304,6 +352,18 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
           <Label>@ separados por vírgula</Label>
           <Input value={ignored} onChange={(e) => setIgnored(e.target.value)} placeholder="@equipe.loja, @fotografa"
             onBlur={() => save({ ignored_usernames: ignored.split(/[,\s]+/).map((u) => u.replace(/^@+/, '').trim().toLowerCase()).filter(Boolean) })} />
+        </CardContent>
+      </Card>
+      <Card className="md:col-span-2">
+        <CardHeader><CardTitle className="text-base flex items-center gap-2"><MessageCircle className="h-4 w-4 text-pink-600" /> Modelos das mensagens</CardTitle>
+          <CardDescription>Edite o texto que a cliente recebe. Clique numa variável para inserir; ela é trocada pelos dados reais na hora do envio.</CardDescription></CardHeader>
+        <CardContent className="space-y-6">
+          <TemplateEditor
+            title="Mensagem com o link de pagamento"
+            description="Cliente com WhatsApp cadastrado recebe no WhatsApp. Quem só tem Instagram recebe a mesma mensagem pelo Direct."
+            vars={[['nome', 'primeiro nome'], ['itens', 'lista de peças'], ['total', 'valor total'], ['link', 'link do checkout'], ['minutos', 'tempo de reserva']]}
+            value={s.msg_payment_link} fallback={DEFAULT_PAYMENT_LINK}
+            onSave={(v) => save({ msg_payment_link: v })} />
         </CardContent>
       </Card>
     </div>

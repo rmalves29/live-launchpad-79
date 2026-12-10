@@ -2,7 +2,7 @@
 // A live é detectada sozinha: cada media_id com comentários is_live = true é uma live.
 
 export type LiveMode = 'on_screen' | 'all_codes';
-export interface Settings { tenant_id: string; live_mode: LiveMode; reservation_minutes: number; post_send_delay_minutes: number; ignored_usernames: string[] }
+export interface Settings { tenant_id: string; live_mode: LiveMode; reservation_minutes: number; post_send_delay_minutes: number; ignored_usernames: string[]; msg_payment_link?: string | null; msg_ask_phone?: string | null }
 export interface SalePost { id: string; media_id: string; title: string | null; permalink: string | null; accepted_codes: string[] | null; ends_at: string | null; is_active: boolean; created_at: string }
 export interface Bag { id: string; username: string | null; customer_phone: string | null; source: string; status: string; items_count: number; total_amount: number; last_comment_at: string; send_after: string | null; link_sent_at: string | null; reserved_until: string | null; last_error: string | null; media_id: string | null; order_id: number | null }
 export interface Product { id: number; code: string; name: string; stock: number; price: number; image_url: string | null }

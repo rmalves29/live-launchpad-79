@@ -11,6 +11,8 @@ export interface InstagramSalesSettings {
   reservation_minutes: number;
   post_send_delay_minutes: number;
   ignored_usernames: string[];
+  msg_payment_link?: string | null;
+  msg_ask_phone?: string | null;
 }
 
 export interface InstagramLiveSession {
@@ -190,19 +192,41 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
 
 export const money = (v: number) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
 
+export const DEFAULT_PAYMENT_LINK_TEMPLATE =
+  'Oi{{nome}}! Separamos as peças que você pediu no Instagram 🛍️\n\n{{itens}}\n\n' +
+  '🛒 Total: {{total}}\n\nPara finalizar e pagar, é só acessar:\n{{link}}\n\n' +
+  '⏳ Suas peças ficam reservadas por {{minutos}} minutos.';
+
+export const DEFAULT_ASK_PHONE_TEMPLATE =
+  '✅ *{{produto}}* separado para você!\n\n' +
+  'Para receber o link de pagamento no seu WhatsApp, cadastre seu número aqui (leva 1 minuto):\n{{link}}';
+
+const fill = (tpl: string, vars: Record<string, string>) =>
+  tpl.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k in vars ? vars[k] : m));
+
 export function renderPaymentLinkMessage(opts: {
   name?: string | null;
   items: Array<{ qty: number; product_name: string; unit_price: number }>;
   total: number;
   checkoutUrl: string;
   reservationMinutes: number;
+  template?: string | null;
 }): string {
   const lines = opts.items.map((i) => `• ${i.qty}x ${i.product_name} — ${money(i.unit_price * i.qty)}`).join('\n');
-  const hello = opts.name && !opts.name.startsWith('@') ? `Oi, ${opts.name.split(' ')[0]}! ` : 'Oi! ';
-  return (
-    `${hello}Separamos as peças que você pediu no Instagram 🛍️\n\n${lines}\n\n` +
-    `🛒 Total: ${money(opts.total)}\n\n` +
-    `Para finalizar e pagar, é só acessar:\n${opts.checkoutUrl}\n\n` +
-    `⏳ Suas peças ficam reservadas por ${opts.reservationMinutes} minutos.`
-  );
+  const first = opts.name && !opts.name.startsWith('@') ? opts.name.split(' ')[0] : '';
+  const tpl = opts.template && opts.template.trim() ? opts.template : DEFAULT_PAYMENT_LINK_TEMPLATE;
+  // No padrão "Oi{{nome}}!" o nome vem com vírgula; em modelo próprio, {{nome}} é só o primeiro nome.
+  const nome = tpl === DEFAULT_PAYMENT_LINK_TEMPLATE ? (first ? `, ${first}` : '') : first;
+  return fill(tpl, {
+    nome,
+    itens: lines,
+    total: money(opts.total),
+    link: opts.checkoutUrl,
+    minutos: String(opts.reservationMinutes),
+  });
+}
+
+export function renderAskPhoneMessage(opts: { productName: string; cadastroUrl: string; template?: string | null }): string {
+  const tpl = opts.template && opts.template.trim() ? opts.template : DEFAULT_ASK_PHONE_TEMPLATE;
+  return fill(tpl, { produto: opts.productName, link: opts.cadastroUrl });
 }
