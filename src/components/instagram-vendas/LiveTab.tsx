@@ -7,7 +7,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import type { IgData } from './useInstagramVendas';
 import { COMMENT_STATUS, day, isSold, money, summarize } from './data';
-import { SummaryKpis, TopClients, TopCommented, ProductsTable } from './LiveSummary';
+import { OrderKpis } from './OrderKpis';
+import { TopClients, TopCommented, ProductsTable } from './LiveSummary';
 
 function liveLabel(l: { started_at: string; isNow: boolean; comments: number }) {
   const t = new Date(l.started_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -81,7 +82,7 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
         </CardContent>
       </Card>
 
-      <SummaryKpis s={s} />
+      <OrderKpis tenantId={tenantId} codes={s.withCode} from={live?.started_at || null} to={live?.ended_at || null} />
 
       <div className="grid gap-4 xl:grid-cols-3">
         <div className="xl:col-span-2 space-y-4">
