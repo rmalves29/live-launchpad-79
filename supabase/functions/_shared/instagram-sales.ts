@@ -11,6 +11,7 @@ export interface InstagramSalesSettings {
   reservation_minutes: number;
   post_send_delay_minutes: number;
   ignored_usernames: string[];
+  reservation_enabled?: boolean;
   msg_payment_link?: string | null;
   msg_ask_phone?: string | null;
 }
@@ -38,6 +39,7 @@ export interface InstagramSalesContext {
 export const DEFAULT_SETTINGS: InstagramSalesSettings = {
   live_mode: 'on_screen',
   reservation_minutes: 15,
+  reservation_enabled: true,
   post_send_delay_minutes: 30,
   ignored_usernames: [],
 };
@@ -214,9 +216,14 @@ export function renderPaymentLinkMessage(opts: {
 }): string {
   const lines = opts.items.map((i) => `• ${i.qty}x ${i.product_name} — ${money(i.unit_price * i.qty)}`).join('\n');
   const first = opts.name && !opts.name.startsWith('@') ? opts.name.split(' ')[0] : '';
-  const tpl = opts.template && opts.template.trim() ? opts.template : DEFAULT_PAYMENT_LINK_TEMPLATE;
+  let tpl = opts.template && opts.template.trim() ? opts.template : DEFAULT_PAYMENT_LINK_TEMPLATE;
+  const isDefault = tpl === DEFAULT_PAYMENT_LINK_TEMPLATE;
+  // Reserva desligada: some a linha que fala do tempo de reserva.
+  if (!(opts.reservationMinutes > 0)) {
+    tpl = tpl.split('\n').filter((l) => !/\{\{\s*minutos\s*\}\}/.test(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
   // No padrão "Oi{{nome}}!" o nome vem com vírgula; em modelo próprio, {{nome}} é só o primeiro nome.
-  const nome = tpl === DEFAULT_PAYMENT_LINK_TEMPLATE ? (first ? `, ${first}` : '') : first;
+  const nome = isDefault ? (first ? `, ${first}` : '') : first;
   return fill(tpl, {
     nome,
     itens: lines,

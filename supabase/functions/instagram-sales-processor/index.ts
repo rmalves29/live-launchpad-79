@@ -135,7 +135,7 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Pr
     items,
     total,
     checkoutUrl: `https://app.cartzy.com.br/t/${info.slug}/checkout`,
-    reservationMinutes: info.settings.reservation_minutes,
+    reservationMinutes: info.settings.reservation_enabled === false ? 0 : info.settings.reservation_minutes,
     template: info.settings.msg_payment_link,
   });
 
@@ -154,7 +154,7 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Pr
       .update({
         status: 'link_sent',
         link_sent_at: now.toISOString(),
-        reserved_until: new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
+        reserved_until: info.settings.reservation_enabled === false ? null : new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
         total_amount: total,
         last_error: null,
         updated_at: now.toISOString(),
@@ -184,7 +184,7 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Pr
       status: 'link_sent',
       customer_phone: phone,
       link_sent_at: now.toISOString(),
-      reserved_until: new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
+      reserved_until: info.settings.reservation_enabled === false ? null : new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
       total_amount: total,
       last_error: null,
       updated_at: now.toISOString(),
@@ -281,7 +281,7 @@ async function tick(supabase: any) {
     }
     if (bag.reserved_until && bag.reserved_until <= nowIso) {
       const info = await tenantInfo(supabase, cache, bag.tenant_id);
-      if (!info.enabled) continue;
+      if (!info.enabled || info.settings.reservation_enabled === false) continue;
       await expireBag(supabase, bag);
       out.expired++;
     }

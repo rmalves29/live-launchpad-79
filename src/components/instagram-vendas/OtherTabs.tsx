@@ -337,11 +337,24 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
               onBlur={(e) => Number(e.target.value) !== s.post_send_delay_minutes && save({ post_send_delay_minutes: Math.max(1, Number(e.target.value) || 30) })} />
             <p className="text-xs text-muted-foreground">Vale para posts e lives. Na live, você também pode mandar na hora pelo botão "Mandar links".</p>
           </div>
-          <div className="space-y-1">
-            <Label>Peças ficam reservadas por (minutos)</Label>
-            <Input type="number" min={5} defaultValue={s.reservation_minutes}
-              onBlur={(e) => Number(e.target.value) !== s.reservation_minutes && save({ reservation_minutes: Math.max(5, Number(e.target.value) || 15) })} />
-            <p className="text-xs text-muted-foreground">Conta a partir do envio do link. Sem pagamento, o estoque volta.</p>
+          <div className="space-y-2 rounded-lg border p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <Label>Reserva das peças</Label>
+                <p className="text-xs text-muted-foreground">Ligada: sem pagamento no prazo, o pedido é cancelado e a peça volta para o estoque. Desligada: a peça fica no pedido até você cancelar.</p>
+              </div>
+              <Switch checked={s.reservation_enabled !== false} onCheckedChange={(v) => save({ reservation_enabled: v })} />
+            </div>
+            {s.reservation_enabled !== false && (
+              <div className="space-y-1">
+                <Label className="text-xs">Reservadas por (minutos), contando do envio do link</Label>
+                <Input type="number" min={5} defaultValue={s.reservation_minutes}
+                  onBlur={(e) => Number(e.target.value) !== s.reservation_minutes && save({ reservation_minutes: Math.max(5, Number(e.target.value) || 15) })} />
+                <p className="text-xs text-muted-foreground">
+                  Tempo total desde o último código: {s.post_send_delay_minutes} min até o link + {s.reservation_minutes} min de reserva = <b>{s.post_send_delay_minutes + s.reservation_minutes} min</b>.
+                </p>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
