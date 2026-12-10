@@ -1,6 +1,8 @@
 import { Card, CardContent } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Instagram, Loader2, Radio, ImageIcon, ShoppingBag, FileBarChart, Settings2 } from 'lucide-react';
+import { Instagram, Loader2, Radio, ImageIcon, ShoppingBag, FileBarChart, Settings2, Copy, ExternalLink, UserPlus } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { toast } from 'sonner';
 import { useTenant } from '@/hooks/useTenant';
 import { isMenuEnabled } from '@/lib/menu-items';
 import { useInstagramVendas } from '@/components/instagram-vendas/useInstagramVendas';
@@ -48,6 +50,26 @@ export default function InstagramVendas() {
           </span>
         )}
       </div>
+
+      {(() => {
+        const slug = (tenant as any)?.slug as string | undefined;
+        if (!slug) return null;
+        const cadastroUrl = `https://app.cartzy.com.br/t/${slug}/cadastro-instagram`;
+        return (
+          <Card>
+            <CardContent className="py-3 flex flex-wrap items-center gap-3">
+              <div className="h-9 w-9 rounded-xl bg-pink-100 text-pink-600 dark:bg-pink-950 dark:text-pink-300 flex items-center justify-center"><UserPlus className="h-4 w-4" /></div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">Link de cadastro das clientes</div>
+                <div className="text-xs text-muted-foreground">Mande na bio, no story ou no Direct. A cliente cadastra o WhatsApp e passa a receber o link de pagamento por lá.</div>
+              </div>
+              <code className="text-xs rounded-md bg-muted px-2 py-1.5 max-w-full truncate">{cadastroUrl}</code>
+              <Button size="sm" variant="outline" onClick={async () => { await navigator.clipboard.writeText(cadastroUrl); toast.success('Link copiado'); }}><Copy className="h-4 w-4" /> Copiar</Button>
+              <Button size="sm" variant="ghost" asChild><a href={cadastroUrl} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" /> Abrir</a></Button>
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {data.loading ? (
         <div className="flex justify-center py-20"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
