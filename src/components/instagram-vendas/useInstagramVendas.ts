@@ -27,6 +27,8 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
       db.from('instagram_live_comments')
         .select('id, username, comment_text, product_code, comment_status, matched_qty, created_at, is_live, media_id, order_id')
         .eq('tenant_id', tenantId).gte('created_at', since)
+        // Ignorados (conta da loja e lista "Quem não compra") não aparecem nem contam em nada.
+        .or('comment_status.is.null,comment_status.neq.ignored')
         .order('created_at', { ascending: false }).limit(5000),
     ]);
     setSettings(s.data || { tenant_id: tenantId, live_mode: 'all_codes', reservation_minutes: 15, post_send_delay_minutes: 30, ignored_usernames: [] });
