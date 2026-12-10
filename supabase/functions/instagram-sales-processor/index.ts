@@ -1,0 +1,286 @@
+// Vendas pelo Instagram — processador da sacola.
+// action "tick" (cron a cada minuto, sem dado sensível na resposta):
+//   1) sacolas de POST cujo prazo (N min após o último código) venceu → manda o link de pagamento pelo WhatsApp;
+//   2) sacolas com link enviado e reserva vencida (pedido não pago) → devolve o estoque, cancela o pedido,
+//      marca a sacola como expirada e avisa a fila de espera (status "available") do produto liberado;
+//   3) sacolas pagas → marca como "paid".
+// action "end_live" {tenant_id, session_id} (usuário logado da empresa): encerra a live e manda o link de todas as sacolas dela.
+// action "send_now" {tenant_id, bag_id} (usuário logado): manda o link de uma sacola agora.
+// Só age em empresas com tenants.menu_flags.instagram_vendas = true.
+// deno-lint-ignore-file no-explicit-any
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { authorizeTenantCaller, guardResponse } from '../_shared/auth-guard.ts';
+import { DEFAULT_SETTINGS, renderPaymentLinkMessage } from '../_shared/instagram-sales.ts';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
+const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const BATCH = 40;
+
+async function tenantInfo(supabase: any, cache: Map<string, any>, tenantId: string) {
+  if (cache.has(tenantId)) return cache.get(tenantId);
+  const [{ data: t }, { data: s }] = await Promise.all([
+    supabase.from('tenants').select('slug, menu_flags').eq('id', tenantId).maybeSingle(),
+    supabase.from('instagram_sales_settings').select('*').eq('tenant_id', tenantId).maybeSingle(),
+  ]);
+  const info = {
+    enabled: t?.menu_flags?.instagram_vendas === true,
+    slug: t?.slug || '',
+    settings: { ...DEFAULT_SETTINGS, ...(s || {}) },
+  };
+  cache.set(tenantId, info);
+  return info;
+}
+
+async function resolvePhone(supabase: any, bag: any): Promise<{ phone: string | null; name: string | null }> {
+  if (bag.customer_phone) {
+    const { data } = await supabase.from('customers').select('name').eq('tenant_id', bag.tenant_id).eq('phone', bag.customer_phone).maybeSingle();
+    return { phone: bag.customer_phone, name: data?.name || null };
+  }
+  const u = String(bag.username || '').replace(/^@+/, '').trim();
+  if (!u) return { phone: null, name: null };
+  const { data } = await supabase
+    .from('customers')
+    .select('phone, name, instagram')
+    .eq('tenant_id', bag.tenant_id)
+    .or(`instagram.ilike.${u},instagram.ilike.@${u}`)
+    .limit(1)
+    .maybeSingle();
+  const phone = data?.phone && !String(data.phone).startsWith('@') ? data.phone : null;
+  return { phone, name: data?.name || null };
+}
+
+/** Manda o link de pagamento de uma sacola. Retorna o novo status. */
+async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any): Promise<string> {
+  const info = await tenantInfo(supabase, cache, bag.tenant_id);
+  if (!info.enabled) return bag.status;
+  const now = new Date();
+
+  const { data: items } = await supabase.from('cart_items').select('qty, product_name, unit_price').eq('cart_id', bag.cart_id);
+  if (!items || items.length === 0) {
+    await supabase.from('instagram_sale_bags').update({ status: 'cancelled', last_error: 'sacola vazia', updated_at: now.toISOString() }).eq('id', bag.id);
+    return 'cancelled';
+  }
+
+  const { phone, name } = await resolvePhone(supabase, bag);
+  if (!phone) {
+    await supabase
+      .from('instagram_sale_bags')
+      .update({ status: 'pending_phone', last_error: 'cliente sem WhatsApp cadastrado', updated_at: now.toISOString() })
+      .eq('id', bag.id);
+    return 'pending_phone';
+  }
+
+  const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
+  const message = renderPaymentLinkMessage({
+    name,
+    items,
+    total,
+    checkoutUrl: `https://app.cartzy.com.br/t/${info.slug}/checkout`,
+    reservationMinutes: info.settings.reservation_minutes,
+  });
+
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/zapi-send-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}` },
+    body: JSON.stringify({ tenant_id: bag.tenant_id, phone, message }),
+  });
+  const bodyText = await res.text().catch(() => '');
+
+  if (!res.ok) {
+    await supabase
+      .from('instagram_sale_bags')
+      .update({ customer_phone: phone, last_error: `WhatsApp ${res.status}: ${bodyText.slice(0, 200)}`, send_after: new Date(now.getTime() + 5 * 60_000).toISOString(), updated_at: now.toISOString() })
+      .eq('id', bag.id);
+    return bag.status;
+  }
+
+  await supabase
+    .from('instagram_sale_bags')
+    .update({
+      status: 'link_sent',
+      customer_phone: phone,
+      link_sent_at: now.toISOString(),
+      reserved_until: new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
+      total_amount: total,
+      last_error: null,
+      updated_at: now.toISOString(),
+    })
+    .eq('id', bag.id);
+  return 'link_sent';
+}
+
+/** Reserva vencida sem pagamento: devolve o estoque e cancela o pedido. */
+async function expireBag(supabase: any, bag: any) {
+  const now = new Date().toISOString();
+  if (bag.order_id) {
+    const { data: order } = await supabase.from('orders').select('is_paid, is_cancelled').eq('id', bag.order_id).maybeSingle();
+    if (order?.is_paid) {
+      await supabase.from('instagram_sale_bags').update({ status: 'paid', updated_at: now }).eq('id', bag.id);
+      return;
+    }
+  }
+  // Trava: só quem muda link_sent → expired devolve o estoque (evita devolver duas vezes).
+  const { data: claimed } = await supabase
+    .from('instagram_sale_bags')
+    .update({ status: 'expired', updated_at: now })
+    .eq('id', bag.id)
+    .eq('status', 'link_sent')
+    .select('id');
+  if (!claimed || claimed.length === 0) return;
+
+  const { data: items } = await supabase.from('cart_items').select('product_id, qty').eq('cart_id', bag.cart_id);
+  for (const it of items || []) {
+    if (!it.product_id) continue;
+    await supabase.rpc('release_product_stock', { p_product_id: it.product_id, p_qty: it.qty });
+    // Próximas da fila ficam "available" para a loja chamar (aparece no painel).
+    const { data: next } = await supabase
+      .from('instagram_waitlist')
+      .select('id')
+      .eq('tenant_id', bag.tenant_id)
+      .eq('product_id', it.product_id)
+      .eq('status', 'waiting')
+      .order('created_at', { ascending: true })
+      .limit(Math.max(1, Number(it.qty) || 1));
+    if (next?.length) {
+      await supabase.from('instagram_waitlist').update({ status: 'available' }).in('id', next.map((n: any) => n.id));
+    }
+  }
+  if (bag.order_id) {
+    await supabase.from('orders').update({ is_cancelled: true }).eq('id', bag.order_id).eq('is_paid', false);
+  }
+  if (bag.cart_id) {
+    await supabase.from('carts').update({ status: 'CLOSED' }).eq('id', bag.cart_id).eq('status', 'OPEN');
+  }
+}
+
+async function tick(supabase: any) {
+  const cache = new Map<string, any>();
+  const nowIso = new Date().toISOString();
+  const out = { sent: 0, pending_phone: 0, expired: 0, paid: 0 };
+
+  // 1) Posts com prazo vencido + sacolas aguardando telefone (tenta de novo)
+  const { data: due } = await supabase
+    .from('instagram_sale_bags')
+    .select('*')
+    .in('status', ['open', 'pending_phone'])
+    .not('send_after', 'is', null)
+    .lte('send_after', nowIso)
+    .order('send_after', { ascending: true })
+    .limit(BATCH);
+  for (const bag of due || []) {
+    const st = await sendBagLink(supabase, cache, bag);
+    if (st === 'link_sent') out.sent++;
+    if (st === 'pending_phone') {
+      out.pending_phone++;
+      // tenta de novo em 10 min (cliente pode se cadastrar depois do pedido de WhatsApp)
+      await supabase.from('instagram_sale_bags').update({ send_after: new Date(Date.now() + 10 * 60_000).toISOString() }).eq('id', bag.id);
+    }
+  }
+
+  // 2/3) Reservas: pagas viram "paid"; vencidas são liberadas
+  const { data: sent } = await supabase
+    .from('instagram_sale_bags')
+    .select('*')
+    .eq('status', 'link_sent')
+    .limit(BATCH * 5);
+  const orderIds = (sent || []).map((b: any) => b.order_id).filter(Boolean);
+  const paidSet = new Set<number>();
+  if (orderIds.length) {
+    const { data: paid } = await supabase.from('orders').select('id').in('id', orderIds).eq('is_paid', true);
+    for (const p of paid || []) paidSet.add(Number(p.id));
+  }
+  for (const bag of sent || []) {
+    if (bag.order_id && paidSet.has(Number(bag.order_id))) {
+      await supabase.from('instagram_sale_bags').update({ status: 'paid', updated_at: nowIso }).eq('id', bag.id);
+      out.paid++;
+      continue;
+    }
+    if (bag.reserved_until && bag.reserved_until <= nowIso) {
+      const info = await tenantInfo(supabase, cache, bag.tenant_id);
+      if (!info.enabled) continue;
+      await expireBag(supabase, bag);
+      out.expired++;
+    }
+  }
+  return out;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
+  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+
+  const supabase = createClient(SUPABASE_URL, SERVICE_KEY);
+  const body = await req.json().catch(() => ({}));
+  const action = body?.action || 'tick';
+
+  try {
+    if (action === 'tick') {
+      return json({ ok: true, ...(await tick(supabase)) });
+    }
+
+    const tenantId = String(body?.tenant_id || '');
+    if (!tenantId) return json({ error: 'tenant_id obrigatório' }, 400);
+    const guard = await authorizeTenantCaller(req, supabase, tenantId);
+    if (!guard.ok) return guardResponse(guard, corsHeaders);
+
+    const cache = new Map<string, any>();
+    const info = await tenantInfo(supabase, cache, tenantId);
+    if (!info.enabled) return json({ error: 'Vendas pelo Instagram não está liberado para esta empresa' }, 403);
+
+    if (action === 'end_live') {
+      const sessionId = String(body?.session_id || '');
+      const { data: session } = await supabase
+        .from('instagram_live_sessions')
+        .select('id, status')
+        .eq('id', sessionId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      if (!session) return json({ error: 'Live não encontrada' }, 404);
+      if (session.status === 'active') {
+        await supabase.from('instagram_live_sessions').update({ status: 'ended', ended_at: new Date().toISOString() }).eq('id', sessionId);
+      }
+      const { data: bags } = await supabase
+        .from('instagram_sale_bags')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('live_session_id', sessionId)
+        .in('status', ['open', 'pending_phone']);
+      const result = { sent: 0, pending_phone: 0, failed: 0 };
+      for (const bag of bags || []) {
+        const st = await sendBagLink(supabase, cache, bag);
+        if (st === 'link_sent') result.sent++;
+        else if (st === 'pending_phone') {
+          result.pending_phone++;
+          await supabase.from('instagram_sale_bags').update({ send_after: new Date(Date.now() + 10 * 60_000).toISOString() }).eq('id', bag.id);
+        } else result.failed++;
+      }
+      return json({ ok: true, ...result });
+    }
+
+    if (action === 'send_now') {
+      const { data: bag } = await supabase
+        .from('instagram_sale_bags')
+        .select('*')
+        .eq('id', String(body?.bag_id || ''))
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      if (!bag) return json({ error: 'Sacola não encontrada' }, 404);
+      if (!['open', 'pending_phone', 'link_sent'].includes(bag.status)) return json({ error: `Sacola ${bag.status}` }, 409);
+      const st = await sendBagLink(supabase, cache, bag);
+      return json({ ok: st === 'link_sent', status: st });
+    }
+
+    return json({ error: 'Ação desconhecida' }, 400);
+  } catch (e: any) {
+    console.error('[instagram-sales-processor] error:', e?.message || e);
+    return json({ error: 'Erro interno' }, 500);
+  }
+});

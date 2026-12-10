@@ -13,6 +13,16 @@
  */
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import {
+  addToWaitlist,
+  firstProductEntry,
+  isIgnoredCommenter,
+  liveAcceptsProduct,
+  loadInstagramSalesContext,
+  loadSalePost,
+  postAcceptsCode,
+  upsertSaleBag,
+} from '../_shared/instagram-sales.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -182,6 +192,12 @@ Deno.serve(async (req) => {
 
       console.log(`[${timestamp}] [instagram-webhook] Found tenant: ${tenantId} (${tenantSlug})`);
 
+      // "Vendas pelo Instagram" (flag instagram_vendas). null = empresa sem a flag → fluxo antigo intacto.
+      const salesCtx = await loadInstagramSalesContext(supabase, tenantId).catch((e: any) => {
+        console.warn(`[${timestamp}] [instagram-webhook] sales context error:`, e?.message);
+        return null;
+      });
+
       if (!entry.changes) continue;
 
       for (const change of entry.changes) {
@@ -199,7 +215,7 @@ Deno.serve(async (req) => {
         const commentId = value.id;
         const commentText = value.text;
         const mediaId = value.media?.id;
-        const extractedCode = extractProductCode(commentText);
+        const extractedCode = salesCtx ? firstProductEntry(commentText) : extractProductCode(commentText);
         const earlyProductCode = extractedCode?.normalized ?? null;
         const requestedQty = extractedCode?.qty ?? 1;
         const isLiveComment = change.field === 'live_comments' || value.media?.media_product_type === 'LIVE';
@@ -255,8 +271,11 @@ Deno.serve(async (req) => {
           }
         }
 
+        const isOwnerComment = buyerIgId === integration.instagram_account_id || buyerIgId === integration.page_id;
+        const ignoredBySales = !!salesCtx && isIgnoredCommenter(buyerUsername, isOwnerComment, salesCtx.settings);
+
         // Insert comment initially with no_code status
-        const initialStatus = extractedCode ? 'not_found' : 'no_code';
+        const initialStatus = ignoredBySales ? 'ignored' : extractedCode ? 'not_found' : 'no_code';
 
         // O INSERT é o "lock" de idempotência: o índice único (tenant_id, comment_id) garante
         // que, mesmo com webhook + sincronização rodando juntos, só um processa o comentário.
@@ -283,8 +302,23 @@ Deno.serve(async (req) => {
           continue;
         }
 
+        if (ignoredBySales) {
+          console.log(`[${timestamp}] [instagram-webhook] Comentário ignorado (dono da conta ou lista "nunca compra"): @${buyerUsername}`);
+          continue;
+        }
+
         const productCode = extractedCode.normalized;
         console.log(`[${timestamp}] [instagram-webhook] Extracted product code: ${productCode}`);
+
+        // Post só vende se estiver em "Posts que vendem" (ativo, no prazo, código aceito).
+        if (salesCtx && !isLiveComment) {
+          const salePost = await loadSalePost(supabase, tenantId, mediaId);
+          if (!postAcceptsCode(salePost, productCode)) {
+            console.log(`[${timestamp}] [instagram-webhook] Post ${mediaId} não vende o código ${productCode}`);
+            await updateLiveCommentStatus(supabase, tenantId, commentId, 'not_for_sale', timestamp);
+            continue;
+          }
+        }
 
         let product = null;
 
@@ -344,8 +378,25 @@ Deno.serve(async (req) => {
 
         console.log(`[${timestamp}] [instagram-webhook] Product found: ${product.name} (${product.code})`);
 
+        // Live em modo "só produto em tela": código diferente do produto mostrado não entra.
+        if (salesCtx && isLiveComment && !liveAcceptsProduct(salesCtx.session, salesCtx.settings, product.id)) {
+          console.log(`[${timestamp}] [instagram-webhook] ${product.code} não é o produto em tela`);
+          await updateLiveCommentStatus(supabase, tenantId, commentId, 'not_on_screen', timestamp);
+          continue;
+        }
+
+        const joinWaitlist = async () => {
+          if (!salesCtx || isSimulated) return;
+          await addToWaitlist(supabase, {
+            tenant_id: tenantId, product_id: product.id, product_code: product.code,
+            instagram_user_id: buyerId, username: buyerUsername || null, qty: requestedQty,
+            comment_id: commentId || null, live_session_id: isLiveComment ? salesCtx.session?.id ?? null : null,
+          });
+        };
+
         if (product.stock <= 0) {
           console.log(`[${timestamp}] [instagram-webhook] Product out of stock: ${product.code}`);
+          await joinWaitlist();
           await updateLiveCommentStatus(supabase, tenantId, commentId, 'out_of_stock', timestamp);
           await autoReply('out_of_stock');
           // Não envia DM de estoque esgotado
@@ -368,6 +419,7 @@ Deno.serve(async (req) => {
 
         if (reservedStock === null || reservedStock === undefined) {
           console.log(`[${timestamp}] [instagram-webhook] ❌ Product ${product.code} insufficient stock for qty=${requestedQty}`);
+          await joinWaitlist();
           await updateLiveCommentStatus(supabase, tenantId, commentId, 'out_of_stock', timestamp);
           await autoReply('out_of_stock');
           continue;
@@ -581,6 +633,49 @@ Deno.serve(async (req) => {
 
         const hasRegistration = !!customerData;
         const hasPhone = !!customerData?.phone;
+
+        // Vendas pelo Instagram: o item vai para a sacola; o link de pagamento sai depois, pelo WhatsApp
+        // (live: no "Encerrar live"; post: N min após o último código). Direct só pede o WhatsApp de quem não tem.
+        if (salesCtx) {
+          if (!isSimulated) {
+            await upsertSaleBag(supabase, salesCtx, {
+              instagram_user_id: buyerId,
+              username: buyerUsername || null,
+              customer_phone: customerData?.phone || null,
+              is_live: isLiveComment,
+              media_id: mediaId || null,
+              cart_id: cart.id,
+              order_id: order?.id ?? null,
+              items_count: (cartItems || []).reduce((n, i) => n + Number(i.qty || 0), 0),
+              total_amount: total,
+            });
+          }
+
+          const alreadyAskedPhone = async () => {
+            const { count } = await supabase
+              .from('instagram_dm_log')
+              .select('id', { count: 'exact', head: true })
+              .eq('tenant_id', tenantId)
+              .eq('instagram_user_id', buyerIgId)
+              .eq('dm_type', 'cadastro')
+              .gte('created_at', new Date(Date.now() - 24 * 3600_000).toISOString());
+            return (count || 0) > 0;
+          };
+
+          if (!isSimulated && !hasPhone && pageAccessToken && !isOwnerComment && !(await alreadyAskedPhone())) {
+            const cadastroUrl = `https://app.cartzy.com.br/t/${tenantSlug}/cadastro-instagram`;
+            const askPhone =
+              `✅ *${product.name}* separado para você!\n\n` +
+              `Para receber o link de pagamento no seu WhatsApp, cadastre seu número aqui (leva 1 minuto):\n${cadastroUrl}`;
+            const dmResult = await sendInstagramDM(buyerIgsid || buyerIgId, pageAccessToken, askPhone, useInstagramApi, commentId);
+            await logInstagramDm(supabase, {
+              tenant_id: tenantId, comment_id: commentId, order_id: order?.id ?? null,
+              instagram_user_id: buyerIgId, username: buyerUsername || null,
+              dm_type: 'cadastro', message: askPhone, result: dmResult,
+            });
+          }
+          continue;
+        }
 
 
         if (isSimulated) {

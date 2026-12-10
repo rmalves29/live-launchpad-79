@@ -1,0 +1,205 @@
+// Vendas pelo Instagram — regras e acesso a dados usados pelo instagram-webhook e pelo instagram-sales-processor.
+// Só vale para empresas com tenants.menu_flags.instagram_vendas = true. Sem a flag, nada aqui é chamado.
+// deno-lint-ignore-file no-explicit-any
+
+import { extractProductEntries } from './live-comment-codes.ts';
+
+export type LiveMode = 'on_screen' | 'all_codes';
+
+export interface InstagramSalesSettings {
+  live_mode: LiveMode;
+  reservation_minutes: number;
+  post_send_delay_minutes: number;
+  ignored_usernames: string[];
+}
+
+export interface InstagramLiveSession {
+  id: string;
+  live_mode: LiveMode;
+  showing_product_id: number | null;
+  media_id: string | null;
+}
+
+export interface InstagramSalePost {
+  media_id: string;
+  accepted_codes: string[] | null;
+  ends_at: string | null;
+  is_active: boolean;
+}
+
+export interface InstagramSalesContext {
+  tenantId: string;
+  settings: InstagramSalesSettings;
+  session: InstagramLiveSession | null;
+}
+
+export const DEFAULT_SETTINGS: InstagramSalesSettings = {
+  live_mode: 'on_screen',
+  reservation_minutes: 15,
+  post_send_delay_minutes: 30,
+  ignored_usernames: [],
+};
+
+const normUser = (u: string | null | undefined) => String(u || '').trim().replace(/^@+/, '').toLowerCase();
+
+/** Primeiro código do comentário no formato do parser compartilhado (C123x2, 2xC123, C370/24...). */
+export function firstProductEntry(text: string): { normalized: string; qty: number } | null {
+  const entries = extractProductEntries(text || '');
+  if (!entries.length) return null;
+  return { normalized: entries[0].code, qty: entries[0].qty };
+}
+
+/** Dono da conta ou @ da lista "nunca compra". */
+export function isIgnoredCommenter(
+  username: string,
+  isOwner: boolean,
+  settings: InstagramSalesSettings,
+): boolean {
+  if (isOwner) return true;
+  const u = normUser(username);
+  if (!u) return false;
+  return (settings.ignored_usernames || []).some((x) => normUser(x) === u);
+}
+
+/** Post só vende se estiver cadastrado, ativo, dentro do prazo e (se houver lista) com o código aceito. */
+export function postAcceptsCode(post: InstagramSalePost | null, code: string, now = new Date()): boolean {
+  if (!post || !post.is_active) return false;
+  if (post.ends_at && new Date(post.ends_at).getTime() < now.getTime()) return false;
+  if (!post.accepted_codes || post.accepted_codes.length === 0) return true;
+  const c = code.toUpperCase();
+  return post.accepted_codes.some((x) => String(x).trim().toUpperCase() === c);
+}
+
+/** Na live em modo "só produto em tela", o código tem que ser o do produto mostrado agora. */
+export function liveAcceptsProduct(
+  session: InstagramLiveSession | null,
+  settings: InstagramSalesSettings,
+  productId: number,
+): boolean {
+  const mode = session?.live_mode || settings.live_mode;
+  if (mode === 'all_codes') return true;
+  return !!session?.showing_product_id && Number(session.showing_product_id) === Number(productId);
+}
+
+export async function loadInstagramSalesContext(supabase: any, tenantId: string): Promise<InstagramSalesContext | null> {
+  const { data: tenant } = await supabase.from('tenants').select('menu_flags').eq('id', tenantId).maybeSingle();
+  if (tenant?.menu_flags?.instagram_vendas !== true) return null;
+
+  const [{ data: s }, { data: session }] = await Promise.all([
+    supabase.from('instagram_sales_settings').select('*').eq('tenant_id', tenantId).maybeSingle(),
+    supabase
+      .from('instagram_live_sessions')
+      .select('id, live_mode, showing_product_id, media_id')
+      .eq('tenant_id', tenantId)
+      .eq('status', 'active')
+      .maybeSingle(),
+  ]);
+
+  return {
+    tenantId,
+    settings: { ...DEFAULT_SETTINGS, ...(s || {}) },
+    session: session || null,
+  };
+}
+
+export async function loadSalePost(supabase: any, tenantId: string, mediaId: string | null | undefined) {
+  if (!mediaId) return null;
+  const { data } = await supabase
+    .from('instagram_sale_posts')
+    .select('media_id, accepted_codes, ends_at, is_active')
+    .eq('tenant_id', tenantId)
+    .eq('media_id', mediaId)
+    .maybeSingle();
+  return (data || null) as InstagramSalePost | null;
+}
+
+export async function addToWaitlist(supabase: any, row: {
+  tenant_id: string; product_id: number; product_code: string; instagram_user_id: string;
+  username: string | null; qty: number; comment_id: string | null; live_session_id: string | null;
+}) {
+  const { error } = await supabase.from('instagram_waitlist').insert({ ...row, status: 'waiting' });
+  if (error) console.warn('[instagram-sales] waitlist insert failed:', error.message);
+}
+
+/** Cria/atualiza a sacola aberta do @. Live: link sai no "Encerrar live". Post: link sai N min após o último código. */
+export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, row: {
+  instagram_user_id: string; username: string | null; customer_phone: string | null;
+  is_live: boolean; media_id: string | null; cart_id: number; order_id: number | null;
+  items_count: number; total_amount: number;
+}) {
+  const now = new Date();
+  const sendAfter = row.is_live
+    ? null
+    : new Date(now.getTime() + ctx.settings.post_send_delay_minutes * 60_000).toISOString();
+  const phone = row.customer_phone && !row.customer_phone.startsWith('@') ? row.customer_phone : null;
+
+  const { data: existing } = await supabase
+    .from('instagram_sale_bags')
+    .select('id')
+    .eq('tenant_id', ctx.tenantId)
+    .eq('instagram_user_id', row.instagram_user_id)
+    .in('status', ['open', 'pending_phone', 'link_sent'])
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  // Cliente pediu mais depois do link: a mesma sacola volta a "aberta" (o link sai de novo com tudo).
+  const patch = {
+    status: 'open',
+    reserved_until: null,
+    username: row.username,
+    customer_phone: phone,
+    cart_id: row.cart_id,
+    order_id: row.order_id,
+    items_count: row.items_count,
+    total_amount: row.total_amount,
+    last_comment_at: now.toISOString(),
+    send_after: sendAfter,
+    media_id: row.media_id,
+    updated_at: now.toISOString(),
+    ...(row.is_live && ctx.session ? { live_session_id: ctx.session.id, source: 'live' } : {}),
+  };
+
+  if (existing) {
+    const { error } = await supabase.from('instagram_sale_bags').update(patch).eq('id', existing.id);
+    if (error) console.warn('[instagram-sales] bag update failed:', error.message);
+    return existing.id as string;
+  }
+
+  const { data, error } = await supabase
+    .from('instagram_sale_bags')
+    .insert({
+      tenant_id: ctx.tenantId,
+      instagram_user_id: row.instagram_user_id,
+      source: row.is_live ? 'live' : 'post',
+      live_session_id: row.is_live ? ctx.session?.id ?? null : null,
+      status: 'open',
+      ...patch,
+    })
+    .select('id')
+    .single();
+  if (error) {
+    console.warn('[instagram-sales] bag insert failed:', error.message);
+    return null;
+  }
+  return data.id as string;
+}
+
+export const money = (v: number) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
+
+export function renderPaymentLinkMessage(opts: {
+  name?: string | null;
+  items: Array<{ qty: number; product_name: string; unit_price: number }>;
+  total: number;
+  checkoutUrl: string;
+  reservationMinutes: number;
+}): string {
+  const lines = opts.items.map((i) => `• ${i.qty}x ${i.product_name} — ${money(i.unit_price * i.qty)}`).join('\n');
+  const hello = opts.name && !opts.name.startsWith('@') ? `Oi, ${opts.name.split(' ')[0]}! ` : 'Oi! ';
+  return (
+    `${hello}Separamos as peças que você pediu no Instagram 🛍️\n\n${lines}\n\n` +
+    `🛒 Total: ${money(opts.total)}\n\n` +
+    `Para finalizar e pagar, é só acessar:\n${opts.checkoutUrl}\n\n` +
+    `⏳ Suas peças ficam reservadas por ${opts.reservationMinutes} minutos.`
+  );
+}

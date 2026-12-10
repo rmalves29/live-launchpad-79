@@ -67,3 +67,6 @@ verify_jwt = false
 
 [functions.provider-oauth-refresh]
 verify_jwt = false
+
+[functions.instagram-sales-processor]
+verify_jwt = false

@@ -63,6 +63,7 @@ const PushOptInPublic = lazy(() => import("./pages/push/PushOptIn"));
 const CadastroInstagram = lazy(() => import("./pages/tenant/CadastroInstagram"));
 const CadastroTikTok = lazy(() => import("./pages/tenant/CadastroTikTok"));
 const TikTokAutomacao = lazy(() => import("./pages/pedidos/TikTokAutomacao"));
+const InstagramVendas = lazy(() => import("./pages/instagram/Index"));
 const LiveShop = lazy(() => import("./pages/live/LiveShop"));
 const AffiliatePortal = lazy(() => import("./pages/affiliate/AffiliatePortal"));
 const LojaDaLive = lazy(() => import("./pages/loja-live/Index"));
@@ -215,6 +216,9 @@ const AppContent = () => {
         } />
         <Route path="/live-tiktok" element={
           <RequireTenantAuth><FeatureGate feature="live_tiktok"><Live key="tiktok" platform="tiktok" /></FeatureGate></RequireTenantAuth>
+        } />
+        <Route path="/instagram" element={
+          <RequireTenantAuth><FeatureGate feature="instagram_vendas"><InstagramVendas /></FeatureGate></RequireTenantAuth>
         } />
         <Route path="/tiktok-automacao" element={
           <RequireTenantAuth><FeatureGate feature="tiktok_automacao"><TikTokAutomacao /></FeatureGate></RequireTenantAuth>

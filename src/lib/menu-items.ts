@@ -9,6 +9,7 @@ export type MenuKey =
   | 'sorteio'
   | 'loja_live'
   | 'live_instagram'
+  | 'instagram_vendas'
   | 'live_tiktok'
   | 'tiktok_automacao'
   | 'pedido_manual'
@@ -41,6 +42,7 @@ export const MENU_ITEMS: MenuItemDef[] = [
   { key: 'sorteio', label: 'Sorteio', group: 'Principal', path: '/sorteio' },
   { key: 'loja_live', label: 'Loja da Live (e link público da vitrine)', group: 'Live', path: '/loja-da-live', column: 'enable_loja_live' },
   { key: 'live_instagram', label: 'Lançar pedidos Instagram', group: 'Live', path: '/live', column: 'enable_live' },
+  { key: 'instagram_vendas', label: 'Vendas pelo Instagram (posts e live)', group: 'Live', path: '/instagram' },
   { key: 'live_tiktok', label: 'Lançar pedidos TikTok', group: 'Live', path: '/live-tiktok' },
   { key: 'tiktok_automacao', label: 'Automação de live TikTok', group: 'Live', path: '/tiktok-automacao' },
   { key: 'pedido_manual', label: 'Pedido Manual', group: 'Live', path: '/pedidos-manual' },
@@ -61,7 +63,7 @@ export const MENU_ITEMS: MenuItemDef[] = [
 export const MENU_GROUPS = ['Principal', 'Live', 'Grupo VIP', 'Gestão', 'Comunicação', 'Sistema'];
 
 // Desligados por padrão (empresa nova ou que nunca teve o item configurado).
-export const DEFAULT_OFF_MENUS: MenuKey[] = ['live_tiktok', 'tiktok_automacao'];
+export const DEFAULT_OFF_MENUS: MenuKey[] = ['live_tiktok', 'tiktok_automacao', 'instagram_vendas'];
 
 export type MenuFlags = Partial<Record<MenuKey, boolean>>;
 

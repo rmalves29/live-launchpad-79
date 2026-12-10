@@ -15,6 +15,7 @@ import {
   Trophy,
   PlusCircle,
   Radio,
+  Instagram,
   LogOut,
   Menu,
   ExternalLink,
@@ -64,6 +65,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const liveItems: NavItem[] = [
     ...(on('loja_live') ? [{ path: '/loja-da-live', label: 'Loja da Live', icon: Store }] : []),
     ...(on('live_instagram') ? [{ path: '/live', label: 'Lançar pedidos Instagram', icon: Radio }] : []),
+    ...(on('instagram_vendas') ? [{ path: '/instagram', label: 'Vendas pelo Instagram', icon: Instagram }] : []),
     ...(on('live_tiktok') ? [{ path: '/live-tiktok', label: 'Lançar pedidos TikTok', icon: Music2 }] : []),
     ...(on('tiktok_automacao') ? [{ path: '/tiktok-automacao', label: 'Automação TikTok', icon: Music2 }] : []),
   ];
