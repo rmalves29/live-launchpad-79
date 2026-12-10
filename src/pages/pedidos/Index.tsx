@@ -2056,7 +2056,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                               <span className="text-[12px] text-[#111827] font-semibold">{displayCustomerName(order)}</span>
                             )}
                             <span className="text-[12px] text-[#374151] font-medium">{formatPhoneForDisplay(order.customer_phone)}</span>
-                            {order.customer?.instagram && (
+                            {order.customer?.instagram && String(order.customer_phone || '').replace(/^@/, '').toLowerCase() !== order.customer.instagram.replace(/^@/, '').toLowerCase() && (
                               <span className="text-[11px] text-muted-foreground">@{order.customer.instagram.replace(/^@/, '')}</span>
                             )}
                             {multiCount > 1 && (
@@ -2224,7 +2224,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                             return nm ? <span className="text-xs font-semibold text-[#111827]">{nm}</span> : null;
                           })()}
                           <span className="text-xs font-medium">{formatPhoneForDisplay(order.customer_phone)}</span>
-                          {order.customer?.instagram && (
+                          {order.customer?.instagram && String(order.customer_phone || '').replace(/^@/, '').toLowerCase() !== order.customer.instagram.replace(/^@/, '').toLowerCase() && (
                             <span className="text-[10px] text-muted-foreground">@{order.customer.instagram.replace(/^@/, '')}</span>
                           )}
                           {(() => {
