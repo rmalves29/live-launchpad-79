@@ -1537,6 +1537,82 @@ export type Database = {
           },
         ]
       }
+      event_raffle_draws: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          event_date: string
+          event_type: string
+          excluir_sorteados: boolean
+          id: string
+          order_ids: number[]
+          participants_count: number
+          payment_status: string
+          request_id: string
+          somente_pagos: boolean
+          tenant_id: string
+          winner_instagram: string | null
+          winner_key: string
+          winner_name: string | null
+          winner_phone: string | null
+          winner_tiktok: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          event_date: string
+          event_type: string
+          excluir_sorteados: boolean
+          id?: string
+          order_ids?: number[]
+          participants_count: number
+          payment_status: string
+          request_id: string
+          somente_pagos: boolean
+          tenant_id: string
+          winner_instagram?: string | null
+          winner_key: string
+          winner_name?: string | null
+          winner_phone?: string | null
+          winner_tiktok?: string | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          event_date?: string
+          event_type?: string
+          excluir_sorteados?: boolean
+          id?: string
+          order_ids?: number[]
+          participants_count?: number
+          payment_status?: string
+          request_id?: string
+          somente_pagos?: boolean
+          tenant_id?: string
+          winner_instagram?: string | null
+          winner_key?: string
+          winner_name?: string | null
+          winner_phone?: string | null
+          winner_tiktok?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "event_raffle_draws_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "event_raffle_draws_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       fe_auto_messages: {
         Row: {
           campaign_id: string | null
@@ -9462,6 +9538,87 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "agenda_reunioes"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      sorteio_chave_cliente: { Args: { _phone: string }; Returns: string }
+      sorteio_evento_acesso: { Args: { _tenant_id: string }; Returns: boolean }
+      sorteio_evento_elegiveis_interno: {
+        Args: {
+          _event_date: string
+          _event_type: string
+          _excluir_sorteados: boolean
+          _somente_pagos: boolean
+          _tenant_id: string
+        }
+        Returns: {
+          chave: string
+          instagram: string
+          name: string
+          order_ids: number[]
+          payment_status: string
+          phone: string
+          tiktok: string
+        }[]
+      }
+      sorteio_evento_lista: {
+        Args: { _event_date: string; _tenant_id: string }
+        Returns: {
+          clientes: number
+          clientes_pagos: number
+          event_type: string
+        }[]
+      }
+      sorteio_evento_participantes: {
+        Args: {
+          _event_date: string
+          _event_type: string
+          _excluir_sorteados: boolean
+          _somente_pagos: boolean
+          _tenant_id: string
+        }
+        Returns: {
+          chave: string
+          instagram: string
+          name: string
+          order_ids: number[]
+          payment_status: string
+          phone: string
+          tiktok: string
+        }[]
+      }
+      sorteio_evento_sortear: {
+        Args: {
+          _event_date: string
+          _event_type: string
+          _excluir_sorteados: boolean
+          _request_id: string
+          _somente_pagos: boolean
+          _tenant_id: string
+        }
+        Returns: {
+          created_at: string
+          created_by: string | null
+          event_date: string
+          event_type: string
+          excluir_sorteados: boolean
+          id: string
+          order_ids: number[]
+          participants_count: number
+          payment_status: string
+          request_id: string
+          somente_pagos: boolean
+          tenant_id: string
+          winner_instagram: string | null
+          winner_key: string
+          winner_name: string | null
+          winner_phone: string | null
+          winner_tiktok: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "event_raffle_draws"
           isOneToOne: true
           isSetofReturn: false
         }

@@ -11,6 +11,7 @@ export type MenuKey =
   | 'live_instagram'
   | 'instagram_vendas'
   | 'live_tiktok'
+  | 'live_sorteios'
   | 'tiktok_automacao'
   | 'pedido_manual'
   | 'sendflow'
@@ -45,6 +46,7 @@ export const MENU_ITEMS: MenuItemDef[] = [
   { key: 'instagram_vendas', label: 'Vendas pelo Instagram (posts e live)', group: 'Live', path: '/instagram' },
   { key: 'live_tiktok', label: 'Lançar pedidos TikTok', group: 'Live', path: '/live-tiktok' },
   { key: 'tiktok_automacao', label: 'Automação de live TikTok', group: 'Live', path: '/tiktok-automacao' },
+  { key: 'live_sorteios', label: 'Sorteios (Live e Bazar)', group: 'Live', path: '/live-sorteios' },
   { key: 'pedido_manual', label: 'Pedido Manual', group: 'Live', path: '/pedidos-manual' },
   { key: 'sendflow', label: 'SendFlow', group: 'Grupo VIP', path: '/sendflow', column: 'enable_sendflow' },
   { key: 'fluxo_envio', label: 'Fluxo de Envio', group: 'Grupo VIP', path: '/fluxo-envio/painel' },

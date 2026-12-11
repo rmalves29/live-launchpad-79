@@ -13,6 +13,7 @@ const pageTitles: Record<string, string> = {
   '/sendflow': 'SendFlow',
   '/relatorios': 'Relatórios',
   '/sorteio': 'Sorteio',
+  '/live-sorteios': 'Sorteios',
   '/etiquetas': 'Etiquetas',
   '/integracoes': 'Integrações',
   '/admin/tenants': 'Empresas',

@@ -9,6 +9,7 @@ const MAP: Array<{ match: RegExp; key: string; label: string }> = [
   { match: /^\/$/, key: 'dashboard', label: 'Painel Inicial' },
   { match: /^\/pedidos-manual/, key: 'pedidos-manual', label: 'Pedidos Manual' },
   { match: /^\/pedidos/, key: 'pedidos', label: 'Pedidos' },
+  { match: /^\/live-sorteios/, key: 'sorteio', label: 'Sorteio' },
   { match: /^\/live/, key: 'live', label: 'Live' },
   { match: /^\/sorteio/, key: 'sorteio', label: 'Sorteio' },
   { match: /^\/produtos/, key: 'produtos', label: 'Produtos' },

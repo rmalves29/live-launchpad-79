@@ -68,6 +68,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     ...(on('instagram_vendas') ? [{ path: '/instagram', label: 'Vendas pelo Instagram', icon: Instagram }] : []),
     ...(on('live_tiktok') ? [{ path: '/live-tiktok', label: 'Lançar pedidos TikTok', icon: Music2 }] : []),
     ...(on('tiktok_automacao') ? [{ path: '/tiktok-automacao', label: 'Automação TikTok', icon: Music2 }] : []),
+    ...(on('live_sorteios') ? [{ path: '/live-sorteios', label: 'Sorteios', icon: Trophy }] : []),
   ];
   const showLiveMenu = liveItems.length > 0;
   const pedidoManual: NavItem[] = on('pedido_manual') ? [{ path: '/pedidos-manual', label: 'Pedido Manual', icon: PlusCircle }] : [];

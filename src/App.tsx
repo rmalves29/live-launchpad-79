@@ -46,6 +46,7 @@ const Pedidos = lazy(() => import("./pages/pedidos/Index"));
 
 // Módulos
 const Sorteio = lazy(() => import("./pages/sorteio/Index"));
+const SorteiosEventos = lazy(() => import("./pages/sorteio/EventRaffles"));
 const Config = lazy(() => import("./pages/config/Index"));
 const Produtos = lazy(() => import("./pages/produtos/Index"));
 const Clientes = lazy(() => import("./pages/clientes/Index"));
@@ -225,6 +226,9 @@ const AppContent = () => {
         } />
         <Route path="/pedidos" element={
           <RequireTenantAuth><FeatureGate feature="pedidos"><Pedidos /></FeatureGate></RequireTenantAuth>
+        } />
+        <Route path="/live-sorteios" element={
+          <RequireTenantAuth><FeatureGate feature="live_sorteios"><SorteiosEventos /></FeatureGate></RequireTenantAuth>
         } />
         <Route path="/sorteio" element={
           <RequireTenantAuth><FeatureGate feature="sorteio"><Sorteio /></FeatureGate></RequireTenantAuth>
