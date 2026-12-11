@@ -32,9 +32,24 @@ export const COMMENT_STATUS: Record<string, string> = {
 
 export interface LiveInfo { media_id: string; started_at: string; ended_at: string; comments: number; isNow: boolean }
 
-/** Agrupa comentários de live por media_id. "Agora" = último comentário há menos de 15 min. */
-export function groupLives(comments: CommentRow[]): LiveInfo[] {
+export interface IgLiveRow { media_id: string; status: string | null; started_at: string | null; last_seen_at: string | null; ended_at: string | null }
+
+/**
+ * Lives do painel: as que o Instagram informou (instagram_lives) + as que só aparecem pelos comentários.
+ * Uma live nova entra na lista assim que começa, mesmo sem nenhum comentário ainda.
+ * "Agora" = o Instagram diz que está no ar e foi vista há menos de 15 min, ou último comentário há menos de 15 min.
+ */
+export function groupLives(comments: CommentRow[], igLives: IgLiveRow[] = []): LiveInfo[] {
+  const now = Date.now();
+  const recent = (iso: string | null) => !!iso && now - new Date(iso).getTime() < 15 * 60_000;
   const map = new Map<string, LiveInfo>();
+  const onAir = new Set<string>();
+  for (const l of igLives) {
+    if (!l.media_id || !l.started_at) continue;
+    const end = l.ended_at || l.last_seen_at || l.started_at;
+    map.set(l.media_id, { media_id: l.media_id, started_at: l.started_at, ended_at: end, comments: 0, isNow: false });
+    if (String(l.status).toUpperCase() === 'LIVE' && !l.ended_at && recent(l.last_seen_at)) onAir.add(l.media_id);
+  }
   for (const c of comments) {
     if (!c.is_live) continue;
     const id = c.media_id || 'sem-id';
@@ -44,10 +59,9 @@ export function groupLives(comments: CommentRow[]): LiveInfo[] {
     cur.comments++;
     map.set(id, cur);
   }
-  const now = Date.now();
   return [...map.values()]
-    .map((l) => ({ ...l, isNow: now - new Date(l.ended_at).getTime() < 15 * 60_000 }))
-    .sort((a, b) => b.started_at.localeCompare(a.started_at));
+    .map((l) => ({ ...l, isNow: onAir.has(l.media_id) || recent(l.ended_at) && l.comments > 0 }))
+    .sort((a, b) => Number(b.isNow) - Number(a.isNow) || b.started_at.localeCompare(a.started_at));
 }
 
 export interface ProductStat { code: string; product: Product | null; comments: number; buyers: number; qty: number; revenue: number }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import type { Bag, CommentRow, Product, SalePost, Settings } from './data';
+import type { Bag, CommentRow, IgLiveRow, Product, SalePost, Settings } from './data';
 import { groupLives } from './data';
 
 const db = supabase as any;
@@ -14,12 +14,13 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
   const [bags, setBags] = useState<Bag[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [comments, setComments] = useState<CommentRow[]>([]);
+  const [igLives, setIgLives] = useState<IgLiveRow[]>([]);
   const timer = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     if (!tenantId) return;
     const since = new Date(Date.now() - DAYS * 86_400_000).toISOString();
-    const [s, p, b, pr, c] = await Promise.all([
+    const [s, p, b, pr, c, lv] = await Promise.all([
       db.from('instagram_sales_settings').select('*').eq('tenant_id', tenantId).maybeSingle(),
       db.from('instagram_sale_posts').select('*').eq('tenant_id', tenantId).order('created_at', { ascending: false }),
       db.from('instagram_sale_bags').select('*').eq('tenant_id', tenantId).order('last_comment_at', { ascending: false }).limit(500),
@@ -30,12 +31,16 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
         // Ignorados (conta da loja e lista "Quem não compra") não aparecem nem contam em nada.
         .or('comment_status.is.null,comment_status.neq.ignored')
         .order('created_at', { ascending: false }).limit(5000),
+      // Lives que o Instagram informou (aparecem no painel mesmo antes do 1º comentário).
+      db.from('instagram_lives').select('media_id, status, started_at, last_seen_at, ended_at')
+        .eq('tenant_id', tenantId).gte('started_at', since).order('started_at', { ascending: false }).limit(200),
     ]);
     setSettings(s.data || { tenant_id: tenantId, live_mode: 'all_codes', reservation_minutes: 15, post_send_delay_minutes: 30, ignored_usernames: [] });
     setPosts(p.data || []);
     setBags(b.data || []);
     setProducts(pr.data || []);
     setComments(c.data || []);
+    setIgLives(lv.data || []);
     setLoading(false);
   }, [tenantId]);
 
@@ -53,11 +58,13 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_sale_bags', filter: `tenant_id=eq.${tenantId}` }, reload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_live_comments', filter: `tenant_id=eq.${tenantId}` }, reload)
       .subscribe();
-    return () => { supabase.removeChannel(ch); if (timer.current) window.clearTimeout(timer.current); };
+    // A live nova é detectada pelo servidor a cada poucos minutos: confere de novo a cada 1 min.
+    const poll = window.setInterval(load, 60_000);
+    return () => { supabase.removeChannel(ch); window.clearInterval(poll); if (timer.current) window.clearTimeout(timer.current); };
   }, [tenantId, enabled, load, reload]);
 
   const productsByCode = useMemo(() => new Map(products.map((p) => [p.code.toUpperCase(), p])), [products]);
-  const lives = useMemo(() => groupLives(comments), [comments]);
+  const lives = useMemo(() => groupLives(comments, igLives), [comments, igLives]);
 
   return { loading, settings, setSettings, posts, bags, products, productsByCode, comments, lives, reload: load };
 }

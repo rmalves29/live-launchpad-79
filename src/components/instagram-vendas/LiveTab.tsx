@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -20,8 +20,17 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
   const [selected, setSelected] = useState<string>('');
   const [sending, setSending] = useState(false);
 
+  // Abre na live que está no ar; quando começa uma live nova, troca para ela sozinho (uma vez).
+  const autoPicked = useRef<string>('');
   useEffect(() => {
-    if (lives.length && !lives.some((l) => l.media_id === selected)) setSelected(lives[0].media_id);
+    if (!lives.length) return;
+    const onAir = lives.find((l) => l.isNow);
+    if (onAir && autoPicked.current !== onAir.media_id) {
+      autoPicked.current = onAir.media_id;
+      setSelected(onAir.media_id);
+      return;
+    }
+    if (!lives.some((l) => l.media_id === selected)) setSelected(lives[0].media_id);
   }, [lives, selected]);
 
   const live = lives.find((l) => l.media_id === selected) || null;
