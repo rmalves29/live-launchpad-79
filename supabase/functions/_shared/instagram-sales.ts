@@ -141,10 +141,9 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
   items_count: number; total_amount: number;
 }) {
   const now = new Date();
-  // Live com sessão aberta: link sai no "Encerrar". Sem sessão (live detectada sozinha) ou post: N min após o último código.
-  const sendAfter = row.is_live && ctx.session
-    ? null
-    : new Date(now.getTime() + ctx.settings.post_send_delay_minutes * 60_000).toISOString();
+  // Todo comentário com código agenda o link: sai N min após o último código (live ou post), sempre com a sacola inteira.
+  // Pelo WhatsApp se a cliente tem número cadastrado; senão pelo Direct. Nunca espera alguém clicar em nada.
+  const sendAfter = new Date(now.getTime() + ctx.settings.post_send_delay_minutes * 60_000).toISOString();
   const phone = row.customer_phone && !row.customer_phone.startsWith('@') ? row.customer_phone : null;
 
   const { data: existing } = await supabase
