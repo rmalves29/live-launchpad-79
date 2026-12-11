@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Trophy, Users, X } from 'lucide-react';
+import { Loader2, Trash2, Trophy, Users, X } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
+import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenantContext } from '@/contexts/TenantContext';
 import { formatBrasiliaDate, formatBrasiliaDateTime, getBrasiliaDateISO, getBrasiliaDayBoundsISO } from '@/lib/date-utils';
@@ -46,6 +47,7 @@ function mensagemErro(e: any): string {
   const m = String(e?.message || '');
   if (m.includes('SEM_PARTICIPANTES')) return 'Não há participantes para sortear neste evento.';
   if (m.includes('SEM_ACESSO')) return 'Você não tem acesso aos sorteios desta loja.';
+  if (m.includes('Failed to fetch')) return 'Sem conexão com o servidor. Confira a internet e tente de novo.';
   return m || 'Tente novamente.';
 }
 
@@ -163,7 +165,8 @@ export default function EventRaffles() {
     queryKey: ['sorteio-sorteados', tenantId, fDe, fAte, fEvento, fTel, fArroba, fPedido],
     enabled: !!tenantId && aba === 'sorteados',
     queryFn: async () => {
-      let q: any = (supabaseTenant.raw as any).from('event_raffle_draws').select('*').eq('tenant_id', tenantId);
+      let q: any = (supabaseTenant.raw as any).from('event_raffle_draws').select('*').eq('tenant_id', tenantId)
+        .is('deleted_at', null); // excluídos ficam guardados no banco, fora da listagem
       if (fDe) q = q.gte('created_at', getBrasiliaDayBoundsISO(fDe).start);
       if (fAte) q = q.lte('created_at', getBrasiliaDayBoundsISO(fAte).end);
       if (fEvento) q = q.eq('event_type', fEvento);
@@ -178,6 +181,39 @@ export default function EventRaffles() {
       return (rows || []) as Sorteado[];
     },
   });
+
+  // Excluir um sorteio do histórico: o servidor confere o acesso e só marca data e operador (nada é apagado).
+  const { confirm, confirmDialogElement } = useConfirmDialog();
+  const [excluindo, setExcluindo] = useState<string | null>(null);
+  const excluirSorteio = async (s: Sorteado) => {
+    if (excluindo) return;
+    const quem = s.winner_instagram ? `@${s.winner_instagram}` : s.winner_tiktok ? `@${s.winner_tiktok}` : s.winner_phone ? telefoneCompleto(s.winner_phone) : s.winner_name || 'esta cliente';
+    const ok = await confirm({
+      title: 'Excluir este sorteio?',
+      description: `O sorteio de ${quem} (${nomeEvento(s.event_type)} · ${formatBrasiliaDate(s.event_date)}) sai da lista de sorteados e a cliente volta a poder ser sorteada neste evento. `
+        + 'Isso remove apenas o registro do sorteio: a cliente, os pedidos e os pagamentos continuam como estão.',
+      confirmText: 'Excluir sorteio',
+      cancelText: 'Cancelar',
+      variant: 'destructive',
+    });
+    if (!ok) return;
+    setExcluindo(s.id);
+    try {
+      const { data: row, error } = await rpc('sorteio_evento_excluir', { _draw_id: s.id });
+      if (error) throw error;
+      const r = Array.isArray(row) ? row[0] : row;
+      if (!r?.deleted_at) throw new Error('O servidor não confirmou a exclusão.');
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['sorteio-sorteados'] }),
+        qc.invalidateQueries({ queryKey: ['sorteio-participantes'] }),
+      ]);
+      toast({ title: 'Sorteio excluído', description: 'O registro saiu da lista de sorteados.' });
+    } catch (e: any) {
+      toast({ title: 'Não foi possível excluir o sorteio', description: mensagemErro(e), variant: 'destructive' });
+    } finally {
+      setExcluindo(null);
+    }
+  };
 
   // Abrir o pedido clicado (mesma janela usada nas outras telas).
   const [pedidoAberto, setPedidoAberto] = useState<any>(null);
@@ -388,6 +424,7 @@ export default function EventRaffles() {
                         <TableHead>Telefone</TableHead>
                         <TableHead>Pagamento na hora</TableHead>
                         <TableHead className="text-right">Participantes</TableHead>
+                        <TableHead className="text-right">Ações</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -419,6 +456,13 @@ export default function EventRaffles() {
                             </Badge>
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{s.participants_count}</TableCell>
+                          <TableCell className="text-right">
+                            <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive" title="Excluir"
+                              aria-label={`Excluir sorteio de ${formatBrasiliaDateTime(s.created_at)}`}
+                              disabled={excluindo !== null} onClick={() => excluirSorteio(s)}>
+                              {excluindo === s.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                            </Button>
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -443,6 +487,7 @@ export default function EventRaffles() {
         onNovoSorteio={novoSorteio}
         onClose={() => setModal(null)}
       />
+      {confirmDialogElement}
       <ViewOrderDialog open={!!pedidoAberto} onOpenChange={(o) => { if (!o) setPedidoAberto(null); }} order={pedidoAberto} />
     </div>
   );

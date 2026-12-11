@@ -45,6 +45,7 @@ beforeEach(async () => {
       (8, '${LOJA_B}', '61944332211',   'Gabi',  'LIVE',  '${DIA}', true,  false); -- outra loja
   `);
   await aplicarMigracao(db, '20261211182950_753224b7-8a11-4520-b7d3-a0a55ef97d9b.sql');
+  await aplicarMigracao(db, '20261211185627_7e3b3a3b-8e12-4e17-9430-3403017cfc6a.sql');
   await entrar(USER_A);
 });
 
@@ -117,6 +118,50 @@ test('vários sorteios no mesmo evento; excluir já sorteados tira quem ganhou a
   // sem excluir, continua podendo sortear e o histórico só cresce
   await sortear(LOJA_A, true, false, uuid(33));
   assert.equal(Number(await valor(db, `select count(*) from public.event_raffle_draws`)), 3);
+});
+
+const excluir = (id) => linhas(db, `select * from public.sorteio_evento_excluir('${id}')`).then((r) => r[0]);
+
+test('excluir sorteio: só marca data e operador, não apaga registro, cliente, pedido nem pagamento', async () => {
+  const r = await sortear(LOJA_A, true, false, uuid(50));
+  const antes = await linhas(db, `select id, is_paid, is_cancelled, customer_phone from public.orders order by id`);
+  const clientesAntes = await linhas(db, `select * from public.customers order by id`);
+  const x = await excluir(r.id);
+  assert.equal(x.id, r.id);
+  assert.ok(x.deleted_at);
+  assert.equal(x.deleted_by, USER_A);
+  assert.equal(x.winner_key, r.winner_key);
+  assert.equal(Number(await valor(db, `select count(*) from public.event_raffle_draws`)), 1);
+  assert.deepEqual(await linhas(db, `select id, is_paid, is_cancelled, customer_phone from public.orders order by id`), antes);
+  assert.deepEqual(await linhas(db, `select * from public.customers order by id`), clientesAntes);
+  // repetir a exclusão (até por outro operador) não muda quem excluiu nem quando
+  await entrar(SUPER);
+  const y = await excluir(r.id);
+  assert.equal(y.deleted_by, USER_A);
+  assert.equal(String(y.deleted_at), String(x.deleted_at));
+});
+
+test('excluir sorteio: outra loja e sem login são recusados e nada muda', async () => {
+  const r = await sortear(LOJA_A, true, false, uuid(51));
+  await entrar(USER_B);
+  await assert.rejects(excluir(r.id), /SEM_ACESSO/);
+  await entrar(null);
+  await assert.rejects(excluir(r.id), /SEM_ACESSO/);
+  await entrar(USER_A);
+  await assert.rejects(excluir(uuid(999)), /SEM_ACESSO/);
+  assert.equal(await valor(db, `select deleted_at from public.event_raffle_draws where id = '${r.id}'`), null);
+});
+
+test('sorteio excluído deixa de contar em "excluir já sorteados"', async () => {
+  const g1 = await sortear(LOJA_A, true, true, uuid(52));
+  const g2 = await sortear(LOJA_A, true, true, uuid(53));
+  assert.equal((await participantes(LOJA_A, true, true)).length, 0);
+  await excluir(g1.id);
+  assert.deepEqual((await participantes(LOJA_A, true, true)).map((x) => x.chave), [g1.winner_key]);
+  const g3 = await sortear(LOJA_A, true, true, uuid(54));
+  assert.equal(g3.winner_key, g1.winner_key);
+  assert.notEqual(g3.id, g1.id);
+  assert.ok(g2.id);
 });
 
 test('evento sem participantes não sorteia nem grava', async () => {

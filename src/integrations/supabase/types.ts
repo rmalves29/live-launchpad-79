@@ -1541,6 +1541,8 @@ export type Database = {
         Row: {
           created_at: string
           created_by: string | null
+          deleted_at: string | null
+          deleted_by: string | null
           event_date: string
           event_type: string
           excluir_sorteados: boolean
@@ -1561,6 +1563,8 @@ export type Database = {
         Insert: {
           created_at?: string
           created_by?: string | null
+          deleted_at?: string | null
+          deleted_by?: string | null
           event_date: string
           event_type: string
           excluir_sorteados: boolean
@@ -1580,6 +1584,8 @@ export type Database = {
         Update: {
           created_at?: string
           created_by?: string | null
+          deleted_at?: string | null
+          deleted_by?: string | null
           event_date?: string
           event_type?: string
           excluir_sorteados?: boolean
@@ -9562,6 +9568,36 @@ export type Database = {
           tiktok: string
         }[]
       }
+      sorteio_evento_excluir: {
+        Args: { _draw_id: string }
+        Returns: {
+          created_at: string
+          created_by: string | null
+          deleted_at: string | null
+          deleted_by: string | null
+          event_date: string
+          event_type: string
+          excluir_sorteados: boolean
+          id: string
+          order_ids: number[]
+          participants_count: number
+          payment_status: string
+          request_id: string
+          somente_pagos: boolean
+          tenant_id: string
+          winner_instagram: string | null
+          winner_key: string
+          winner_name: string | null
+          winner_phone: string | null
+          winner_tiktok: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "event_raffle_draws"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       sorteio_evento_lista: {
         Args: { _event_date: string; _tenant_id: string }
         Returns: {
@@ -9600,6 +9636,8 @@ export type Database = {
         Returns: {
           created_at: string
           created_by: string | null
+          deleted_at: string | null
+          deleted_by: string | null
           event_date: string
           event_type: string
           excluir_sorteados: boolean
