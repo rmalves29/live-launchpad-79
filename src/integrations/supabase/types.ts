@@ -2759,6 +2759,52 @@ export type Database = {
           },
         ]
       }
+      instagram_live_reports: {
+        Row: {
+          created_at: string
+          ended_at: string | null
+          id: string
+          media_id: string
+          started_at: string | null
+          summary: NonNullable<Json>
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          ended_at?: string | null
+          id?: string
+          media_id: string
+          started_at?: string | null
+          summary: NonNullable<Json>
+          tenant_id: string
+        }
+        Update: {
+          created_at?: string
+          ended_at?: string | null
+          id?: string
+          media_id?: string
+          started_at?: string | null
+          summary?: NonNullable<Json>
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instagram_live_reports_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_live_reports_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       instagram_live_sessions: {
         Row: {
           ended_at: string | null
@@ -9446,6 +9492,10 @@ export type Database = {
         Returns: number
       }
       request_client_ip: { Args: Record<PropertyKey, never>; Returns: string }
+      reschedule_instagram_bags: {
+        Args: { p_instagram: string; p_tenant_id: string }
+        Returns: number
+      }
       reserve_product_stock: {
         Args: { p_product_id: number; p_qty: number }
         Returns: number
