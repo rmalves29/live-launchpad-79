@@ -34,7 +34,7 @@ export function useCustomShippingOptions(tenantId: string | null) {
         .select('*')
         .eq('tenant_id', tenantId)
         .eq('is_active', true)
-        .neq('channel', 'live')
+        // Fretes personalizados valem em todos os checkouts (bazar, grupos e Loja da Live), não importa onde foram criados.
         .order('created_at', { ascending: true });
 
       if (fetchError) {
@@ -164,13 +164,14 @@ export async function fetchCustomShippingOptions(
   if (!tenantId) return [];
 
   try {
-    // Fretes cadastrados na Loja da Live ('live') só valem para ela; o bazar nunca os enxerga (e vice-versa).
+    // Fretes personalizados são únicos para a loja: aparecem no checkout normal e na Loja da Live.
+    void channel;
     const base = supabase
       .from('custom_shipping_options' as any)
       .select('*')
       .eq('tenant_id', tenantId)
       .eq('is_active', true);
-    const { data, error } = await (channel === 'live' ? base.eq('channel', 'live') : base.neq('channel', 'live'))
+    const { data, error } = await base
       .order('created_at', { ascending: true });
 
     if (error) {
