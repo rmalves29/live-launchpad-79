@@ -271,7 +271,7 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
     const nowIso = new Date().toISOString();
     const [couponsRes, giftsRes, shipRes, pagarme, mp, infinite] = await Promise.all([
       scopeAffiliate(sb.from('coupons').select('code, discount_type, discount_value, min_purchase_amount, min_items_quantity, progressive_tiers, apply_to_promotional, auto_apply, description, starts_at, expires_at, usage_limit, used_count, is_active').eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true).limit(50), aff?.id),
-      sb.from('gifts').select('name, description, minimum_purchase_amount, auto_apply, quantity').eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true).order('minimum_purchase_amount', { ascending: true }),
+      sb.from('gifts').select('name, description, minimum_purchase_amount, auto_apply, quantity, image_url').eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true).order('minimum_purchase_amount', { ascending: true }),
       sb.from('custom_shipping_options').select('name, price, delivery_days, free_shipping_min_order, coverage_type').eq('tenant_id', tenant.id).eq('is_active', true),
       sb.from('integration_pagarme').select('is_active, enable_pix, enable_credit_card, pix_discount_percent, max_installments, max_installments_without_interest, min_installment_value').eq('tenant_id', tenant.id).maybeSingle(),
       sb.from('integration_mp').select('is_active, enable_pix, enable_credit_card, pix_discount_percent').eq('tenant_id', tenant.id).maybeSingle(),
@@ -287,7 +287,7 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
         description: typeof c.description === 'string' && c.description.trim() ? c.description.trim() : null, expires_at: c.expires_at,
       }));
     const giftsLeft = await giftsWithLeft(tenant.id, (giftsRes.data || []).filter((g: any) => g.auto_apply !== false));
-    extras.gifts = giftsLeft.filter((g: any) => g.left !== 0).map((g: any) => ({ name: g.name, minimum_purchase_amount: num(g.minimum_purchase_amount), left: g.left }));
+    extras.gifts = giftsLeft.filter((g: any) => g.left !== 0).map((g: any) => ({ name: g.name, minimum_purchase_amount: num(g.minimum_purchase_amount), left: g.left, image_url: g.image_url || null }));
     extras.shipping_hints = (shipRes.data || [])
       .filter((s: any) => (s.coverage_type || 'national') === 'national')
       .map((s: any) => ({ name: s.name, price: num(s.price), free_min: s.free_shipping_min_order != null ? num(s.free_shipping_min_order) : null, pickup: s.delivery_days === 0 }));

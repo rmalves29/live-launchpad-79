@@ -1235,7 +1235,9 @@ export default function LiveShop() {
             })}
             {gifts.map((g) => (
               <div className="cp gift" key={g.name}>
-                <span className="ic">{svg(GIFT)}</span>
+                {g.image_url
+                  ? <img className="ic" src={g.image_url} alt={g.name} style={{ objectFit: 'cover', borderRadius: 8 }} />
+                  : <span className="ic">{svg(GIFT)}</span>}
                 <div className="tx"><b>{g.name}</b><small>em compras acima de {brl(g.minimum_purchase_amount)}{g.left != null ? ` · restam ${g.left}` : ''}</small></div>
               </div>
             ))}
@@ -1426,7 +1428,9 @@ export default function LiveShop() {
 
   const giftRow = gift ? (
     <div className="gift-row">
-      <div className="ph" style={{ display: 'grid', placeItems: 'center', fontSize: 28 }}>🎁</div>
+      {gift.image_url
+        ? <img className="ph" src={gift.image_url} alt={gift.name} style={{ objectFit: 'cover' }} />
+        : <div className="ph" style={{ display: 'grid', placeItems: 'center', fontSize: 28 }}>🎁</div>}
       <div>
         <div className="t" style={{ fontSize: 14 }}>{gift.name}</div>
         <div className="note" style={{ marginTop: 6 }}>R$ 0,00 · x1</div>

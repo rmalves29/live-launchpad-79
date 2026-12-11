@@ -1793,9 +1793,13 @@ const PublicCheckout = () => {
                   {eligibleGift && (
                     <div className="p-4 bg-green-50 dark:bg-green-950/30 border-2 border-green-500 rounded-lg">
                       <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 rounded-full bg-green-500 flex items-center justify-center">
-                          <Gift className="w-6 h-6 text-white" />
-                        </div>
+                        {eligibleGift.image_url ? (
+                          <img src={eligibleGift.image_url} alt={eligibleGift.name} className="w-16 h-16 rounded-lg object-cover border border-green-500" />
+                        ) : (
+                          <div className="w-12 h-12 rounded-full bg-green-500 flex items-center justify-center">
+                            <Gift className="w-6 h-6 text-white" />
+                          </div>
+                        )}
                         <div>
                           <h4 className="font-semibold text-green-700 dark:text-green-400">
                             🎉 Parabéns! Você ganhou um presente
@@ -1810,7 +1814,9 @@ const PublicCheckout = () => {
                   {progressGift && (
                     <div className="p-4 bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800 rounded-lg">
                       <div className="flex items-center gap-3 mb-3">
-                        <Gift className="w-5 h-5 text-purple-600" />
+                        {progressGift.image_url
+                          ? <img src={progressGift.image_url} alt={progressGift.name} className="w-12 h-12 rounded-md object-cover border" />
+                          : <Gift className="w-5 h-5 text-purple-600" />}
                         <span className="font-medium">Falta pouco para ganhar: {progressGift.name}</span>
                       </div>
                       <Progress value={progressGift.percentageAchieved} className="h-2" />

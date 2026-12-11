@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { supabase } from '@/integrations/supabase/client';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenantContext } from '@/contexts/TenantContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,7 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { Trash2, Plus, Edit, Gift, AlertCircle } from 'lucide-react';
+import { Trash2, Plus, Edit, Gift, AlertCircle, ImagePlus, X } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { formatCurrency } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -21,6 +22,7 @@ interface GiftItem {
   is_active: boolean;
   auto_apply?: boolean;
   quantity?: number | null;
+  image_url?: string | null;
   used?: number;
   tenant_id?: string;
 }
@@ -41,8 +43,31 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     minimum_purchase_amount: 0,
     is_active: true,
     auto_apply: true,
-    quantity: '' as string
+    quantity: '' as string,
+    image_url: '' as string
   });
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const uploadImage = async (file?: File) => {
+    if (!file || !tenantId) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast({ variant: 'destructive', title: 'Formato inválido', description: 'Use JPG, PNG ou WebP' });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) { toast({ variant: 'destructive', title: 'Arquivo muito grande', description: 'Máximo 5 MB' }); return; }
+    setUploading(true);
+    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+    const path = `${tenantId}/gifts/${Date.now()}.${ext}`;
+    const { error } = await supabase.storage.from('product-images').upload(path, file, { upsert: true });
+    if (error) toast({ variant: 'destructive', title: 'Erro no upload', description: error.message });
+    else {
+      const { data } = supabase.storage.from('product-images').getPublicUrl(path);
+      setNewGift((g) => ({ ...g, image_url: data.publicUrl }));
+    }
+    setUploading(false);
+    if (fileRef.current) fileRef.current.value = '';
+  };
 
   useEffect(() => {
     if (tenantId) {
@@ -135,6 +160,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
         is_active: newGift.is_active,
         auto_apply: newGift.auto_apply,
         quantity: newGift.quantity.trim() === '' ? null : Math.max(0, Math.floor(Number(newGift.quantity)) || 0),
+        image_url: newGift.image_url || null,
         channel
       };
 
@@ -209,7 +235,8 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
       minimum_purchase_amount: 0,
       is_active: true,
       auto_apply: true,
-      quantity: ''
+      quantity: '',
+      image_url: ''
     });
     setIsAddingGift(false);
     setEditingGift(null);
@@ -223,7 +250,8 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
       minimum_purchase_amount: gift.minimum_purchase_amount,
       is_active: gift.is_active,
       auto_apply: gift.auto_apply !== false,
-      quantity: gift.quantity == null ? '' : String(gift.quantity)
+      quantity: gift.quantity == null ? '' : String(gift.quantity),
+      image_url: gift.image_url || ''
     });
     setIsAddingGift(true);
   };
@@ -288,6 +316,24 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
                   onChange={(e) => setNewGift({ ...newGift, description: e.target.value })}
                   placeholder="Descrição detalhada do presente..."
                 />
+              </div>
+
+              <div>
+                <Label>Foto do presente (opcional)</Label>
+                <div className="mt-1 flex items-center gap-3">
+                  {newGift.image_url ? (
+                    <div className="relative">
+                      <img src={newGift.image_url} alt="Foto do presente" className="h-20 w-20 rounded-md border object-cover" />
+                      <button type="button" aria-label="Remover foto" onClick={() => setNewGift({ ...newGift, image_url: '' })}
+                        className="absolute -right-2 -top-2 rounded-full bg-destructive p-1 text-destructive-foreground"><X className="h-3 w-3" /></button>
+                    </div>
+                  ) : null}
+                  <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => uploadImage(e.target.files?.[0])} />
+                  <Button type="button" variant="outline" size="sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                    <ImagePlus className="mr-2 h-4 w-4" />{uploading ? 'Enviando...' : newGift.image_url ? 'Trocar foto' : 'Enviar foto'}
+                  </Button>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">Aparece para a cliente na Loja da Live e no checkout.</p>
               </div>
 
               <div>
@@ -357,7 +403,11 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
             gifts.map((gift) => (
               <div key={gift.id} className="flex items-center justify-between p-3 border rounded">
                 <div className="flex items-center space-x-4">
-                  <Gift className="h-5 w-5 text-primary" />
+                  {gift.image_url ? (
+                    <img src={gift.image_url} alt={gift.name} className="h-12 w-12 rounded-md border object-cover" />
+                  ) : (
+                    <Gift className="h-5 w-5 text-primary" />
+                  )}
                   <div>
                     <div className="flex items-center space-x-2">
                       <span className="font-medium">{gift.name}</span>
