@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Trophy, Loader2, Volume2, VolumeX } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -8,6 +7,7 @@ import {
   DURACAO_GIRO_MS, LINHAS_POR_SEGUNDO_ESPERA,
 } from '@/lib/sorteio-evento';
 import { criarSomSorteio, type SomSorteio } from './raffle-sound';
+import { soltarConfetes } from './raffle-confetti';
 
 const LINHA = 64; // altura de cada nome, em px
 const VISIVEIS = 5; // linhas que aparecem na janela (a do meio é a do ganhador)
@@ -15,7 +15,6 @@ const MEIO = Math.floor(VISIVEIS / 2);
 const LINHAS_NA_TELA = VISIVEIS + 1; // uma a mais para a que está entrando por baixo
 const PAUSA_ANTES_DE_REVELAR_MS = 1000;
 const INICIO_DO_SUSPENSE = 0.68; // ponto do giro (0 a 1) em que a tensão começa
-const CONFETES = ['#facc15', '#f59e0b', '#fde68a', '#f43f5e', '#22c55e', '#38bdf8', '#a855f7', '#ffffff'];
 const CHAVE_MUDO = 'cartzy:sorteio:mudo';
 
 type Fase = 'espera' | 'girando' | 'resultado';
@@ -58,7 +57,9 @@ export default function EventRaffleModal({
   const [mudo, setMudo] = useState(mudoSalvo);
   const fitaRef = useRef<HTMLDivElement>(null);
   const linhasRef = useRef<(HTMLSpanElement | null)[]>([]);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Para os confetes que ainda estiverem na tela (cada sorteio solta os seus).
+  const pararConfetes = useRef<(() => void) | null>(null);
+  const limparConfetes = () => { pararConfetes.current?.(); pararConfetes.current = null; };
   const somRef = useRef<SomSorteio | null>(null);
   const iniciarRef = useRef<HTMLButtonElement>(null);
 
@@ -102,7 +103,13 @@ export default function EventRaffleModal({
           m.pos = m.giro.ate; // exatamente na linha do ganhador
           m.giro = null;
           setParou(true);
-          revelar = window.setTimeout(() => { setFase('resultado'); somRef.current?.fanfarra(); }, PAUSA_ANTES_DE_REVELAR_MS);
+          revelar = window.setTimeout(() => {
+            setFase('resultado');
+            somRef.current?.fanfarra();
+            // direto aqui, no instante da revelação: não depende de a tela redesenhar
+            limparConfetes();
+            pararConfetes.current = soltarConfetes();
+          }, PAUSA_ANTES_DE_REVELAR_MS);
         }
       } else if (m.linhaGanhador === null) {
         m.pos += (dt / 1000) * LINHAS_POR_SEGUNDO_ESPERA;
@@ -127,6 +134,7 @@ export default function EventRaffleModal({
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(revelar);
+      limparConfetes();
       somRef.current?.fechar();
       somRef.current = null;
     };
@@ -137,6 +145,7 @@ export default function EventRaffleModal({
     if (!open) return;
     const m = motor.current;
     m.desenhada = NaN; // redesenha os nomes (a roleta volta a aparecer / ganha a linha do ganhador)
+    limparConfetes(); // novo sorteio ou volta para a espera: os confetes do anterior saem
     if (sorteioId && ganhador) {
       const ate = linhaDeParada(m.pos);
       m.linhaGanhador = ate;
@@ -155,81 +164,6 @@ export default function EventRaffleModal({
 
   // Máscara ligada/desligada ou lista nova: redesenha os nomes.
   useEffect(() => { motor.current.desenhada = NaN; }, [base, tipo, mascarar, fase]);
-
-  // Confetes por toda a tela quando o ganhador aparece.
-  useEffect(() => {
-    if (!open || fase !== 'resultado') return;
-    const cv = canvasRef.current;
-    const ctx = cv?.getContext('2d');
-    if (!cv || !ctx) return;
-    let w = 0, h = 0;
-    const ajustar = () => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      w = window.innerWidth; h = window.innerHeight;
-      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    ajustar();
-    window.addEventListener('resize', ajustar);
-    type Peca = { x: number; y: number; vx: number; vy: number; l: number; a: number; c: string; g: number; vg: number; nasce: number };
-    const cor = () => CONFETES[Math.floor(Math.random() * CONFETES.length)];
-    const pecas: Peca[] = [];
-    // dois canhões nos cantos de baixo, em três rajadas
-    for (let rajada = 0; rajada < 3; rajada++) {
-      for (const lado of [0, 1]) {
-        for (let i = 0; i < 70; i++) {
-          const ang = (lado === 0 ? -Math.PI / 3 : (-2 * Math.PI) / 3) + (Math.random() - 0.5) * 0.9;
-          const forca = (0.55 + Math.random() * 0.6) * Math.max(14, Math.sqrt(h) * 0.85);
-          pecas.push({
-            x: lado === 0 ? -10 : w + 10, y: h + 10, vx: Math.cos(ang) * forca, vy: Math.sin(ang) * forca,
-            l: 8 + Math.random() * 8, a: Math.random() * 0.4 + 0.5, c: cor(), g: Math.random() * 6, vg: (Math.random() - 0.5) * 0.4,
-            nasce: rajada * 700,
-          });
-        }
-      }
-    }
-    // chuva que cai do topo pela largura toda
-    for (let i = 0; i < 260; i++) {
-      pecas.push({
-        x: Math.random() * w, y: -20, vx: (Math.random() - 0.5) * 3, vy: 2 + Math.random() * 4,
-        l: 8 + Math.random() * 8, a: Math.random() * 0.4 + 0.5, c: cor(), g: Math.random() * 6, vg: (Math.random() - 0.5) * 0.4,
-        nasce: Math.random() * 4500,
-      });
-    }
-    const inicio = performance.now();
-    let antes = inicio;
-    let raf = 0;
-    const desenhar = (agora: number) => {
-      const k = Math.min(3, (agora - antes) / 16.67);
-      antes = agora;
-      const idade = agora - inicio;
-      ctx.clearRect(0, 0, w, h);
-      let vivos = 0;
-      for (const p of pecas) {
-        if (idade < p.nasce) { vivos++; continue; }
-        if (p.y > h + 40) continue;
-        vivos++;
-        p.vy += 0.22 * k; // gravidade
-        p.vx *= 1 - 0.012 * k; p.vy *= 1 - 0.012 * k; // resistência do ar
-        p.x += (p.vx + Math.sin(p.g * 1.3) * 0.8) * k; p.y += p.vy * k; p.g += p.vg * k;
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.g);
-        ctx.fillStyle = p.c;
-        ctx.fillRect(-p.l / 2, (-p.l * p.a * Math.cos(p.g * 2)) / 2, p.l, p.l * p.a * Math.cos(p.g * 2));
-        ctx.restore();
-      }
-      if (vivos > 0) raf = requestAnimationFrame(desenhar);
-      else ctx.clearRect(0, 0, w, h);
-    };
-    raf = requestAnimationFrame(desenhar);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener('resize', ajustar);
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, cv.width, cv.height);
-    };
-  }, [open, fase, sorteioId]);
 
   const iniciar = () => {
     // o clique libera o áudio no navegador
@@ -370,16 +304,6 @@ export default function EventRaffleModal({
               </Button>
             </div>
           </div>
-        )}
-        {/* preso ao body (a janela tem transform) e acima de tudo, para os confetes cobrirem a tela inteira */}
-        {open && createPortal(
-          <canvas
-            ref={canvasRef}
-            data-testid="confetes"
-            aria-hidden="true"
-            style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', zIndex: 2147483000, pointerEvents: 'none' }}
-          />,
-          document.body,
         )}
       </DialogContent>
     </Dialog>

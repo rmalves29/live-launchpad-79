@@ -39,9 +39,9 @@ test('a roleta para exatamente no ganhador do servidor e só mostra participante
   assert.equal(progressoGiro(0), 0);
 });
 
-test('antes de iniciar passa 1 nome por segundo; o giro dura 12 segundos', () => {
+test('antes de iniciar passa 1 nome por segundo; o giro dura 4 segundos', () => {
   assert.equal(LINHAS_POR_SEGUNDO_ESPERA, 1);
-  assert.equal(DURACAO_GIRO_MS, 12000);
+  assert.equal(DURACAO_GIRO_MS, 4000);
 });
 
 test('o giro acelera no começo e desacelera aos poucos até parar', () => {
