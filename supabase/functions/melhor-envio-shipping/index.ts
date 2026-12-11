@@ -282,7 +282,9 @@ serve(withQuoteCache("melhor_envio", async (req) => {
       }
     } catch (err) { console.warn("[melhor-envio-shipping] erro ignorado:", (err as any)?.message ?? err); }
 
-    const validOptions = (Array.isArray(shippingData) ? shippingData : [])
+    // Com um só serviço disponível o Melhor Envio devolve um objeto em vez de lista.
+    const quoteList = Array.isArray(shippingData) ? shippingData : (shippingData && typeof shippingData === 'object' && (shippingData as any).id ? [shippingData] : []);
+    const validOptions = quoteList
       .filter((option: any) => {
         if (option.error || !option.price) return false;
         // Filter by enabled services if configured
