@@ -87,6 +87,9 @@ export function liveAcceptsProduct(
   return !!session?.showing_product_id && Number(session.showing_product_id) === Number(productId);
 }
 
+/** Sessão de live aberta há mais que isto é ignorada (o painel não tem mais o botão Encerrar). */
+export const SESSION_MAX_AGE_MS = 12 * 60 * 60_000;
+
 export async function loadInstagramSalesContext(supabase: any, tenantId: string): Promise<InstagramSalesContext | null> {
   const { data: tenant } = await supabase.from('tenants').select('menu_flags').eq('id', tenantId).maybeSingle();
   if (tenant?.menu_flags?.instagram_vendas !== true) return null;
@@ -98,6 +101,10 @@ export async function loadInstagramSalesContext(supabase: any, tenantId: string)
       .select('id, live_mode, showing_product_id, media_id')
       .eq('tenant_id', tenantId)
       .eq('status', 'active')
+      // Sessão esquecida aberta (ex.: de outro dia) não pode segurar os links: só vale a de até 12 h.
+      .gte('started_at', new Date(Date.now() - SESSION_MAX_AGE_MS).toISOString())
+      .order('started_at', { ascending: false })
+      .limit(1)
       .maybeSingle(),
   ]);
 
