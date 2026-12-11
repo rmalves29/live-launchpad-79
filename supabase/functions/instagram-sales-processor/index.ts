@@ -60,7 +60,7 @@ async function resolvePhone(supabase: any, bag: any): Promise<{ phone: string | 
 }
 
 /** Manda o link pelo Direct: resposta privada ao último comentário (vale 7 dias) ou mensagem direta (resposta de story / janela de 24h). */
-async function sendLinkByDirect(supabase: any, bag: any, message: string): Promise<{ success: boolean; error?: string; channel?: string }> {
+async function sendLinkByDirect(supabase: any, bag: any, message: string, linkUrl?: string): Promise<{ success: boolean; error?: string; channel?: string }> {
   const { data: integ } = await supabase
     .from('integration_instagram')
     .select('page_access_token, access_token')
@@ -70,15 +70,28 @@ async function sendLinkByDirect(supabase: any, bag: any, message: string): Promi
   const token = integ?.page_access_token || integ?.access_token;
   if (!token) return { success: false, error: 'Instagram sem token' };
   const base = integ?.page_access_token ? 'https://graph.facebook.com/v19.0' : 'https://graph.instagram.com/v21.0';
-  const post = async (recipient: Record<string, string>) => {
+  const send = async (recipient: Record<string, string>, msg: Record<string, unknown>) => {
     const r = await fetch(`${base}/me/messages?access_token=${encodeURIComponent(token)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ recipient, message: { text: message } }),
+      body: JSON.stringify({ recipient, message: msg }),
     });
     if (r.ok) return { success: true };
     const j = await r.json().catch(() => ({}));
     return { success: false, error: j?.error?.message || `HTTP ${r.status}` };
+  };
+  // Primeiro com o botão "Pagar agora" (o texto sem a linha do link). Se o Instagram recusar o botão
+  // nesse tipo de envio, manda o texto completo com o link, como antes.
+  const buttonText = linkUrl ? message.split(linkUrl).join('').replace(/é só acessar:[ \t]*$/m, 'toque no botão abaixo 👇').replace(/\n{3,}/g, '\n\n').trim().slice(0, 640) : '';
+  const post = async (recipient: Record<string, string>) => {
+    if (linkUrl && buttonText) {
+      const withButton = await send(recipient, {
+        attachment: { type: 'template', payload: { template_type: 'button', text: buttonText, buttons: [{ type: 'web_url', url: linkUrl, title: 'Pagar agora' }] } },
+      });
+      if (withButton.success) return withButton;
+      console.warn(`[instagram-sales-processor] botão recusado (${withButton.error}); enviando texto com link`);
+    }
+    return await send(recipient, { text: message });
   };
 
   const { data: last } = await supabase
@@ -131,18 +144,19 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, pre
 
   const { phone, name } = await resolvePhone(supabase, bag);
   const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
+  const checkoutUrl = `https://app.cartzy.com.br/t/${info.slug}/checkout`;
   const message = prefix + renderPaymentLinkMessage({
     name,
     items,
     total,
-    checkoutUrl: `https://app.cartzy.com.br/t/${info.slug}/checkout`,
+    checkoutUrl,
     reservationMinutes: info.settings.reservation_enabled === false ? 0 : info.settings.reservation_minutes,
     template: info.settings.msg_payment_link,
   });
 
   if (!phone) {
     // Só tem Instagram: o mesmo link vai pelo Direct.
-    const dm = await sendLinkByDirect(supabase, bag, message);
+    const dm = await sendLinkByDirect(supabase, bag, message, checkoutUrl);
     if (!dm.success) {
       await supabase
         .from('instagram_sale_bags')
