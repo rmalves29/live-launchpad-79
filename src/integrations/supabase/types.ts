@@ -2289,6 +2289,7 @@ export type Database = {
           created_at: string
           description: string | null
           id: number
+          image_url: string | null
           is_active: boolean
           minimum_purchase_amount: number
           name: string
@@ -2303,6 +2304,7 @@ export type Database = {
           created_at?: string
           description?: string | null
           id?: number
+          image_url?: string | null
           is_active?: boolean
           minimum_purchase_amount: number
           name: string
@@ -2316,6 +2318,7 @@ export type Database = {
           created_at?: string
           description?: string | null
           id?: number
+          image_url?: string | null
           is_active?: boolean
           minimum_purchase_amount?: number
           name?: string
@@ -2674,6 +2677,68 @@ export type Database = {
           },
         ]
       }
+      instagram_live_sessions: {
+        Row: {
+          ended_at: string | null
+          id: string
+          live_mode: string
+          media_id: string | null
+          showing_product_id: number | null
+          showing_since: string | null
+          started_at: string
+          status: string
+          tenant_id: string
+          title: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          ended_at?: string | null
+          id?: string
+          live_mode?: string
+          media_id?: string | null
+          showing_product_id?: number | null
+          showing_since?: string | null
+          started_at?: string
+          status?: string
+          tenant_id: string
+          title?: string | null
+        }
+        Update: {
+          ended_at?: string | null
+          id?: string
+          live_mode?: string
+          media_id?: string | null
+          showing_product_id?: number | null
+          showing_since?: string | null
+          started_at?: string
+          status?: string
+          tenant_id?: string
+          title?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instagram_live_sessions_showing_product_id_fkey"
+            columns: ["showing_product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_live_sessions_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_live_sessions_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       instagram_lives: {
         Row: {
           comments_count_api: number | null
@@ -2716,6 +2781,277 @@ export type Database = {
           updated_at?: string
         }
         Relationships: []
+      }
+      instagram_sale_bags: {
+        Row: {
+          cart_id: number | null
+          created_at: string
+          customer_phone: string | null
+          id: string
+          instagram_user_id: string
+          items_count: number
+          last_comment_at: string
+          last_error: string | null
+          link_sent_at: string | null
+          live_session_id: string | null
+          media_id: string | null
+          order_id: number | null
+          reserved_until: string | null
+          send_after: string | null
+          source: string
+          status: string
+          tenant_id: string
+          total_amount: number
+          updated_at: string
+          username: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          cart_id?: number | null
+          created_at?: string
+          customer_phone?: string | null
+          id?: string
+          instagram_user_id: string
+          items_count?: number
+          last_comment_at?: string
+          last_error?: string | null
+          link_sent_at?: string | null
+          live_session_id?: string | null
+          media_id?: string | null
+          order_id?: number | null
+          reserved_until?: string | null
+          send_after?: string | null
+          source: string
+          status?: string
+          tenant_id: string
+          total_amount?: number
+          updated_at?: string
+          username?: string | null
+        }
+        Update: {
+          cart_id?: number | null
+          created_at?: string
+          customer_phone?: string | null
+          id?: string
+          instagram_user_id?: string
+          items_count?: number
+          last_comment_at?: string
+          last_error?: string | null
+          link_sent_at?: string | null
+          live_session_id?: string | null
+          media_id?: string | null
+          order_id?: number | null
+          reserved_until?: string | null
+          send_after?: string | null
+          source?: string
+          status?: string
+          tenant_id?: string
+          total_amount?: number
+          updated_at?: string
+          username?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instagram_sale_bags_live_session_id_fkey"
+            columns: ["live_session_id"]
+            isOneToOne: false
+            referencedRelation: "instagram_live_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_sale_bags_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_sale_bags_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      instagram_sale_posts: {
+        Row: {
+          accepted_codes: string[] | null
+          created_at: string
+          ends_at: string | null
+          id: string
+          is_active: boolean
+          media_id: string
+          media_kind: string | null
+          permalink: string | null
+          tenant_id: string
+          title: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          accepted_codes?: string[] | null
+          created_at?: string
+          ends_at?: string | null
+          id?: string
+          is_active?: boolean
+          media_id: string
+          media_kind?: string | null
+          permalink?: string | null
+          tenant_id: string
+          title?: string | null
+        }
+        Update: {
+          accepted_codes?: string[] | null
+          created_at?: string
+          ends_at?: string | null
+          id?: string
+          is_active?: boolean
+          media_id?: string
+          media_kind?: string | null
+          permalink?: string | null
+          tenant_id?: string
+          title?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instagram_sale_posts_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_sale_posts_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      instagram_sales_settings: {
+        Row: {
+          ignored_usernames: string[]
+          live_mode: string
+          msg_ask_phone: string | null
+          msg_payment_link: string | null
+          post_send_delay_minutes: number
+          reservation_enabled: boolean
+          reservation_minutes: number
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          ignored_usernames?: string[]
+          live_mode?: string
+          msg_ask_phone?: string | null
+          msg_payment_link?: string | null
+          post_send_delay_minutes?: number
+          reservation_enabled?: boolean
+          reservation_minutes?: number
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          ignored_usernames?: string[]
+          live_mode?: string
+          msg_ask_phone?: string | null
+          msg_payment_link?: string | null
+          post_send_delay_minutes?: number
+          reservation_enabled?: boolean
+          reservation_minutes?: number
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instagram_sales_settings_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: true
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_sales_settings_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: true
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      instagram_waitlist: {
+        Row: {
+          comment_id: string | null
+          created_at: string
+          id: string
+          instagram_user_id: string
+          live_session_id: string | null
+          product_code: string | null
+          product_id: number
+          qty: number
+          status: string
+          tenant_id: string
+          username: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          comment_id?: string | null
+          created_at?: string
+          id?: string
+          instagram_user_id: string
+          live_session_id?: string | null
+          product_code?: string | null
+          product_id: number
+          qty?: number
+          status?: string
+          tenant_id: string
+          username?: string | null
+        }
+        Update: {
+          comment_id?: string | null
+          created_at?: string
+          id?: string
+          instagram_user_id?: string
+          live_session_id?: string | null
+          product_code?: string | null
+          product_id?: number
+          qty?: number
+          status?: string
+          tenant_id?: string
+          username?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instagram_waitlist_live_session_id_fkey"
+            columns: ["live_session_id"]
+            isOneToOne: false
+            referencedRelation: "instagram_live_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_waitlist_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_waitlist_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instagram_waitlist_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants_public"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       integration_asaas: {
         Row: {
