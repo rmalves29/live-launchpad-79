@@ -70,37 +70,45 @@ export function identificacao(p: Identificavel, tipo: TipoEvento, mascarar: bool
   return tel || ig || tk || '—';
 }
 
-/** Linha onde a roleta para (o ganhador fica exatamente nela). */
-export const LINHA_GANHADOR = 48;
-const LINHAS_DEPOIS = 4;
+/** Antes de iniciar, os nomes sobem devagar para dar tempo de ler: 1 nome por segundo. */
+export const LINHAS_POR_SEGUNDO_ESPERA = 1;
+/** O giro do sorteio dura cerca de 12 segundos. */
+export const DURACAO_GIRO_MS = 12000;
+/** Quantos nomes passam durante o giro, até parar no ganhador. */
+export const LINHAS_DO_GIRO = 70;
+/** Parte do giro (de 0 a 1) gasta acelerando; o resto é desaceleração. */
+const FRACAO_ACELERANDO = 0.12;
+
+/** Linha em que a roleta vai parar, a partir de onde ela está agora (sempre uma linha inteira à frente). */
+export function linhaDeParada(posicaoAtual: number): number {
+  return Math.ceil(posicaoAtual) + LINHAS_DO_GIRO;
+}
 
 /**
- * Monta a fita de nomes que rola: participantes reais repetidos em ciclo, com o ganhador na LINHA_GANHADOR.
- * `ordem` permite embaralhar por fora (o teste passa a identidade).
+ * Quem aparece em cada linha da roleta: participantes reais em ciclo.
+ * Depois do sorteio, a linha de parada mostra o ganhador que o servidor escolheu.
  */
-export function montarFita<T extends { chave: string }>(participantes: T[], ganhador: T, ordem: (lista: T[]) => T[] = (l) => l): T[] {
-  const base = ordem(participantes.length ? participantes : [ganhador]);
-  const fita: T[] = [];
-  for (let i = 0; i < LINHA_GANHADOR + LINHAS_DEPOIS + 1; i++) fita.push(base[i % base.length]);
-  fita[LINHA_GANHADOR] = ganhador;
-  return fita;
+export function participanteDaLinha<T>(base: T[], linha: number, linhaGanhador: number | null, ganhador: T | null): T | null {
+  if (ganhador && linhaGanhador !== null && linha === linhaGanhador) return ganhador;
+  if (!base.length) return ganhador;
+  return base[((linha % base.length) + base.length) % base.length];
 }
 
-/** Duração do giro, sempre entre 5 e 8 segundos. */
-export function duracaoGiroMs(sorteio01: number): number {
-  const r = Math.min(1, Math.max(0, sorteio01));
-  return Math.round(5000 + r * 3000);
-}
-
-/** Desaceleração: começa rápido e vai parando. t de 0 a 1. */
-export function desacelerar(t: number): number {
+/**
+ * Quanto do giro já andou (0 a 1) no instante t (0 a 1): acelera no começo e depois
+ * desacelera aos poucos até parar. Em t = 1 devolve exatamente 1 (a linha do ganhador).
+ */
+export function progressoGiro(t: number): number {
   const x = Math.min(1, Math.max(0, t));
-  return 1 - Math.pow(1 - x, 4);
-}
-
-/** Deslocamento da fita (em px) no instante t; em t = 1 é exatamente a linha do ganhador. */
-export function deslocamentoFita(t: number, alturaLinha: number): number {
-  return desacelerar(t) * LINHA_GANHADOR * alturaLinha;
+  if (x >= 1) return 1;
+  const a = FRACAO_ACELERANDO;
+  const total = a / 2 + (1 - a) / 3;
+  if (x < a) {
+    const u = x / a;
+    return (a * (u ** 3 - u ** 4 / 2)) / total;
+  }
+  const u = (x - a) / (1 - a);
+  return (a / 2 + ((1 - a) * (1 - (1 - u) ** 3)) / 3) / total;
 }
 
 export function nomeStatusPagamento(status: string): string {

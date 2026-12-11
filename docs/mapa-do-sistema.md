@@ -63,7 +63,7 @@ já existe. As regras que valem para qualquer mudança estão em `AGENTS.md` (se
 - Telas: `src/pages/fluxo-envio/`, `src/pages/sendflow/`, `src/pages/sorteio/`.
 - Quando o Rafael fala "Sendflow" no Cartzy, é este módulo (não a ferramenta externa).
 - Sorteio de eventos (menu Live > Sorteios, `/live-sorteios`): tela `src/pages/sorteio/EventRaffles.tsx` + roleta `EventRaffleModal.tsx`,
-  regras de tela em `src/lib/sorteio-evento.ts`. Quem sorteia e grava é o banco: funções `sorteio_evento_lista`,
+  regras de tela em `src/lib/sorteio-evento.ts`. Sons da roleta (Web Audio, sem arquivos) em `src/pages/sorteio/raffle-sound.ts`. Quem sorteia e grava é o banco: funções `sorteio_evento_lista`,
   `sorteio_evento_participantes` e `sorteio_evento_sortear`; histórico na tabela `event_raffle_draws` (só leitura para a loja).
   O `/sorteio` antigo (ponderado por valor e sorteio de grupos) continua separado.
 

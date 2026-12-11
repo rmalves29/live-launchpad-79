@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  identificacao, telefoneMascarado, telefoneCompleto, montarFita, LINHA_GANHADOR,
-  duracaoGiroMs, deslocamentoFita, tipoDoEvento,
+  identificacao, telefoneMascarado, telefoneCompleto, tipoDoEvento,
+  participanteDaLinha, linhaDeParada, progressoGiro, DURACAO_GIRO_MS, LINHAS_POR_SEGUNDO_ESPERA,
 } from '../src/lib/sorteio-evento.ts';
 
 const ana = { chave: '3199887766', phone: '5531999887766', instagram: 'ana.loja', tiktok: null };
@@ -26,19 +26,35 @@ test('telefone mascarado para transmissão esconde o meio; no administrativo fic
   assert.ok(!telefoneMascarado('5531999887766').includes('9998'));
 });
 
-test('a fita para exatamente no ganhador e só tem participantes reais', () => {
-  const fita = montarFita([ana, bia], bia);
-  assert.equal(fita[LINHA_GANHADOR], bia);
-  assert.ok(fita.every((p) => p === ana || p === bia));
-  assert.equal(deslocamentoFita(1, 64), LINHA_GANHADOR * 64);
-  assert.equal(deslocamentoFita(0, 64), 0);
-  assert.ok(deslocamentoFita(0.5, 64) > LINHA_GANHADOR * 64 * 0.5, 'começa rápido e desacelera');
+test('a roleta para exatamente no ganhador do servidor e só mostra participantes reais', () => {
+  const parada = linhaDeParada(7.3);
+  assert.ok(Number.isInteger(parada) && parada > 7.3);
+  assert.equal(participanteDaLinha([ana, bia], parada, parada, bia), bia);
+  assert.equal(participanteDaLinha([ana], parada, parada, bia), bia, 'mesmo que o ganhador não esteja na lista da tela');
+  for (let k = -5; k < parada + 5; k++) {
+    const p = participanteDaLinha([ana, bia], k, parada, bia);
+    assert.ok(p === ana || p === bia);
+  }
+  assert.equal(progressoGiro(1), 1);
+  assert.equal(progressoGiro(0), 0);
 });
 
-test('o giro dura entre 5 e 8 segundos', () => {
-  assert.equal(duracaoGiroMs(0), 5000);
-  assert.equal(duracaoGiroMs(1), 8000);
-  assert.equal(duracaoGiroMs(5), 8000);
+test('antes de iniciar passa 1 nome por segundo; o giro dura 12 segundos', () => {
+  assert.equal(LINHAS_POR_SEGUNDO_ESPERA, 1);
+  assert.equal(DURACAO_GIRO_MS, 12000);
+});
+
+test('o giro acelera no começo e desacelera aos poucos até parar', () => {
+  const passo = (t) => progressoGiro(t + 0.02) - progressoGiro(t);
+  assert.ok(passo(0.04) > passo(0), 'acelera no início');
+  let anterior = passo(0.14);
+  for (let t = 0.2; t < 0.98; t += 0.06) {
+    const agora = passo(t);
+    assert.ok(agora > 0, 'nunca volta');
+    assert.ok(agora < anterior, 'vai desacelerando');
+    anterior = agora;
+  }
+  assert.ok(passo(0.97) < passo(0.14) / 20, 'chega quase parando');
 });
 
 test('tipo do evento: só BAZAR é bazar', () => {

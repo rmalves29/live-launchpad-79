@@ -100,9 +100,24 @@ export default function EventRaffles() {
   const total = participantes.length;
 
   const [sorteando, setSorteando] = useState(false);
-  const [modal, setModal] = useState<{ id: string; ganhador: Participante; participantes: Participante[] } | null>(null);
+  const [modal, setModal] = useState<{ id: string | null; ganhador: Participante | null; participantes: Participante[] } | null>(null);
   // Mesmo pedido de sorteio é reenviado com a mesma chave se a rede falhar: o servidor não sorteia duas vezes.
   const pedidoRef = useRef<{ chave: string; requestId: string } | null>(null);
+
+  // Abre a roleta rolando devagar; o sorteio só acontece em "Iniciar sorteio".
+  const abrirRoleta = () => {
+    if (!evento || total === 0) return;
+    setModal({ id: null, ganhador: null, participantes });
+  };
+
+  const novoSorteio = () => {
+    if (total === 0) {
+      setModal(null);
+      toast({ title: 'Não há mais participantes', description: 'Todos os clientes deste evento já foram sorteados.' });
+      return;
+    }
+    setModal({ id: null, ganhador: null, participantes });
+  };
 
   const sortear = async () => {
     if (!tenantId || !evento || !data || sorteando) return;
@@ -122,7 +137,8 @@ export default function EventRaffles() {
         chave: r.winner_key, phone: r.winner_phone, instagram: r.winner_instagram, tiktok: r.winner_tiktok,
         name: r.winner_name, order_ids: r.order_ids || [], payment_status: r.payment_status,
       };
-      setModal({ id: r.id, ganhador, participantes: participantes.length ? participantes : [ganhador] });
+      // mantém na roleta a mesma lista que já estava rolando antes de iniciar
+      setModal((m) => ({ id: r.id, ganhador, participantes: m?.participantes.length ? m.participantes : [ganhador] }));
       qc.invalidateQueries({ queryKey: ['sorteio-participantes'] });
       qc.invalidateQueries({ queryKey: ['sorteio-sorteados'] });
     } catch (e: any) {
@@ -301,8 +317,8 @@ export default function EventRaffles() {
                 {evento && participantesQ.isSuccess && total === 0 && (
                   <p className="text-sm text-muted-foreground">Ninguém para sortear com essas opções. Sem participantes, o sorteio não é feito.</p>
                 )}
-                <Button className="w-full" size="lg" onClick={sortear} disabled={!evento || total === 0 || sorteando || participantesQ.isFetching}>
-                  {sorteando ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Sorteando…</> : <><Trophy className="mr-2 h-4 w-4" />Salvar e sortear</>}
+                <Button className="w-full" size="lg" onClick={abrirRoleta} disabled={!evento || total === 0 || sorteando || participantesQ.isFetching}>
+                  <Trophy className="mr-2 h-4 w-4" />Abrir sorteio
                 </Button>
                 <p className="text-xs text-muted-foreground">O sorteio é feito no servidor, com a mesma chance para cada cliente, e fica guardado na aba Sorteados.</p>
               </CardContent>
@@ -423,7 +439,8 @@ export default function EventRaffles() {
         mascarar={mascarar}
         tituloEvento={tituloEvento}
         sorteando={sorteando}
-        onNovoSorteio={sortear}
+        onIniciar={sortear}
+        onNovoSorteio={novoSorteio}
         onClose={() => setModal(null)}
       />
       <ViewOrderDialog open={!!pedidoAberto} onOpenChange={(o) => { if (!o) setPedidoAberto(null); }} order={pedidoAberto} />
