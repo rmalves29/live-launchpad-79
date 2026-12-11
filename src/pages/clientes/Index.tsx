@@ -1912,7 +1912,8 @@ const Clientes = () => {
                     </div>
                     <div>
                       <span className="font-semibold">CPF:</span>{' '}
-                      {selectedOrderForDetails.customer_cpf || 'N/A'}
+                      {/* O pedido não guarda CPF: vem do cadastro do cliente. */}
+                      {(selectedOrderForDetails as any).customer_cpf || selectedCustomer?.cpf || 'N/A'}
                     </div>
                     <div className="col-span-2">
                       <span className="font-semibold">Endereço:</span>{' '}
@@ -1951,8 +1952,14 @@ const Clientes = () => {
                   <CardHeader className="pb-3">
                     <CardTitle className="text-lg">Informações de Frete</CardTitle>
                   </CardHeader>
-                  <CardContent className="text-sm text-muted-foreground">
-                    {selectedOrderForDetails.customer_cep || '00'}
+                  <CardContent className="text-sm space-y-1">
+                    {(() => {
+                      // Observação gravada no checkout: "[FRETE] Melhor Envio - Loggi Ponto | R$ 13.16 | Prazo: 5 dias úteis"
+                      const obs = String((selectedOrderForDetails as any).observation || '');
+                      const m = obs.match(/\[FRETE\]\s*([^\n]+)/) || obs.match(/Frete:\s*([^\n]+)/);
+                      return <div><span className="font-semibold">Opção:</span> {m ? m[1].trim() : 'Retirada / Não informado'}</div>;
+                    })()}
+                    <div className="text-muted-foreground">CEP: {selectedOrderForDetails.customer_cep || '—'}</div>
                   </CardContent>
                 </Card>
 
