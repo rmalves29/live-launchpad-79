@@ -12,6 +12,28 @@ function appSettingsCached(supabase: any): Promise<any> {
 }
 // Melhor Envio às vezes trava por dezenas de segundos: depois de 8 s a cotação desiste (a loja mostra as outras opções).
 const ME_TIMEOUT_MS = 8000;
+
+// Lista de todos os serviços do Melhor Envio (é pública e muda raramente): guardada por 6 h.
+// Pedir a cotação com todos os IDs evita que a conta devolva só um serviço (aconteceu com loja
+// conectada pelo botão de um clique: só vinha Loggi Ponto, mesmo com as outras transportadoras ligadas).
+let meServicesCache: { at: number; ids: string } | null = null;
+async function allServiceIds(baseUrl: string, token: string): Promise<string | null> {
+  if (meServicesCache && Date.now() - meServicesCache.at < 6 * 3600_000) return meServicesCache.ids;
+  try {
+    const r = await fetch(`${baseUrl}/me/shipment/services`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": "OrderZaps/1.0" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) return null;
+    const list = await r.json();
+    const ids = (Array.isArray(list) ? list : []).map((x: any) => Number(x?.id)).filter((n: number) => n > 0);
+    if (!ids.length) return null;
+    meServicesCache = { at: Date.now(), ids: ids.join(",") };
+    return meServicesCache.ids;
+  } catch {
+    return null;
+  }
+}
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -214,11 +236,13 @@ serve(withQuoteCache("melhor_envio", async (req) => {
       ? "https://sandbox.melhorenvio.com.br/api/v2" 
       : "https://melhorenvio.com.br/api/v2";
 
-    const requestBody = {
+    const serviceIds = await allServiceIds(baseUrl, accessToken);
+    const requestBody: Record<string, unknown> = {
       from: { postal_code: integration.from_cep.replace(/[^0-9]/g, '') },
       to: { postal_code: to_postal_code.replace(/[^0-9]/g, '') },
       products: productsList,
-      options: { insurance_value: totalInsuranceValue, receipt: false, own_hand: false }
+      options: { insurance_value: totalInsuranceValue, receipt: false, own_hand: false },
+      ...(serviceIds ? { services: serviceIds } : {}),
     };
 
     console.log("[melhor-envio-shipping] API request:", JSON.stringify(requestBody));
