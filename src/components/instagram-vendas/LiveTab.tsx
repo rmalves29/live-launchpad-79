@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Radio, Send, ShoppingBag, MessageSquareText, Loader2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
@@ -10,28 +9,13 @@ import { COMMENT_STATUS, day, isSold, money, summarize } from './data';
 import { OrderKpis } from './OrderKpis';
 import { TopClients, TopCommented, ProductsTable } from './LiveSummary';
 
-function liveLabel(l: { started_at: string; isNow: boolean; comments: number }) {
-  const t = new Date(l.started_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  return `${l.isNow ? '🔴 Ao vivo agora · ' : ''}${day(l.started_at)} às ${t} · ${l.comments} comentários`;
-}
-
 export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { lives, comments, productsByCode, bags } = data;
-  const [selected, setSelected] = useState<string>('');
   const [sending, setSending] = useState(false);
 
-  // Abre na live que está no ar; quando começa uma live nova, troca para ela sozinho (uma vez).
-  const autoPicked = useRef<string>('');
-  useEffect(() => {
-    if (!lives.length) return;
-    const onAir = lives.find((l) => l.isNow);
-    if (onAir && autoPicked.current !== onAir.media_id) {
-      autoPicked.current = onAir.media_id;
-      setSelected(onAir.media_id);
-      return;
-    }
-    if (!lives.some((l) => l.media_id === selected)) setSelected(lives[0].media_id);
-  }, [lives, selected]);
+  // A aba Live mostra só a live atual: a que está no ar ou, fora do ar, a última.
+  // Quando começa uma live nova, a anterior sai daqui e fica guardada em Relatórios.
+  const selected = (lives.find((l) => l.isNow) || lives[0])?.media_id || '';
 
   const live = lives.find((l) => l.media_id === selected) || null;
   const liveComments = useMemo(() => comments.filter((c) => c.is_live && (c.media_id || 'sem-id') === selected), [comments, selected]);
@@ -68,15 +52,12 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-white/20 flex items-center justify-center"><Radio className="h-5 w-5" /></div>
             <div>
-              <div className="text-xs uppercase tracking-wide opacity-80">{live?.isNow ? 'Ao vivo agora' : 'Live'}</div>
+              <div className="text-xs uppercase tracking-wide opacity-80">{live?.isNow ? 'Ao vivo agora' : 'Última live (encerrada)'}</div>
               <div className="font-semibold">{live ? `${day(live.started_at)} · ${new Date(live.started_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} – ${new Date(live.ended_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}</div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Select value={selected} onValueChange={setSelected}>
-              <SelectTrigger className="w-[320px] bg-white/15 border-white/30 text-white"><SelectValue /></SelectTrigger>
-              <SelectContent>{lives.map((l) => <SelectItem key={l.media_id} value={l.media_id}>{liveLabel(l)}</SelectItem>)}</SelectContent>
-            </Select>
+            {lives.length > 1 && <span className="text-xs opacity-90">Lives anteriores: aba Relatórios</span>}
             <Button variant="secondary" onClick={sendLinks} disabled={sending || !openBags.length}>
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               Mandar links ({openBags.length})

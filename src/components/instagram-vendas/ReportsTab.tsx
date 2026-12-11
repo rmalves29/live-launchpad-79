@@ -68,7 +68,7 @@ export function ReportsTab({ data }: { data: IgData }) {
               <TableHead>Mais comentado</TableHead><TableHead />
             </TableRow></TableHeader>
             <TableBody>
-              {liveRows.length === 0 && <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground py-8">As lives aparecem aqui depois dos primeiros comentários.</TableCell></TableRow>}
+              {liveRows.length === 0 && <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground py-8">As lives aparecem aqui assim que começam.</TableCell></TableRow>}
               {liveRows.map((r) => (
                 <TableRow key={r.media_id} className="cursor-pointer" onClick={() => setOpen({ kind: 'live', id: r.media_id })}>
                   <TableCell><div className="font-medium">{day(r.started_at)}</div><div className="text-xs text-muted-foreground">{new Date(r.started_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} – {new Date(r.ended_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></TableCell>
