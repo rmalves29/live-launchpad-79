@@ -72,8 +72,8 @@ export function identificacao(p: Identificavel, tipo: TipoEvento, mascarar: bool
 
 /** Antes de iniciar, os nomes sobem devagar para dar tempo de ler: 1 nome por segundo. */
 export const LINHAS_POR_SEGUNDO_ESPERA = 1;
-/** O giro do sorteio dura cerca de 6 segundos (era 12; ficou 2x mais rápido). */
-export const DURACAO_GIRO_MS = 6000;
+/** O giro do sorteio dura cerca de 4 segundos (era 12; ficou 3x mais rápido). */
+export const DURACAO_GIRO_MS = 4000;
 /** Quantos nomes passam durante o giro, até parar no ganhador. */
 export const LINHAS_DO_GIRO = 70;
 /** Parte do giro (de 0 a 1) gasta acelerando; o resto é desaceleração. */
