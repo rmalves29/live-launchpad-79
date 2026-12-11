@@ -8,13 +8,16 @@ import { day, downloadCsv, money, summarize, summaryCsvRows } from './data';
 import { LiveSummary } from './LiveSummary';
 
 export function ReportsTab({ data }: { data: IgData }) {
-  const { lives, comments, productsByCode, posts } = data;
+  const { lives, comments, productsByCode, posts, reports } = data;
   const [open, setOpen] = useState<{ kind: 'live' | 'post'; id: string } | null>(null);
 
   const liveRows = useMemo(() => lives.map((l) => {
+    // Live encerrada com resumo fechado: usa o resumo gravado (não muda se o preço mudar depois).
+    const closed = !l.isNow ? reports.get(l.media_id) : undefined;
+    if (closed) return { ...l, s: closed, closed: true };
     const cs = comments.filter((c) => c.is_live && (c.media_id || 'sem-id') === l.media_id);
-    return { ...l, s: summarize(cs, productsByCode) };
-  }), [lives, comments, productsByCode]);
+    return { ...l, s: summarize(cs, productsByCode), closed: false };
+  }), [lives, comments, productsByCode, reports]);
 
   const postRows = useMemo(() => posts.map((p) => {
     const cs = comments.filter((c) => !c.is_live && c.media_id === p.media_id);
@@ -26,8 +29,9 @@ export function ReportsTab({ data }: { data: IgData }) {
   if (open) {
     const isLive = open.kind === 'live';
     const cs = comments.filter((c) => (isLive ? c.is_live && (c.media_id || 'sem-id') === open.id : !c.is_live && c.media_id === open.id));
-    const s = summarize(cs, productsByCode);
     const live = lives.find((l) => l.media_id === open.id);
+    const closed = isLive && live && !live.isNow ? reports.get(open.id) : undefined;
+    const s = closed || summarize(cs, productsByCode);
     const post = posts.find((p) => p.media_id === open.id);
     const title = isLive ? `Live de ${live ? day(live.started_at) : ''}` : post?.title || 'Post';
     return (
@@ -36,6 +40,7 @@ export function ReportsTab({ data }: { data: IgData }) {
           <Button variant="ghost" onClick={() => setOpen(null)}><ArrowLeft className="h-4 w-4" /> Voltar aos relatórios</Button>
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-semibold">{title}</h2>
+            {closed && <span className="text-xs rounded-full bg-muted px-2 py-0.5 text-muted-foreground">Resumo fechado no fim da live</span>}
             <Button variant="outline" onClick={() => downloadCsv(`instagram-${open.kind}-${open.id}.csv`, summaryCsvRows(s))}><Download className="h-4 w-4" /> Exportar CSV</Button>
           </div>
         </div>

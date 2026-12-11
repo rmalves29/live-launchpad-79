@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { saveLiveReport } from "../_shared/ig-live-report.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -311,7 +312,7 @@ async function trackLives(
 
   const { data: toClose } = await supabase
     .from('instagram_lives')
-    .select('id, last_seen_at, media_id')
+    .select('id, last_seen_at, media_id, started_at')
     .eq('tenant_id', tenantId)
     .is('ended_at', null);
 
@@ -322,6 +323,8 @@ async function trackLives(
       .update({ ended_at: row.last_seen_at, status: 'ENDED' })
       .eq('id', row.id);
     if (error) console.warn(`[${timestamp}] [instagram-sync-live-comments] live close failed:`, error.message);
+    // Live encerrada: grava o resumo fechado que fica em Relatórios.
+    else await saveLiveReport(supabase, tenantId, row.media_id as string, row.started_at as string | null, row.last_seen_at as string | null);
   }
 }
 
