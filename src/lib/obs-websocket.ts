@@ -54,6 +54,9 @@ export function obsUrl(host: string, port: number): string {
   return `ws://${h}:${port}`;
 }
 
+/** Categoria "General" do OBS WebSocket: é por ela que chegam os CustomEvent (BroadcastCustomEvent). */
+export const OBS_EVENTS_GENERAL = 1;
+
 type Pending = { resolve: (r: ObsResult) => void; timer: ReturnType<typeof setTimeout> };
 
 export class ObsClient {
@@ -62,6 +65,8 @@ export class ObsClient {
   private seq = 0;
   /** chamado quando a conexão cai depois de estabelecida */
   onClose?: (reason: string) => void;
+  /** eventos do OBS (op 5): só chegam para as categorias pedidas em connect(…, eventSubscriptions) */
+  onEvent?: (eventType: string, eventData: any) => void;
 
   private WS: typeof WebSocket;
   constructor(WS: typeof WebSocket = (globalThis as any).WebSocket) { this.WS = WS; }
@@ -71,7 +76,7 @@ export class ObsClient {
   }
   private identified = false;
 
-  connect(url: string, password: string, timeoutMs = 6000): Promise<{ obsVersion: string; wsVersion: string }> {
+  connect(url: string, password: string, timeoutMs = 6000, eventSubscriptions = 0): Promise<{ obsVersion: string; wsVersion: string }> {
     this.close();
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -117,7 +122,7 @@ export class ObsClient {
         const { op, d } = msg || {};
         if (op === 0) {
           // Hello: com senha o OBS manda desafio
-          const identify: any = { rpcVersion: 1, eventSubscriptions: 0 };
+          const identify: any = { rpcVersion: 1, eventSubscriptions };
           if (d?.authentication) {
             if (!password) return fail('O OBS pede senha. Informe a senha do servidor WebSocket.');
             identify.authentication = await obsAuthString(password, d.authentication.salt, d.authentication.challenge);
@@ -131,6 +136,8 @@ export class ObsClient {
           settled = true;
           clearTimeout(timer);
           resolve({ obsVersion: r.data?.obsVersion || '', wsVersion: r.data?.obsWebSocketVersion || '' });
+        } else if (op === 5) {
+          this.onEvent?.(d?.eventType, d?.eventData);
         } else if (op === 7) {
           const p = this.pending.get(d?.requestId);
           if (!p) return;
@@ -168,6 +175,12 @@ export class ObsClient {
   }
 
   // ---------- ações que o Cartzy usa ----------
+  /** Manda um aviso para todos os clientes do OBS que assinam a categoria General (ex.: a página de pop-up de compra dentro do OBS). */
+  async broadcast(eventData: Record<string, unknown>) {
+    const r = await this.request('BroadcastCustomEvent', { eventData });
+    if (!r.ok) throw new ObsError(r.comment || 'Não consegui mandar o aviso para o OBS', r.code);
+  }
+
   async scenes(): Promise<{ current: string; scenes: string[] }> {
     const r = await this.request<{ currentProgramSceneName: string; scenes: Array<{ sceneName: string; sceneIndex: number }> }>('GetSceneList');
     if (!r.ok) throw new ObsError(r.comment || 'Não consegui listar as cenas');

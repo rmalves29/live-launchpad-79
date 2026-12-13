@@ -5,6 +5,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ObsClient, ObsError, obsHostProblem, obsUrl, type ObsStatus } from '@/lib/obs-websocket';
+import { clampSeconds, purchasePopup } from '@/lib/obs-purchase-popup';
 
 export interface ObsConfig {
   host: string;
@@ -12,7 +13,12 @@ export interface ObsConfig {
   password: string;
   remember: boolean;
   autoConnect: boolean;
+  /** pop-up de compra na live (página /obs/popup-compra no OBS) */
+  purchasePopup: boolean;
+  popupSeconds: number;
 }
+
+export type PurchaseInput = Parameters<typeof purchasePopup>[0];
 
 export const DEFAULT_OBS_CONFIG: ObsConfig = {
   host: 'localhost',
@@ -20,6 +26,8 @@ export const DEFAULT_OBS_CONFIG: ObsConfig = {
   password: '',
   remember: false,
   autoConnect: false,
+  purchasePopup: true,
+  popupSeconds: 6,
 };
 
 const KEY = 'cartzy_obs_config_v1';
@@ -35,6 +43,8 @@ function loadConfig(): ObsConfig {
       password: typeof raw.password === 'string' ? raw.password : '',
       remember: !!raw.remember,
       autoConnect: !!raw.autoConnect,
+      purchasePopup: raw.purchasePopup !== false,
+      popupSeconds: clampSeconds(raw.popupSeconds ?? DEFAULT_OBS_CONFIG.popupSeconds),
     };
   } catch { return DEFAULT_OBS_CONFIG; }
 }
@@ -55,12 +65,17 @@ interface ObsApi {
   disconnect: () => void;
   refreshScenes: () => Promise<void>;
   switchScene: (name: string) => Promise<void>;
+  /** mostra o pop-up de compra no OBS; não faz nada se desligado ou sem conexão (nunca trava o lançamento do pedido) */
+  announcePurchase: (p: PurchaseInput) => void;
+  /** igual, mas para o botão de teste: devolve o erro */
+  testPurchase: (p: PurchaseInput) => Promise<void>;
 }
 
 const noop = async () => {};
 const Ctx = createContext<ObsApi>({
   status: 'desconectado', error: '', version: '', config: DEFAULT_OBS_CONFIG, scenes: [], currentScene: '',
   setConfig: () => {}, connect: async () => false, disconnect: () => {}, refreshScenes: noop, switchScene: noop,
+  announcePurchase: () => {}, testPurchase: noop,
 });
 
 export const useObs = () => useContext(Ctx);
@@ -112,6 +127,17 @@ export function ObsProvider({ children }: { children: ReactNode }) {
     setCurrentScene(name);
   }, []);
 
+  const testPurchase = useCallback(async (p: PurchaseInput) => {
+    const c = clientRef.current;
+    if (!c.connected) throw new ObsError('Conecte ao OBS primeiro.');
+    await c.broadcast({ ...purchasePopup({ ...p, seconds: cfgRef.current.popupSeconds }) });
+  }, []);
+
+  const announcePurchase = useCallback((p: PurchaseInput) => {
+    if (!cfgRef.current.purchasePopup || !clientRef.current.connected) return;
+    testPurchase(p).catch((e) => console.warn('[OBS] pop-up de compra não enviado:', (e as Error).message));
+  }, [testPurchase]);
+
   // reconecta sozinho ao abrir o app, se o usuário pediu
   useEffect(() => {
     if (config.autoConnect) void connect();
@@ -120,8 +146,8 @@ export function ObsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const api = useMemo<ObsApi>(() => ({
-    status, error, version, config, scenes, currentScene, setConfig, connect, disconnect, refreshScenes, switchScene,
-  }), [status, error, version, config, scenes, currentScene, setConfig, connect, disconnect, refreshScenes, switchScene]);
+    status, error, version, config, scenes, currentScene, setConfig, connect, disconnect, refreshScenes, switchScene, announcePurchase, testPurchase,
+  }), [status, error, version, config, scenes, currentScene, setConfig, connect, disconnect, refreshScenes, switchScene, announcePurchase, testPurchase]);
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
 }

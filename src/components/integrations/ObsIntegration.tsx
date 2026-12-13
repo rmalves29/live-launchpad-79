@@ -1,6 +1,6 @@
 /**
  * OBS Studio: o Cartzy controla o OBS pela WebSocket do próprio OBS (a conexão sai deste navegador para o OBS desta máquina).
- * Aqui se configura a conexão e se troca de cena.
+ * Aqui se configura a conexão, se troca de cena e se liga o pop-up de compra na live.
  */
 import { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,8 +11,9 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from 'sonner';
-import { Loader2, Plug, Unplug, RefreshCw, MonitorPlay, AlertTriangle } from 'lucide-react';
+import { Loader2, Plug, Unplug, RefreshCw, MonitorPlay, AlertTriangle, ShoppingBag, Copy } from 'lucide-react';
 import { useObs } from '@/contexts/ObsContext';
+import { clampSeconds, overlayUrl } from '@/lib/obs-purchase-popup';
 
 const STATUS_BADGE = {
   desconectado: { text: 'Desconectado', cls: 'bg-muted text-muted-foreground' },
@@ -36,6 +37,19 @@ export default function ObsIntegration() {
   }
 
   const badge = STATUS_BADGE[status];
+  const popupUrl = overlayUrl(window.location.origin, config);
+
+  async function copyUrl() {
+    try { await navigator.clipboard.writeText(popupUrl); toast.success('Endereço copiado.'); }
+    catch { toast.error('Não consegui copiar. Selecione o endereço e copie com Ctrl+C.'); }
+  }
+
+  async function testPopup() {
+    try {
+      await obs.testPurchase({ name: 'Maria Dias', city: 'Cascavel', state: 'PR', product: 'Produto de teste do Cartzy', image: null });
+      toast.success('Pop-up de teste enviado. Olhe o OBS.');
+    } catch (e) { toast.error((e as Error).message); }
+  }
 
   return (
     <div className="space-y-4">
@@ -46,7 +60,7 @@ export default function ObsIntegration() {
             <Badge className={badge.cls}>{badge.text}{connected && obs.version ? ` · OBS ${obs.version}` : ''}</Badge>
           </div>
           <CardDescription>
-            O Cartzy controla o OBS pela WebSocket do próprio OBS: troca de cena da live direto por aqui.
+            O Cartzy controla o OBS pela WebSocket do próprio OBS: troca de cena da live e pop-up de compra quando você lança um pedido.
             A conexão sai <b>deste navegador</b> direto para o OBS <b>deste computador</b>: o Cartzy precisa estar aberto na mesma máquina do OBS.
           </CardDescription>
         </CardHeader>
@@ -93,6 +107,46 @@ export default function ObsIntegration() {
             ) : (
               <Button variant="outline" onClick={() => obs.disconnect()}><Unplug className="mr-2 h-4 w-4" />Desconectar</Button>
             )}
+          </div>
+        </CardContent>
+      </Card>
+
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="text-base flex items-center gap-2"><ShoppingBag className="h-4 w-4" /> Pop-up de compra na live</CardTitle>
+            <Switch checked={config.purchasePopup} onCheckedChange={(v) => set({ purchasePopup: v })} aria-label="Ligar pop-up de compra" />
+          </div>
+          <CardDescription>
+            Ao lançar um pedido na tela da Live, aparece na transmissão um card com a foto do produto, o primeiro nome da cliente com a inicial do sobrenome, a cidade e o produto.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="rounded-md border p-3 text-sm space-y-1">
+            <p className="font-medium">Para colocar no OBS (uma vez só):</p>
+            <ol className="list-decimal pl-5 text-muted-foreground space-y-0.5">
+              <li>Conecte ao OBS aqui em cima (o pop-up usa a mesma senha).</li>
+              <li>Clique em <b>Copiar endereço</b>.</li>
+              <li>No OBS, na cena da live: <b>Fontes → + → Navegador</b>. Cole o endereço em <b>URL</b>, largura <b>1080</b> e altura <b>1920</b> (ou o tamanho da sua tela de transmissão) e clique em OK.</li>
+              <li>Deixe essa fonte <b>acima</b> da câmera na lista de fontes. Clique em <b>Testar pop-up</b>.</li>
+            </ol>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="obs_popup_url">Endereço para o OBS</Label>
+            <div className="flex gap-2">
+              <Input id="obs_popup_url" readOnly value={popupUrl} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
+              <Button type="button" variant="outline" onClick={copyUrl}><Copy className="h-4 w-4 mr-1" /> Copiar endereço</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">O endereço leva a senha do OBS: não compartilhe. Se trocar a senha, copie de novo e atualize no OBS.</p>
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="obs_popup_secs">Tempo na tela (segundos)</Label>
+              <Input id="obs_popup_secs" type="number" min={3} max={30} className="w-28" value={config.popupSeconds}
+                onChange={(e) => set({ popupSeconds: clampSeconds(e.target.value) })} />
+            </div>
+            <Button type="button" onClick={testPopup} disabled={!connected}>Testar pop-up</Button>
           </div>
         </CardContent>
       </Card>

@@ -26,6 +26,7 @@ import { useTenant } from '@/hooks/useTenant';
 import { normalizeForStorage, formatPhoneForDisplay } from '@/lib/phone-utils';
 import { formatCurrency } from '@/lib/utils';
 import { cleanHandle, escapeLike, type HandlePlatform } from '@/lib/social-handle';
+import { useObs } from '@/contexts/ObsContext';
 
 
 interface Product {
@@ -76,6 +77,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
   const isTikTok = platform === 'tiktok';
   const platformLabel = isTikTok ? 'TikTok' : 'Instagram';
   const { toast } = useToast();
+  const obs = useObs();
   const { profile } = useAuth();
   const { tenant } = useTenant();
 
@@ -753,7 +755,15 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
           : `Novo pedido criado: ${product.code} x${qty} para @${normalizeInstagram(instagram)}. Subtotal: R$ ${subtotal.toFixed(2)}`,
       });
 
-      // Pop-up na live (OBS Studio), se estiver conectado e ligado em Integrações > OBS Studio
+      // Pop-up de compra na live (OBS Studio), se estiver conectado e ligado em Integrações > OBS Studio
+      obs.announcePurchase({
+        name: customerResult.name,
+        instagram: normalizeInstagram(instagram),
+        city: customerResult.city,
+        state: customerResult.state,
+        product: product.name,
+        image: product.image_url,
+      });
 
       // Clear inputs for this product
       setInstagrams(prev => ({ ...prev, [product.id]: '' }));

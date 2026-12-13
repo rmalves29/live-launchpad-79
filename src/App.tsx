@@ -28,11 +28,12 @@ const WhatsAppSupportButton = lazy(() =>
 const SupportButtonGate = () => {
   const { pathname } = useLocation();
   if (/^\/t\/[^/]+\/live(\/a\/[^/]+)?\/?$/.test(pathname) || /^\/t\/[^/]+\/afiliada\/[^/]+\/?$/.test(pathname)) return null;
-  if (pathname.startsWith('/contratacao/') || pathname === '/indicacao' || pathname === '/agenda' || pathname === '/afiliado' || pathname === '/afiliados/cadastro' || pathname.startsWith('/i/')) return null;
+  if (pathname.startsWith('/obs/') || pathname.startsWith('/contratacao/') || pathname === '/indicacao' || pathname === '/agenda' || pathname === '/afiliado' || pathname === '/afiliados/cadastro' || pathname.startsWith('/i/')) return null;
   return <Suspense fallback={null}><WhatsAppSupportButton /></Suspense>;
 };
 
 const ResetPassword = lazy(() => import("./pages/ResetPassword"));
+const ObsPopupCompra = lazy(() => import("./pages/obs/PopupCompra"));
 
 // Callbacks
 const MercadoPagoCallback = lazy(() => import("./pages/callbacks/MercadoPagoCallback"));
@@ -119,7 +120,7 @@ const queryClient = new QueryClient({
 const AppContent = () => {
   const location = useLocation();
   const { tenant, isMainSite } = useTenantContext();
-  const showShell = location.pathname !== '/mp/callback' && location.pathname !== '/auth' && location.pathname !== '/landing' && location.pathname !== '/renovar-assinatura' && location.pathname !== '/politica-de-privacidade' && location.pathname !== '/termos-de-uso' && location.pathname !== '/design-preview' && !location.pathname.startsWith('/t/') && !location.pathname.startsWith('/fluxo/') && location.pathname !== '/fluxo-envio' && !location.pathname.startsWith('/fluxo-envio/app') && location.pathname !== '/fluxo-envio/pagamento' && !location.pathname.startsWith('/i/') && location.pathname !== '/indicacao' && location.pathname !== '/agenda' && location.pathname !== '/afiliados/cadastro' && location.pathname !== '/afiliado' && !location.pathname.startsWith('/contratacao/');
+  const showShell = location.pathname !== '/mp/callback' && location.pathname !== '/auth' && location.pathname !== '/landing' && location.pathname !== '/renovar-assinatura' && location.pathname !== '/politica-de-privacidade' && location.pathname !== '/termos-de-uso' && location.pathname !== '/design-preview' && !location.pathname.startsWith('/t/') && !location.pathname.startsWith('/fluxo/') && location.pathname !== '/fluxo-envio' && !location.pathname.startsWith('/fluxo-envio/app') && location.pathname !== '/fluxo-envio/pagamento' && !location.pathname.startsWith('/i/') && location.pathname !== '/indicacao' && location.pathname !== '/agenda' && !location.pathname.startsWith('/obs/') && location.pathname !== '/afiliados/cadastro' && location.pathname !== '/afiliado' && !location.pathname.startsWith('/contratacao/');
   
   // Atualiza o título da aba do navegador baseado na página atual
   usePageTitle();
@@ -178,6 +179,8 @@ const AppContent = () => {
       <Route path="/i/:codigo" element={<ReferralRedirect />} />
       <Route path="/indicacao" element={<Indicacao />} />
       <Route path="/agenda" element={<AgendaManuela />} />
+      {/* Pop-up de compra aberto dentro do OBS (fonte Navegador): sem login, sem menu, fundo transparente */}
+      <Route path="/obs/popup-compra" element={<ObsPopupCompra />} />
       <Route path="/afiliados/cadastro" element={<AfiliadoCadastro />} />
       <Route path="/afiliado" element={<AfiliadoPainel />} />
       <Route path="/contratacao/obrigado" element={<ContratacaoObrigado />} />
