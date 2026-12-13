@@ -1,32 +1,38 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { StatCard } from '@/components/ui/stat-card';
+import { KpiCard, KpiGrid } from './KpiCard';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MessageCircle, Hash, ShoppingBag, DollarSign, Users, Receipt, Package, Crown, Flame } from 'lucide-react';
 import type { Summary } from './data';
 import { money } from './data';
 
-function Thumb({ src, code }: { src?: string | null; code: string }) {
+function Thumb({ src }: { src?: string | null }) {
   return src ? (
-    <img src={src} alt="" className="h-11 w-11 rounded-lg object-cover border" loading="lazy" />
+    <img src={src} alt="" className="h-11 w-11 shrink-0 rounded-lg object-cover border" loading="lazy" />
   ) : (
-    <div className="h-11 w-11 rounded-lg bg-gradient-to-br from-pink-100 to-purple-100 dark:from-pink-950 dark:to-purple-950 flex items-center justify-center text-[10px] font-semibold text-purple-700 dark:text-purple-300">
-      {code}
+    <div className="h-11 w-11 shrink-0 rounded-lg bg-muted flex items-center justify-center">
+      <Package className="h-5 w-5 text-muted-foreground" aria-hidden />
     </div>
   );
 }
 
+function Stock({ stock }: { stock: number | null | undefined }) {
+  if (stock == null) return <span className="text-muted-foreground">—</span>;
+  if (stock <= 0) return <Badge variant="destructive">Esgotado</Badge>;
+  return <span className={`tabular-nums ${stock <= 2 ? 'text-amber-600 font-semibold' : ''}`}>{stock}</span>;
+}
+
 export function SummaryKpis({ s }: { s: Summary }) {
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-      <StatCard label="Comentários" value={s.comments.toLocaleString('pt-BR')} icon={MessageCircle} color="blue" />
-      <StatCard label="Com código" value={s.withCode.toLocaleString('pt-BR')} icon={Hash} color="purple"
+    <KpiGrid>
+      <KpiCard label="Comentários" value={s.comments.toLocaleString('pt-BR')} icon={MessageCircle} color="blue" />
+      <KpiCard label="Com código" value={s.withCode.toLocaleString('pt-BR')} icon={Hash} color="purple"
         hint={s.comments ? `${Math.round((s.withCode / s.comments) * 100)}% dos comentários` : undefined} />
-      <StatCard label="Pedidos" value={s.orders} icon={ShoppingBag} color="amber" hint={`${s.pieces} peças`} />
-      <StatCard label="Faturado" value={money(s.revenue)} icon={DollarSign} color="green" />
-      <StatCard label="Clientes" value={s.clients} icon={Users} color="red" />
-      <StatCard label="Ticket médio" value={money(s.ticket)} icon={Receipt} color="gray" />
-    </div>
+      <KpiCard label="Pedidos" value={s.orders} icon={ShoppingBag} color="amber" hint={`${s.pieces} peças`} />
+      <KpiCard label="Faturado" value={money(s.revenue)} icon={DollarSign} color="green" />
+      <KpiCard label="Clientes" value={s.clients} icon={Users} color="red" />
+      <KpiCard label="Ticket médio" value={money(s.ticket)} icon={Receipt} color="gray" />
+    </KpiGrid>
   );
 }
 
@@ -39,13 +45,20 @@ export function TopCommented({ s }: { s: Summary }) {
       <CardContent className="space-y-2.5">
         {top.length === 0 && <p className="text-sm text-muted-foreground">Nenhum código comentado ainda.</p>}
         {top.map((p, i) => (
-          <div key={p.code} className="space-y-1">
-            <div className="flex items-center justify-between text-sm gap-2">
-              <span className="truncate"><span className="text-muted-foreground mr-1.5">{i + 1}.</span><b>{p.code}</b> <span className="text-muted-foreground">{p.product?.name}</span></span>
-              <span className="shrink-0 tabular-nums font-medium">{p.comments}</span>
-            </div>
-            <div className="h-2 rounded-full bg-muted overflow-hidden">
-              <div className="h-full rounded-full bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600" style={{ width: `${(p.comments / max) * 100}%` }} />
+          <div key={p.code} className="flex items-center gap-3">
+            <span className="w-5 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
+            <Thumb src={p.product?.image_url} />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-baseline justify-between gap-2 text-sm">
+                <b className="shrink-0">{p.code}</b>
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  <b className="text-sm text-foreground">{p.comments}</b> coment. · {p.qty} vend.{p.product && p.product.stock <= 0 && <span className="text-destructive font-medium"> · esgotado</span>}
+                </span>
+              </div>
+              <div className="truncate text-xs text-muted-foreground" title={p.product?.name}>{p.product?.name || 'Código não cadastrado'}</div>
+              <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                <div className="h-full rounded-full bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600" style={{ width: `${(p.comments / max) * 100}%` }} />
+              </div>
             </div>
           </div>
         ))}
@@ -93,15 +106,14 @@ export function ProductsTable({ s }: { s: Summary }) {
               <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">Quando alguém comentar um código, o produto aparece aqui.</TableCell></TableRow>
             )}
             {s.products.map((p) => {
-              const stock = p.product?.stock;
               return (
                 <TableRow key={p.code}>
                   <TableCell>
                     <div className="flex items-center gap-3">
-                      <Thumb src={p.product?.image_url} code={p.code} />
+                      <Thumb src={p.product?.image_url} />
                       <div className="min-w-0">
                         <div className="font-semibold">{p.code}</div>
-                        <div className="text-xs text-muted-foreground truncate max-w-[260px]">{p.product?.name || 'Código não cadastrado'}</div>
+                        <div className="text-xs text-muted-foreground line-clamp-2 max-w-[320px]">{p.product?.name || 'Código não cadastrado'}</div>
                       </div>
                     </div>
                   </TableCell>
@@ -110,8 +122,7 @@ export function ProductsTable({ s }: { s: Summary }) {
                   <TableCell className="text-right tabular-nums font-semibold">{p.qty}</TableCell>
                   <TableCell className="text-right tabular-nums">{money(p.revenue)}</TableCell>
                   <TableCell className="text-right">
-                    {stock == null ? '—' : stock <= 0 ? <Badge variant="destructive">Esgotado</Badge>
-                      : <span className={`tabular-nums ${stock <= 2 ? 'text-amber-600 font-semibold' : ''}`}>{stock}</span>}
+                    <Stock stock={p.product?.stock} />
                   </TableCell>
                 </TableRow>
               );

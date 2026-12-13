@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { StatCard } from '@/components/ui/stat-card';
+import { KpiCard, KpiGrid } from './KpiCard';
 import { Hash, ShoppingBag, DollarSign, Wallet, Users, Receipt, CheckCircle2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { money } from './data';
@@ -36,15 +36,16 @@ export function OrderKpis({ tenantId, codes, from, to }: { tenantId: string; cod
   }, [tenantId, from, to]);
 
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3">
-      <StatCard label="Códigos" value={codes.toLocaleString('pt-BR')} icon={Hash} color="purple" />
-      <StatCard label="Pedidos" value={k.orders.toLocaleString('pt-BR')} icon={ShoppingBag} color="amber" />
-      <StatCard label="Pedidos pagos" value={k.paidOrders.toLocaleString('pt-BR')} icon={CheckCircle2} color="green"
+    <KpiGrid>
+      <KpiCard label="Valor vendido" value={money(k.sold)} icon={DollarSign} color="blue" />
+      <KpiCard label="Valor pago" value={money(k.paid)} icon={Wallet} color="green"
+        hint={k.sold ? `${Math.round((k.paid / k.sold) * 100)}% do vendido` : undefined} />
+      <KpiCard label="Pedidos" value={k.orders.toLocaleString('pt-BR')} icon={ShoppingBag} color="amber" />
+      <KpiCard label="Pedidos pagos" value={k.paidOrders.toLocaleString('pt-BR')} icon={CheckCircle2} color="green"
         hint={k.orders ? `${Math.round((k.paidOrders / k.orders) * 100)}% dos pedidos` : undefined} />
-      <StatCard label="Valor vendido" value={money(k.sold)} icon={DollarSign} color="blue" />
-      <StatCard label="Valor pago" value={money(k.paid)} icon={Wallet} color="green" />
-      <StatCard label="Clientes" value={k.clients.toLocaleString('pt-BR')} icon={Users} color="red" />
-      <StatCard label="Ticket médio" value={money(k.orders ? k.sold / k.orders : 0)} icon={Receipt} color="gray" />
-    </div>
+      <KpiCard label="Ticket médio" value={money(k.orders ? k.sold / k.orders : 0)} icon={Receipt} color="gray" />
+      <KpiCard label="Clientes" value={k.clients.toLocaleString('pt-BR')} icon={Users} color="red" />
+      <KpiCard label="Comentários com código" value={codes.toLocaleString('pt-BR')} icon={Hash} color="purple" />
+    </KpiGrid>
   );
 }
