@@ -14,9 +14,11 @@ export interface ObsResult<T = any> {
 }
 
 export class ObsError extends Error {
-  constructor(message: string, public code?: number) {
+  code?: number;
+  constructor(message: string, code?: number) {
     super(message);
     this.name = 'ObsError';
+    this.code = code;
   }
 }
 
@@ -33,6 +35,20 @@ export async function obsAuthString(password: string, salt: string, challenge: s
   return sha256Base64(secret + challenge);
 }
 
+/** Falha de rede antes de o OBS responder: o navegador não diz o motivo, então lista as causas reais em ordem. */
+export const OBS_UNREACHABLE =
+  'Não consegui chegar no OBS. Confira: 1) o OBS está aberto neste computador e fora do "modo de segurança" (olhe o título da janela); ' +
+  '2) em Ferramentas > Configurações do Servidor WebSocket, "Ativar servidor WebSocket" está marcado e a porta é a mesma daqui; ' +
+  '3) o Chrome está liberado para acessar este computador: clique no cadeado ao lado do endereço > Configurações do site > "Acesso à rede local" > Permitir, e recarregue a página.';
+
+/** Endereço colado errado (link de transmissão rtmp/rtmps, http etc.): devolve a mensagem para a tela, ou '' se estiver ok. */
+export function obsHostProblem(host: string): string {
+  const h = host.trim().toLowerCase();
+  if (/^rtmps?:\/\//.test(h)) return 'Esse é o link de transmissão da live (rtmp). Aqui vai o endereço do OBS: localhost.';
+  if (/^https?:\/\//.test(h) || h.includes('/')) return 'Endereço inválido. Use localhost (o OBS precisa estar neste computador).';
+  return '';
+}
+
 export function obsUrl(host: string, port: number): string {
   const h = host.trim().replace(/^wss?:\/\//i, '').replace(/\/+$/, '') || 'localhost';
   return `ws://${h}:${port}`;
@@ -47,7 +63,8 @@ export class ObsClient {
   /** chamado quando a conexão cai depois de estabelecida */
   onClose?: (reason: string) => void;
 
-  constructor(private WS: typeof WebSocket = (globalThis as any).WebSocket) {}
+  private WS: typeof WebSocket;
+  constructor(WS: typeof WebSocket = (globalThis as any).WebSocket) { this.WS = WS; }
 
   get connected() {
     return !!this.ws && this.ws.readyState === 1 && this.identified;
@@ -62,7 +79,13 @@ export class ObsClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        try { this.ws?.close(); } catch { /* já fechado */ }
+        // solta os ouvintes antes de fechar: senão o "close" que vem depois troca o motivo real
+        // por "A conexão com o OBS foi encerrada" e a lojista nunca vê o que corrigir
+        const dead = this.ws;
+        if (dead) {
+          dead.onclose = null; dead.onerror = null; dead.onmessage = null;
+          try { dead.close(); } catch { /* já fechado */ }
+        }
         this.ws = null;
         this.identified = false;
         reject(new ObsError(m, code));
@@ -77,7 +100,7 @@ export class ObsClient {
       }
       this.ws = ws;
 
-      ws.onerror = () => fail('Não consegui conectar ao OBS. Ele está aberto? O servidor WebSocket está ativado (Ferramentas > Configurações do Servidor WebSocket)?');
+      ws.onerror = () => fail(OBS_UNREACHABLE);
       ws.onclose = (ev: CloseEvent) => {
         if (!settled) {
           fail(ev.code === 4009 ? 'Senha do OBS incorreta.' : `O OBS fechou a conexão (código ${ev.code}).`, ev.code);

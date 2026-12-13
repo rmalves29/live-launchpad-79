@@ -4,7 +4,7 @@
  * A configuração (e a senha, só se "lembrar") fica no localStorage DESTE computador.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ObsClient, ObsError, obsUrl, type ObsStatus } from '@/lib/obs-websocket';
+import { ObsClient, ObsError, obsHostProblem, obsUrl, type ObsStatus } from '@/lib/obs-websocket';
 
 export interface ObsPopupConfig {
   enabled: boolean;
@@ -148,6 +148,8 @@ export function ObsProvider({ children }: { children: ReactNode }) {
   const connect = useCallback(async (override?: ObsConfig) => {
     const cfg = override || cfgRef.current;
     if (override) setConfig(override);
+    const hostProblem = obsHostProblem(cfg.host);
+    if (hostProblem) { setStatus('erro'); setError(hostProblem); setVersion(''); return false; }
     setStatus('conectando'); setError('');
     const c = clientRef.current;
     c.onClose = (reason) => { setStatus('desconectado'); setError(reason); setVersion(''); };
