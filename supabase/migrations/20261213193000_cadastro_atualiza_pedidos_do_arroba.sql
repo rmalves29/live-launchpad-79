@@ -23,8 +23,7 @@ begin
 
   v_h := lower(regexp_replace(btrim(coalesce(new.instagram, '')), '^@+', ''));
   if v_h <> '' then v_handles := array_append(v_handles, v_h); end if;
-  v_h := lower(regexp_replace(btrim(coalesce(new.tiktok, '')), '^@+', ''));
-  if v_h <> '' and not v_h = any(v_handles) then v_handles := array_append(v_handles, v_h); end if;
+  -- TikTok usa '@tiktok:<user>' e é ligado por tiktok_register_customer; aqui só o @ do Instagram.
 
   if array_length(v_handles, 1) is null then
     return new;
@@ -34,7 +33,6 @@ begin
   if tg_op = 'UPDATE'
      and new.phone is not distinct from old.phone
      and new.instagram is not distinct from old.instagram
-     and new.tiktok is not distinct from old.tiktok
      and new.name is not distinct from old.name then
     return new;
   end if;
