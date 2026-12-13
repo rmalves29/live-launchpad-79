@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Radio, Send, ShoppingBag, MessageSquareText, Loader2 } from 'lucide-react';
+import { Radio, Send, ShoppingBag, MessageSquareText, Loader2, Download } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import type { IgData } from './useInstagramVendas';
@@ -9,10 +9,12 @@ import { COMMENT_STATUS, day, isSold, money, summarize } from './data';
 import { OrderKpis } from './OrderKpis';
 import { TopClients, TopCommented, ProductsTable } from './LiveSummary';
 import { LaunchPauseSwitch } from './LaunchPauseSwitch';
+import { exportLiveComments } from './exportLiveComments';
 
 export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { lives, comments, productsByCode, bags } = data;
   const [sending, setSending] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   // A aba Live mostra só a live atual: a que está no ar ou, fora do ar, a última.
   // Quando começa uma live nova, a anterior sai daqui e fica guardada em Relatórios.
@@ -32,6 +34,18 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
     if (error || r?.error) return toast.error(r?.error || error?.message);
     toast.success(`${r.sent} link(s) enviados pelo WhatsApp${r.pending_phone ? ` · ${r.pending_phone} cliente(s) sem WhatsApp` : ''}`);
     data.reload();
+  };
+
+  const exportComments = async () => {
+    setExporting(true);
+    try {
+      const n = await exportLiveComments(tenantId, selected);
+      toast.success(`${n.toLocaleString('pt-BR')} comentário(s) exportados`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Não deu para exportar os comentários');
+    } finally {
+      setExporting(false);
+    }
   };
 
   // O interruptor de lançamento aparece sempre (também antes da 1ª live), bem no topo da aba.
@@ -66,6 +80,10 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {lives.length > 1 && <span className="text-xs opacity-90">Lives anteriores: aba Relatórios</span>}
+            <Button variant="secondary" onClick={exportComments} disabled={exporting || !selected}>
+              {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              Exportar comentários
+            </Button>
             <Button variant="secondary" onClick={sendLinks} disabled={sending || !openBags.length}>
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               Mandar links ({openBags.length})

@@ -7,6 +7,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { Trash2, Radio, Download, MessageCircle, RefreshCw, BarChart3, Activity } from 'lucide-react';
 import { toast } from 'sonner';
 import { LaunchPauseSwitch } from '@/components/instagram-vendas/LaunchPauseSwitch';
+import { exportLiveComments } from '@/components/instagram-vendas/exportLiveComments';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import InstagramPostComments from './InstagramPostComments';
 import InstagramCommentsBoundary from './InstagramCommentsBoundary';
@@ -182,21 +183,20 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     toast.success('Comentários limpos');
   };
 
-  const handleSave = () => {
-    if (comments.length === 0) {
-      toast.error('Nenhum comentário para salvar');
+  // Exporta TODOS os comentários da última live (inclusive sem código), não só os 50 da tela.
+  const handleSave = async () => {
+    const { data: last } = await supabase.from('instagram_live_comments').select('media_id')
+      .eq('tenant_id', tenantId).eq('is_live', true).order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (!last) {
+      toast.error('Nenhum comentário de live para exportar');
       return;
     }
-
-    const lines = comments.map((c) => `@${c.username || 'desconhecido'}: ${c.comment_text}`);
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `comentarios-live-${new Date().toISOString().slice(0, 10)}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success('Arquivo salvo!');
+    try {
+      const n = await exportLiveComments(tenantId, (last as any).media_id || 'sem-id');
+      toast.success(`${n.toLocaleString('pt-BR')} comentário(s) exportados`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Não deu para exportar os comentários');
+    }
   };
 
   const formatTime = (dateStr: string) => {
@@ -275,7 +275,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
               <>
               <Button variant="outline" size="sm" onClick={handleSave}>
                 <Download className="mr-1 h-4 w-4" />
-                Salvar
+                Exportar comentários
               </Button>
               <Button variant="ghost" size="sm" onClick={handleClear}>
                 <Trash2 className="mr-1 h-4 w-4" />
@@ -364,7 +364,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
               <div className="flex gap-2">
                 <Button variant="outline" size="sm" onClick={handleSave}>
                   <Download className="mr-1 h-4 w-4" />
-                  Salvar
+                  Exportar comentários
                 </Button>
                 <Button variant="ghost" size="sm" onClick={handleClear}>
                   <Trash2 className="mr-1 h-4 w-4" />
