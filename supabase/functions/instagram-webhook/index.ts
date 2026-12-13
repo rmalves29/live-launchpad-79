@@ -114,6 +114,8 @@ interface InstagramIntegrationRecord {
   page_access_token: string | null;
   page_id: string | null;
   send_cadastro_dm: boolean;
+  /** Botão "Lançar pedidos automaticamente" desligado: comentário de live é guardado, mas não vira pedido/sacola nem mensagem. */
+  orders_paused?: boolean | null;
   tenants?: { slug?: string | null; name?: string | null } | Array<{ slug?: string | null; name?: string | null }>;
 }
 
@@ -320,8 +322,12 @@ Deno.serve(async (req) => {
         const isOwnerComment = buyerIgId === integration.instagram_account_id || buyerIgId === integration.page_id;
         const ignoredBySales = !!salesCtx && isIgnoredCommenter(buyerUsername, isOwnerComment, salesCtx.settings);
 
+        // Lançamento pausado pela lojista (aba Live): o comentário com código é guardado como 'paused'
+        // (entra na lista e nos relatórios), mas não reserva estoque, não cria pedido/sacola e não manda nada.
+        const launchPaused = isLiveComment && !!integration.orders_paused && !!extractedCode && !ignoredBySales;
+
         // Insert comment initially with no_code status
-        const initialStatus = ignoredBySales ? 'ignored' : extractedCode ? 'not_found' : 'no_code';
+        const initialStatus = ignoredBySales ? 'ignored' : launchPaused ? 'paused' : extractedCode ? 'not_found' : 'no_code';
 
         // O INSERT é o "lock" de idempotência: o índice único (tenant_id, comment_id) garante
         // que, mesmo com webhook + sincronização rodando juntos, só um processa o comentário.
@@ -350,6 +356,11 @@ Deno.serve(async (req) => {
 
         if (ignoredBySales) {
           console.log(`[${timestamp}] [instagram-webhook] Comentário ignorado (dono da conta ou lista "nunca compra"): @${buyerUsername}`);
+          continue;
+        }
+
+        if (launchPaused) {
+          console.log(`[${timestamp}] [instagram-webhook] Lançamento pausado: ${extractedCode.normalized} de @${buyerUsername} guardado sem pedido`);
           continue;
         }
 

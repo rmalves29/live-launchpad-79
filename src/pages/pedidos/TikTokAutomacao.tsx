@@ -8,6 +8,7 @@ import { Copy, Eye, EyeOff, Loader2, Music2, Radio, Square } from 'lucide-react'
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
 import { toast } from 'sonner';
+import { LaunchPauseSwitch } from '@/components/instagram-vendas/LaunchPauseSwitch';
 
 // Painel da automação de live do TikTok (teste na OrderZap).
 // O programa "tiktok-live-reader" (no computador da loja) lê os comentários e manda para a edge function
@@ -32,6 +33,7 @@ const STATUS_LABEL: Record<string, { label: string; variant: 'default' | 'second
   not_found: { label: 'Código não existe', variant: 'secondary' },
   not_for_live: { label: 'Não é da live', variant: 'secondary' },
   blocked: { label: 'Cliente bloqueada', variant: 'outline' },
+  paused: { label: 'Pausado (não lançado)', variant: 'outline' },
 };
 
 function timeLeft(expiresAt: string | null, now: number) {
@@ -186,6 +188,8 @@ export default function TikTokAutomacao() {
           Nenhuma live ainda. No computador, abra o <b>iniciar.bat</b> da pasta <b>tiktok-live-reader</b> e digite o @ da conta que está ao vivo.
         </CardContent></Card>
       )}
+
+      {settings && tenantId && <LaunchPauseSwitch tenantId={tenantId} channel="tiktok" />}
 
       {session && (
         <div className="grid grid-cols-3 gap-3">

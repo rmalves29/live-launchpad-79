@@ -6,6 +6,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { supabase } from '@/integrations/supabase/client';
 import { Trash2, Radio, Download, MessageCircle, RefreshCw, BarChart3, Activity } from 'lucide-react';
 import { toast } from 'sonner';
+import { LaunchPauseSwitch } from '@/components/instagram-vendas/LaunchPauseSwitch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import InstagramPostComments from './InstagramPostComments';
 import InstagramCommentsBoundary from './InstagramCommentsBoundary';
@@ -50,6 +51,11 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bgClass: str
     label: 'Estoque esgotado',
     color: '🔴',
     bgClass: 'bg-red-100 text-red-800 border-red-200',
+  },
+  paused: {
+    label: 'Pausado (não lançado)',
+    color: '🟡',
+    bgClass: 'bg-amber-100 text-amber-800 border-amber-200',
   },
   not_found: {
     label: 'Não encontrado',
@@ -297,6 +303,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
             </TabsList>
 
             <TabsContent value="live" className="mt-0">
+              <div className="mb-4"><LaunchPauseSwitch tenantId={tenantId} /></div>
               {renderLegend()}
               {renderLiveList()}
             </TabsContent>
@@ -368,6 +375,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
           </div>
 
           <TabsContent value="live" className="mt-0">
+            <div className="mb-4"><LaunchPauseSwitch tenantId={tenantId} /></div>
             {renderLegend()}
             {renderLiveList()}
           </TabsContent>

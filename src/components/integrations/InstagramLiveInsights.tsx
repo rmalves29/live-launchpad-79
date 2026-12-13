@@ -74,6 +74,7 @@ const MISSED_LABEL: Record<string, string> = {
   out_of_stock: 'Estoque esgotado',
   not_found: 'Código não encontrado',
   not_for_live: 'Não cadastrado p/ Live',
+  paused: 'Lançamento pausado',
 };
 
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });

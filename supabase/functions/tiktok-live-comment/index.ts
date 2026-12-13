@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
 
     const { data: settings } = await supabase
       .from('tiktok_live_settings')
-      .select('tenant_id, enabled, reserve_hours')
+      .select('tenant_id, enabled, reserve_hours, orders_paused')
       .eq('reader_key', readerKey)
       .maybeSingle();
     if (!settings) return json({ error: 'Chave do leitor inválida' }, 401);
@@ -128,6 +128,12 @@ Deno.serve(async (req) => {
     }
     const setStatus = (fields: Record<string, unknown>) =>
       supabase.from('tiktok_live_comments').update(fields).eq('id', row.id);
+
+    // Lançamento pausado pela lojista: guarda o comentário com o código, sem pedido, reserva nem WhatsApp.
+    if ((settings as any).orders_paused) {
+      await setStatus({ status: 'paused' });
+      return json({ success: true, status: 'paused' });
+    }
 
     // Produto: só código EXATO, de venda na live; se houver repetidos, prefere o que tem estoque.
     const { data: products } = await supabase.from('products')

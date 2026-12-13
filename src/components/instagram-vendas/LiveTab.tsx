@@ -8,6 +8,7 @@ import type { IgData } from './useInstagramVendas';
 import { COMMENT_STATUS, day, isSold, money, summarize } from './data';
 import { OrderKpis } from './OrderKpis';
 import { TopClients, TopCommented, ProductsTable } from './LiveSummary';
+import { LaunchPauseSwitch } from './LaunchPauseSwitch';
 
 export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { lives, comments, productsByCode, bags } = data;
@@ -33,8 +34,13 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
     data.reload();
   };
 
+  // O interruptor de lançamento aparece sempre (também antes da 1ª live), bem no topo da aba.
+  const pauseSwitch = <LaunchPauseSwitch tenantId={tenantId} />;
+
   if (!lives.length) {
     return (
+      <div className="space-y-4">
+      {pauseSwitch}
       <Card className="border-dashed">
         <CardContent className="py-16 text-center space-y-3">
           <div className="mx-auto h-14 w-14 rounded-2xl bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 flex items-center justify-center"><Radio className="h-7 w-7 text-white" /></div>
@@ -42,11 +48,13 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
           <p className="text-sm text-muted-foreground max-w-md mx-auto">Entre ao vivo no Instagram normalmente. Quando as clientes comentarem o código do produto, a live aparece aqui sozinha, com os produtos, as vendas e as clientes.</p>
         </CardContent>
       </Card>
+      </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      {pauseSwitch}
       <Card className="overflow-hidden">
         <div className="bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 p-4 text-white flex flex-wrap items-center gap-3 justify-between">
           <div className="flex items-center gap-3">
