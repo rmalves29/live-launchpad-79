@@ -16,14 +16,14 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   addToWaitlist,
   firstProductEntry,
-  isIgnoredCommenter,
+  isListedBlocked,
   liveAcceptsProduct,
   loadInstagramSalesContext,
   loadSalePost,
   postAcceptsCode,
   upsertSaleBag,
 } from '../_shared/instagram-sales.ts';
-import { resolveTypoCode } from '../_shared/live-comment-codes.ts';
+import { resolveLiveCode } from '../_shared/live-comment-codes.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -321,14 +321,32 @@ Deno.serve(async (req) => {
         }
 
         const isOwnerComment = buyerIgId === integration.instagram_account_id || buyerIgId === integration.page_id;
-        const ignoredBySales = !!salesCtx && isIgnoredCommenter(buyerUsername, isOwnerComment, salesCtx.settings);
+        // Dono da conta: ignorado. @ na lista de bloqueio da live: bloqueada (não pede).
+        const ignoredBySales = !!salesCtx && isOwnerComment;
+        const listedBlocked = !!salesCtx && !isOwnerComment && isListedBlocked(buyerUsername, salesCtx.settings);
+
+        // Cliente cadastrada (pelo @) e bloqueio na página Clientes (pelo telefone ou pelo @): conferido ANTES de
+        // reservar estoque, para a bloqueada nunca tocar no estoque nem criar pedido.
+        const customerData = extractedCode && !isOwnerComment
+          ? await resolveCustomerByInstagram(supabase, tenantId, buyerUsername, timestamp)
+          : null;
+        let customerBlocked = listedBlocked || !!customerData?.is_blocked;
+        if (extractedCode && !isOwnerComment && !customerBlocked && (buyerUsername || customerData?.phone)) {
+          const { data: blk, error: blkErr } = await supabase.rpc('is_customer_blocked', {
+            p_tenant_id: tenantId, p_phone: customerData?.phone || null, p_instagram: buyerUsername || null,
+          });
+          if (blkErr) console.warn(`[${timestamp}] [instagram-webhook] is_customer_blocked:`, blkErr.message);
+          customerBlocked = blk === true;
+        }
 
         // Lançamento pausado pela lojista (aba Live): o comentário com código é guardado como 'paused'
         // (entra na lista e nos relatórios), mas não reserva estoque, não cria pedido/sacola e não manda nada.
-        const launchPaused = isLiveComment && !!integration.orders_paused && !!extractedCode && !ignoredBySales;
+        const launchPaused = isLiveComment && !!integration.orders_paused && !!extractedCode && !ignoredBySales && !customerBlocked;
 
         // Insert comment initially with no_code status
-        const initialStatus = ignoredBySales ? 'ignored' : launchPaused ? 'paused' : extractedCode ? 'not_found' : 'no_code';
+        const initialStatus = ignoredBySales ? 'ignored'
+          : extractedCode && customerBlocked ? 'blocked'
+          : launchPaused ? 'paused' : extractedCode ? 'not_found' : 'no_code';
 
         // O INSERT é o "lock" de idempotência: o índice único (tenant_id, comment_id) garante
         // que, mesmo com webhook + sincronização rodando juntos, só um processa o comentário.
@@ -356,7 +374,12 @@ Deno.serve(async (req) => {
         }
 
         if (ignoredBySales) {
-          console.log(`[${timestamp}] [instagram-webhook] Comentário ignorado (dono da conta ou lista "nunca compra"): @${buyerUsername}`);
+          console.log(`[${timestamp}] [instagram-webhook] Comentário ignorado (dono da conta): @${buyerUsername}`);
+          continue;
+        }
+
+        if (customerBlocked) {
+          console.warn(`[${timestamp}] [instagram-webhook] Cliente BLOQUEADA (@${buyerUsername}${customerData?.phone ? `, ${customerData.phone}` : ''}): sem estoque, sem pedido`);
           continue;
         }
 
@@ -365,14 +388,23 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        // "Cc48780" → CC48780 não existe → tenta C48780 (só se CC48780 não existir e C48780 existir na loja).
-        const productCode = await resolveTypoCode(extractedCode.normalized, async (c) => {
-          const { data } = await supabase.from('products').select('id')
-            .eq('tenant_id', tenantId).eq('is_active', true).ilike('code', escapeLikeExact(c)).limit(1);
-          return !!data && data.length > 0;
-        });
+        // "Cc48780" → C48780 (letra repetida), "48838" → C48838 (número puro, só se houver um produto com prefixo),
+        // "o 48838" → C48838. Um código que existe na loja nunca é trocado.
+        const productCode = await resolveLiveCode(
+          { code: extractedCode.normalized, bare: (extractedCode as any).bare, spaced: (extractedCode as any).spaced },
+          async (c) => {
+            const { data } = await supabase.from('products').select('id')
+              .eq('tenant_id', tenantId).eq('is_active', true).ilike('code', escapeLikeExact(c)).limit(1);
+            return !!data && data.length > 0;
+          },
+          async (digits) => {
+            const { data } = await supabase.from('products').select('code')
+              .eq('tenant_id', tenantId).eq('is_active', true).ilike('code', `%${escapeLikeExact(digits)}`).limit(20);
+            return (data || []).map((p: any) => String(p.code || ''));
+          },
+        );
         if (productCode !== extractedCode.normalized) {
-          console.log(`[${timestamp}] [instagram-webhook] Código ${extractedCode.normalized} não existe; usando ${productCode} (letra repetida)`);
+          console.log(`[${timestamp}] [instagram-webhook] Código ${extractedCode.normalized} lido como ${productCode}`);
           await supabase.from('instagram_live_comments').update({ product_code: productCode })
             .eq('tenant_id', tenantId).eq('comment_id', commentId);
         }
@@ -508,8 +540,7 @@ Deno.serve(async (req) => {
         const brasiliaTime = new Date(nowUtc.getTime() + brasiliaOffset * 60 * 60 * 1000);
         const today = brasiliaTime.toISOString().split('T')[0];
 
-        // Buscar cliente cadastrado pelo @instagram
-        const customerData = await resolveCustomerByInstagram(supabase, tenantId, buyerUsername, timestamp);
+        // Cliente cadastrado pelo @instagram: já resolvido acima (antes da reserva).
         const customerPhone = customerData?.phone || `@${buyerUsername || buyerId}`;
         const customerName = customerData?.name || (buyerUsername ? `@${buyerUsername}` : 'Instagram');
         const customerCartPhone = customerData?.phone || `@${buyerUsername || buyerId}`;
@@ -518,18 +549,45 @@ Deno.serve(async (req) => {
 
         // Cliente bloqueado não pode receber itens em nenhum canal (inclui comentário de live)
         if (customerData?.is_blocked) {
+          // Não deveria chegar aqui (conferido antes da reserva); fica como segurança.
           console.warn(`[${timestamp}] [instagram-webhook] Cliente BLOQUEADO (@${buyerUsername}, ${customerData.phone}): comentário ignorado, nenhum pedido criado`);
           await releaseReservedStock('blocked_customer');
+          await updateLiveCommentStatus(supabase, tenantId, commentId, 'blocked', timestamp);
           continue;
         }
 
-        let { data: cart } = await supabase
-          .from('carts')
-          .select('*')
-          .eq('tenant_id', tenantId)
-          .eq('customer_instagram', buyerId)
-          .eq('status', 'OPEN')
-          .maybeSingle();
+        // "Live é uma coisa só": comentário da live cai no pedido aberto da cliente na live do dia, venha ele de
+        // comentário ou de lançamento manual no painel — achado pelo telefone OU pelo @ / id do Instagram.
+        let cart: any = null;
+        if (isLiveComment) {
+          const { data: liveOrder, error: liveOrderErr } = await supabase.rpc('find_live_order', {
+            p_tenant_id: tenantId,
+            p_event_date: today,
+            p_phone: customerData?.phone || null,
+            p_handles: [buyerUsername, buyerId].filter(Boolean),
+          });
+          if (liveOrderErr) console.warn(`[${timestamp}] [instagram-webhook] find_live_order:`, liveOrderErr.message);
+          const found = Array.isArray(liveOrder) ? liveOrder[0] : liveOrder;
+          if (found?.cart_id) {
+            const { data: c } = await supabase.from('carts').select('*').eq('id', found.cart_id).eq('status', 'OPEN').maybeSingle();
+            if (c) {
+              cart = c;
+              console.log(`[${timestamp}] [instagram-webhook] Pedido da live do dia encontrado: #${found.order_id} (${found.source}) → carrinho ${c.id}`);
+            }
+          }
+          if (!cart) {
+            const { data: c } = await supabase.from('carts').select('*')
+              .eq('tenant_id', tenantId).eq('customer_instagram', buyerId).eq('status', 'OPEN')
+              .eq('event_date', today).in('event_type', ['INSTAGRAM_LIVE', 'LIVE'])
+              .order('id', { ascending: false }).limit(1).maybeSingle();
+            cart = c || null;
+          }
+        } else {
+          const { data: c } = await supabase.from('carts').select('*')
+            .eq('tenant_id', tenantId).eq('customer_instagram', buyerId).eq('status', 'OPEN')
+            .order('id', { ascending: false }).limit(1).maybeSingle();
+          cart = c || null;
+        }
 
         // Check if customer already has items (for "repeat_added" status)
         let isRepeatBuyer = false;
@@ -1213,7 +1271,11 @@ async function resolveCustomerByInstagram(
     .from('customers')
     .select('name, phone, cep, street, number, neighborhood, city, state, complement, is_blocked')
     .eq('tenant_id', tenantId)
-    .ilike('instagram', cleanUsername)
+    .ilike('instagram', escapeLikeExact(cleanUsername))
+    // Mais de um cadastro com o mesmo @: o bloqueado vem primeiro (bloqueio sempre vale), depois o com telefone.
+    .order('is_blocked', { ascending: false, nullsFirst: false })
+    .order('phone', { ascending: true, nullsFirst: false })
+    .limit(1)
     .maybeSingle();
 
   if (error) {

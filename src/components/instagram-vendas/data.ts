@@ -28,6 +28,7 @@ export const COMMENT_STATUS: Record<string, string> = {
   added: 'Na sacola', repeat_added: 'Na sacola (+)', out_of_stock: 'Esgotado', not_found: 'Código não existe',
   not_for_live: 'Não é da live', not_on_screen: 'Fora do produto em tela', not_for_sale: 'Post não vende',
   ignored: 'Ignorado', no_code: 'Sem código', duplicate: 'Repetido', paused: 'Pausado (não lançado)',
+  blocked: 'Bloqueada',
 };
 
 export interface LiveInfo { media_id: string; started_at: string; ended_at: string; comments: number; isNow: boolean }

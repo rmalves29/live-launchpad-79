@@ -58,6 +58,11 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bgClass: str
     color: '🟡',
     bgClass: 'bg-amber-100 text-amber-800 border-amber-200',
   },
+  blocked: {
+    label: 'Bloqueada',
+    color: '⛔',
+    bgClass: 'bg-rose-100 text-rose-800 border-rose-200',
+  },
   not_found: {
     label: 'Não encontrado',
     color: '⚪',

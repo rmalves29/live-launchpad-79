@@ -8,7 +8,7 @@ const db = supabase as any;
 const STATUS_PT: Record<string, string> = {
   added: 'Adicionado', processed: 'Adicionado', order_created: 'Adicionado', cart_added: 'Adicionado',
   repeat_added: 'Repetido', duplicate: 'Repetido',
-  out_of_stock: 'Esgotado', not_found: 'Não encontrado', paused: 'Pausado (não lançado)', ignored: 'Ignorado',
+  out_of_stock: 'Esgotado', not_found: 'Não encontrado', paused: 'Pausado (não lançado)', ignored: 'Ignorado', blocked: 'Bloqueada',
   no_code: 'Sem código', not_for_live: 'Não é da live', not_on_screen: 'Fora do produto em tela', not_for_sale: 'Não está à venda',
 };
 

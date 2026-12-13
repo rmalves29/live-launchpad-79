@@ -360,7 +360,7 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
       </Card>
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><MessageCircle className="h-4 w-4 text-blue-600" /> Quem não compra</CardTitle>
-          <CardDescription>Comentários da própria conta já são ignorados. Coloque aqui a equipe e perfis que nunca devem virar pedido.</CardDescription></CardHeader>
+          <CardDescription>Comentários da própria conta já são ignorados. Quem estiver aqui fica como "Bloqueada": o comentário aparece, mas não reserva peça nem vira pedido.</CardDescription></CardHeader>
         <CardContent className="space-y-2">
           <Label>@ separados por vírgula</Label>
           <Input value={ignored} onChange={(e) => setIgnored(e.target.value)} placeholder="@equipe.loja, @fotografa"

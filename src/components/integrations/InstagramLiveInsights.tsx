@@ -422,6 +422,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
           not_found: 'Código não encontrado',
           not_for_live: 'Produto não cadastrado para Live',
           no_code: 'Sem código reconhecido',
+          blocked: 'Cliente bloqueada (sem pedido)',
         };
         toast.success('Ensaio: ' + (labels[data?.status] || data?.status || 'processado'));
       }
