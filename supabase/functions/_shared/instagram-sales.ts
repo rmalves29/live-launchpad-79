@@ -46,11 +46,23 @@ export const DEFAULT_SETTINGS: InstagramSalesSettings = {
 
 const normUser = (u: string | null | undefined) => String(u || '').trim().replace(/^@+/, '').toLowerCase();
 
-/** Primeiro código do comentário no formato do parser compartilhado (C123x2, 2xC123, C370/24...). */
-export function firstProductEntry(text: string): { normalized: string; qty: number } | null {
-  const entries = extractProductEntries(text || '');
+/**
+ * Primeiro código do comentário no formato do parser compartilhado (C123x2, 2xC123, C370/24...).
+ * Comentário do Instagram aceita também "C 48834", "C 48834 x2" e o número puro "48834" (bare: o webhook
+ * só aceita se existir na loja um produto com prefixo e esse número).
+ */
+export function firstProductEntry(text: string): { normalized: string; qty: number; bare?: boolean; spaced?: boolean } | null {
+  const entries = extractProductEntries(text || '', { live: true });
   if (!entries.length) return null;
-  return { normalized: entries[0].code, qty: entries[0].qty };
+  const e = entries[0];
+  return { normalized: e.code, qty: e.qty, ...(e.bare ? { bare: true } : {}), ...(e.spaced ? { spaced: true } : {}) };
+}
+
+/** @ que a loja pôs na lista de bloqueio da live (settings.ignored_usernames). Dono da conta não entra aqui. */
+export function isListedBlocked(username: string, settings: InstagramSalesSettings): boolean {
+  const u = normUser(username);
+  if (!u) return false;
+  return (settings.ignored_usernames || []).some((x) => normUser(x) === u);
 }
 
 /** Dono da conta ou @ da lista "nunca compra". */
