@@ -69,6 +69,8 @@ export interface ClientStat { username: string; pieces: number; revenue: number;
 export interface Summary {
   comments: number; withCode: number; orders: number; revenue: number; clients: number; ticket: number; pieces: number;
   products: ProductStat[]; clientsTop: ClientStat[];
+  /** Só no resumo fechado: pedidos de live do dia no momento em que a live terminou (ver liveOrders.ts). */
+  dayOrders?: import('./liveOrders').LiveOrderTotals;
 }
 
 /** Resumo de um conjunto de comentários (uma live, um post ou um período). */

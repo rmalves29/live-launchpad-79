@@ -86,7 +86,7 @@ export default function InstagramVendas() {
           <TabsContent value="live"><LiveTab data={data} tenantId={tenantId} /></TabsContent>
           <TabsContent value="posts"><PostsTab data={data} tenantId={tenantId} /></TabsContent>
           <TabsContent value="bags"><div className="space-y-4"><ChargePending data={data} tenantId={tenantId} /><OrdersTab tenantId={tenantId} /><BagsTab data={data} tenantId={tenantId} /></div></TabsContent>
-          <TabsContent value="reports"><ReportsTab data={data} /></TabsContent>
+          <TabsContent value="reports"><ReportsTab data={data} tenantId={tenantId} /></TabsContent>
           <TabsContent value="settings"><SettingsTab data={data} tenantId={tenantId} /></TabsContent>
         </Tabs>
       )}

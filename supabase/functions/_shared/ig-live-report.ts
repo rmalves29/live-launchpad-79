@@ -41,6 +41,37 @@ export function summarizeLive(comments: any[], productsByCode: Map<string, any>)
   };
 }
 
+// Pedidos da live = TODOS os pedidos de live do dia (comentário + lançados no painel), igual à tela Pedidos
+// filtrada por Live. Mesma conta de src/components/instagram-vendas/liveOrders.ts: mantenha as duas iguais.
+const LIVE_ORDER_EVENTS = ["LIVE", "INSTAGRAM_LIVE"];
+const spDay = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+
+export async function liveDayOrders(supabase: any, tenantId: string, fromIso: string, toIso: string) {
+  const fromDay = spDay(fromIso), toDay = spDay(toIso);
+  const rows: any[] = [];
+  for (let page = 0; page < 50; page++) {
+    const { data, error } = await supabase.from("orders")
+      .select("id, total_amount, is_paid, is_cancelled, customer_phone, customer_name, source")
+      .eq("tenant_id", tenantId).in("event_type", LIVE_ORDER_EVENTS)
+      .gte("event_date", fromDay).lte("event_date", toDay)
+      .order("id").range(page * 1000, page * 1000 + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  const ok = rows.filter((o) => !o.is_cancelled);
+  const paid = ok.filter((o) => o.is_paid);
+  const sum = (l: any[]) => l.reduce((n, o) => n + Number(o.total_amount || 0), 0);
+  const fromComments = ok.filter((o) => o.source === "instagram").length;
+  const fromPanel = ok.filter((o) => o.source === "live_admin").length;
+  return {
+    from_day: fromDay, to_day: toDay,
+    orders: ok.length, paidOrders: paid.length, sold: sum(ok), paid: sum(paid),
+    clients: new Set(ok.map((o) => String(o.customer_phone || o.customer_name || o.id).replace(/^@/, "").toLowerCase())).size,
+    fromComments, fromPanel, fromOther: ok.length - fromComments - fromPanel,
+  };
+}
+
 /** Grava (uma vez só) o resumo da live que acabou de terminar. Falha aqui nunca derruba a sincronização. */
 export async function saveLiveReport(supabase: any, tenantId: string, mediaId: string, startedAt: string | null, endedAt: string | null) {
   try {
@@ -61,7 +92,13 @@ export async function saveLiveReport(supabase: any, tenantId: string, mediaId: s
         if (codes.includes(k) && !byCode.has(k)) byCode.set(k, p);
       }
     }
-    const summary = summarizeLive(comments || [], byCode);
+    const summary: any = summarizeLive(comments || [], byCode);
+    // Foto dos pedidos de live do dia no fechamento (o painel recalcula ao vivo; isto fica de registro).
+    const at = startedAt || endedAt;
+    if (at) {
+      try { summary.dayOrders = await liveDayOrders(supabase, tenantId, at, endedAt || at); }
+      catch (e) { console.warn("[ig-live-report] pedidos do dia:", (e as any)?.message ?? e); }
+    }
     const { error } = await supabase.from("instagram_live_reports").insert({
       tenant_id: tenantId, media_id: mediaId, started_at: startedAt, ended_at: endedAt, summary,
     });

@@ -135,10 +135,10 @@ export function ProductsTable({ s }: { s: Summary }) {
 }
 
 /** Resumo completo de uma live (usado na aba Live e nos Relatórios). */
-export function LiveSummary({ s }: { s: Summary }) {
+export function LiveSummary({ s, kpis = true }: { s: Summary; kpis?: boolean }) {
   return (
     <div className="space-y-4">
-      <SummaryKpis s={s} />
+      {kpis && <SummaryKpis s={s} />}
       <div className="grid gap-4 lg:grid-cols-2">
         <TopCommented s={s} />
         <TopClients s={s} />
