@@ -488,13 +488,61 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
       
       // Function to get or create order with retry logic
       const getOrCreateOrder = async (): Promise<{ orderId: number; cartId: number | null; isNew: boolean }> => {
-        // First attempt: Check for existing unpaid order
+        // "Live é uma coisa só": o lançamento manual entra no pedido aberto da cliente na live do dia, venha ele
+        // de comentário (Instagram), vitrine ou outro lançamento — achado pelo telefone OU pelo @.
+        // Pedido pago ou cancelado nunca recebe item novo.
+        const tenantId = tenant?.id || profile?.tenant_id;
+        if (tenantId) {
+          const { data: liveRows, error: liveErr } = await supabaseTenant.rpc('find_live_order', {
+            p_tenant_id: tenantId,
+            p_event_date: today,
+            p_phone: normalizedPhone,
+            p_handles: isTikTok ? [] : [normalizeInstagram(instagram)],
+          });
+          if (liveErr) console.warn('find_live_order:', liveErr.message);
+          const live = Array.isArray(liveRows) ? liveRows[0] : liveRows;
+          if (live?.order_id) {
+            const { data: liveCartItems } = await supabaseTenant
+              .from('cart_items')
+              .select('unit_price, qty')
+              .eq('cart_id', live.cart_id);
+            const recalcTotal = (liveCartItems || []).reduce(
+              (sum: number, ci: any) => sum + (ci.unit_price * ci.qty), 0
+            ) + subtotal;
+            // Pedido criado pelo comentário só com o @: passa a ter o telefone e os dados do cadastro.
+            const phonePatch = String(live.customer_phone || '').startsWith('@')
+              ? {
+                  customer_phone: normalizedPhone,
+                  customer_name: customerResult.name || null,
+                  customer_cep: customerResult.cep || null,
+                  customer_street: customerResult.street || null,
+                  customer_number: customerResult.number || null,
+                  customer_complement: customerResult.complement || null,
+                  customer_neighborhood: customerResult.neighborhood || null,
+                  customer_city: customerResult.city || null,
+                  customer_state: customerResult.state || null,
+                }
+              : {};
+            const { error: liveUpdErr } = await supabaseTenant
+              .from('orders')
+              .update({ total_amount: recalcTotal, ...phonePatch })
+              .eq('id', live.order_id);
+            if (liveUpdErr) throw liveUpdErr;
+            if (phonePatch.customer_phone && live.cart_id) {
+              await supabaseTenant.from('carts').update({ customer_phone: normalizedPhone }).eq('id', live.cart_id);
+            }
+            return { orderId: live.order_id, cartId: live.cart_id, isNew: false };
+          }
+        }
+
+        // Sem pedido da live achado pela busca acima: busca antiga pelo telefone (lançamentos manuais).
         const { data: existingOrders, error: searchError } = await supabaseTenant
           .from('orders')
           .select('*')
           .eq('customer_phone', normalizedPhone)
           .eq('event_date', today)
           .eq('is_paid', false)
+          .not('is_cancelled', 'is', true)
           .eq('event_type', 'LIVE')
           .order('created_at', { ascending: false });
 
