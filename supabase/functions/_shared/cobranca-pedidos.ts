@@ -7,12 +7,17 @@
 //    (a tela já calcula só sobre os pedidos dentro da validade; antes a cliente pagava a mais);
 //  * os itens enviados ao gateway somam EXATAMENTE o total dos pedidos (antes sobravam/faltavam centavos e, com
 //    cupom de 100% + Pix, o Mercado Pago recebia valor errado, até negativo).
+// Também usada pela checkout-resumo (total que a tela mostra) e importada por pix-discount.ts e order-totals.ts.
+// Tabelas lidas: orders, cart_items, products (categoria), coupons, product_promotions.
 import { pixDiscountPerOrder } from "./order-totals.ts";
 import { resolvePixDiscount } from "./pix-discount.ts";
 import { avaliarCupomCheckout, descontoPromocao, itensParaGateway, promocoesNoAr, type ItemRegra } from "./regras-pedido.ts";
 
+// ===== Seção: Tipos e auxiliares =====
+/** Item do pedido para as regras de dinheiro (preço, quantidade, categoria) + nome e código para o gateway. */
 export type ItemPedido = ItemRegra & { nome: string; codigo: string };
 
+/** Pedido já carregado com tudo que a cobrança precisa (itens, total de produtos, cupom gravado, origem). */
 export type PedidoCobranca = {
   id: number;
   observation: string | null;
@@ -25,9 +30,11 @@ export type PedidoCobranca = {
   itens: ItemPedido[];
 };
 
+// Converte em número (inválido vira 0) e arredonda em 2 casas.
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
+// ===== Seção: Carregar pedidos =====
 /** Pedidos (mais antigo primeiro — o frete fica no primeiro) com os itens do carrinho e a categoria de cada produto. */
 export async function carregarPedidosParaCobranca(sb: any, orderIds: number[]): Promise<PedidoCobranca[]> {
   const { data: orders } = await sb
@@ -54,6 +61,7 @@ export async function carregarPedidosParaCobranca(sb: any, orderIds: number[]): 
     for (const p of produtos || []) categoria.set(p.id, p.category_id ?? null);
   }
 
+  // Monta cada pedido com seus itens e soma o total de produtos; depois ordena do mais antigo para o mais novo.
   const pedidos: PedidoCobranca[] = lista.map((o) => {
     const itens = (o.cart_id ? itensPorCarrinho.get(o.cart_id) || [] : []).map((it: any) => ({
       preco: num(it.unit_price),
@@ -78,6 +86,8 @@ export async function carregarPedidosParaCobranca(sb: any, orderIds: number[]): 
   return pedidos;
 }
 
+// ===== Seção: Desconto calculado pelo servidor (cupom + promoção) =====
+/** Resultado do desconto: valor total, parte do cupom, parte da promoção, código gravado e quais pedidos recebem desconto. */
 export type DescontoServidor = {
   /** desconto total de produtos (cupom + promoção), em reais, arredondado como a tela enviava */
   valor: number;
@@ -106,6 +116,7 @@ export async function calcularDescontoDoServidor(sb: any, params: {
   const agoraMs = params.agoraMs ?? Date.now();
   const todos = pedidos.map(() => true);
 
+  // Todos os pedidos vieram da Loja da Live: usa o desconto que já está gravado em cada pedido.
   if (pedidos.length > 0 && pedidos.every((p) => p.source === "live_shop")) {
     const valor = r2(pedidos.reduce((s, p) => s + num(p.coupon_discount), 0));
     return { valor, cupom: valor, promocao: 0, codigo: pedidos.find((p) => p.coupon_code)?.coupon_code ?? null, elegiveis: todos, origem: "loja_da_live" };
@@ -148,6 +159,8 @@ export async function calcularDescontoDoServidor(sb: any, params: {
   return { valor, cupom, promocao, codigo, elegiveis, origem: "checkout" };
 }
 
+// ===== Seção: Repartir entre pedidos e montar itens do gateway =====
+/** Quanto cabe a cada pedido: produtos, desconto Pix, desconto de cupom, frete e total. */
 export type ParcelaPedido = { id: number; produtos: number; pix: number; cupom: number; frete: number; total: number };
 
 /**
@@ -206,6 +219,8 @@ export function itensDaCobranca(
   return { produtos, freteCentavos, totalCentavos: produtos.reduce((s, l) => s + l.centavos * l.qtd, 0) + freteCentavos };
 }
 
+// ===== Seção: Resumo para a tela do checkout =====
+/** Resumo do valor a pagar (o mesmo número que a cobrança grava e manda ao gateway). */
 export type ResumoCobranca = {
   subtotal: number;
   pix: number;

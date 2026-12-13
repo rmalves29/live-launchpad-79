@@ -5,12 +5,17 @@
 // Chamadas: agendador diário (x-olist-cron-secret) / service role (o webhook da Pagar.me chama depois de cada pagamento).
 // { dry_run: true } só devolve o que mudaria. { tenant_id } restringe a uma empresa.
 // Assinatura cancelada ou sem próxima cobrança: não mexe (o acesso vai até a data atual).
+// Tabelas: platform_pagarme_customer_map, subscription_recurrences, tenants e webhook_logs (registro de cada mudança).
+// API externa: Pagar.me (assinaturas), com a conta do Cartzy (PAGARME_ORDERZAP_API_KEY).
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Dias de tolerância somados à próxima cobrança para o pagamento ter tempo de confirmar. */
 const TOLERANCIA_DIAS = 1;
+/** Monta resposta JSON (sem CORS: só é chamada por servidor). */
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
 
+// ===== Seção: Entrada e permissão (service role ou segredo do agendador) =====
 Deno.serve(async (req) => {
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const bearer = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
@@ -29,6 +34,7 @@ Deno.serve(async (req) => {
   const apiKey = Deno.env.get("PAGARME_ORDERZAP_API_KEY");
   if (!apiKey) return json({ error: "sem PAGARME_ORDERZAP_API_KEY" }, 500);
 
+  // ===== Seção: Junta as assinaturas de cada empresa =====
   // assinaturas por empresa
   let q1 = supabase.from("platform_pagarme_customer_map").select("tenant_id, pagarme_subscription_id").not("pagarme_subscription_id", "is", null);
   let q2 = supabase.from("subscription_recurrences").select("tenant_id, pagarme_subscription_id").not("pagarme_subscription_id", "is", null);
@@ -39,11 +45,13 @@ Deno.serve(async (req) => {
     subsByTenant.get(r.tenant_id)!.add(String(r.pagarme_subscription_id));
   }
 
+  // ===== Seção: Calcula e grava o novo vencimento de cada empresa =====
   const out: any[] = [];
   for (const [tenantId, subs] of subsByTenant) {
     const { data: t } = await supabase.from("tenants").select("name, subscription_ends_at").eq("id", tenantId).maybeSingle();
     let best: Date | null = null;
     const detalhes: any[] = [];
+    // Consulta cada assinatura na Pagar.me e fica com a próxima cobrança mais distante entre as ativas
     for (const sid of subs) {
       const r = await fetch(`https://api.pagar.me/core/v5/subscriptions/${sid}`, { headers: { Authorization: "Basic " + btoa(`${apiKey}:`) } });
       const s = r.ok ? await r.json().catch(() => null) : null;
@@ -53,6 +61,7 @@ Deno.serve(async (req) => {
     }
     const atual = t?.subscription_ends_at ? new Date(t.subscription_ends_at) : null;
     if (!best) { out.push({ empresa: t?.name, tenantId, atual: atual?.toISOString() ?? null, novo: null, motivo: "sem assinatura ativa na Pagar.me", detalhes }); continue; }
+    // Só grava se a diferença for maior que 1 hora (e não for simulação)
     const novo = new Date(best.getTime() + TOLERANCIA_DIAS * 864e5);
     const muda = !atual || Math.abs(novo.getTime() - atual.getTime()) > 60 * 60 * 1000;
     if (muda && !dry) {

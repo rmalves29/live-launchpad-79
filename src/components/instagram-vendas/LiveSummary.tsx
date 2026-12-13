@@ -1,3 +1,12 @@
+/**
+ * LiveSummary — blocos de resumo de uma live (ou post/período) do painel Vendas pelo Instagram.
+ *
+ * O que faz: só desenha, a partir de um Summary já calculado (função summarize em ./data):
+ * números do topo (SummaryKpis), mais comentados (TopCommented), top clientes (TopClients),
+ * tabela de produtos comentados com estoque (ProductsTable) e o resumo completo (LiveSummary).
+ *
+ * Quem usa: LiveTab, ReportsTab e outras abas do painel src/pages/instagram/Index.tsx.
+ */
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { StatCard } from '@/components/ui/stat-card';
@@ -6,6 +15,7 @@ import { MessageCircle, Hash, ShoppingBag, DollarSign, Users, Receipt, Package, 
 import type { Summary } from './data';
 import { money } from './data';
 
+/** Foto pequena do produto; sem foto, mostra o código num quadradinho colorido. */
 function Thumb({ src, code }: { src?: string | null; code: string }) {
   return src ? (
     <img src={src} alt="" className="h-11 w-11 rounded-lg object-cover border" loading="lazy" />
@@ -16,6 +26,7 @@ function Thumb({ src, code }: { src?: string | null; code: string }) {
   );
 }
 
+/** Cartões de números: comentários, com código, pedidos, faturado, clientes e ticket médio. */
 export function SummaryKpis({ s }: { s: Summary }) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -30,6 +41,7 @@ export function SummaryKpis({ s }: { s: Summary }) {
   );
 }
 
+/** Os 10 códigos mais comentados, com barra proporcional. */
 export function TopCommented({ s }: { s: Summary }) {
   const top = s.products.slice(0, 10);
   const max = Math.max(1, ...top.map((p) => p.comments));
@@ -54,6 +66,7 @@ export function TopCommented({ s }: { s: Summary }) {
   );
 }
 
+/** Clientes que mais compraram (por valor), até "limit" (padrão 8). */
 export function TopClients({ s, limit = 8 }: { s: Summary; limit?: number }) {
   return (
     <Card className="h-full">
@@ -72,6 +85,7 @@ export function TopClients({ s, limit = 8 }: { s: Summary; limit?: number }) {
   );
 }
 
+/** Tabela de todos os produtos comentados: comentários, compradoras, vendidas, faturado e estoque. */
 export function ProductsTable({ s }: { s: Summary }) {
   return (
     <Card>

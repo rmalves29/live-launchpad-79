@@ -1,10 +1,22 @@
+/**
+ * OrderKpis — cartões de números de uma live calculados a partir dos PEDIDOS reais do Instagram.
+ *
+ * O que faz: busca os pedidos da loja (tipos INSTAGRAM_*) criados entre 5 min antes do início da live e 6 h
+ * depois do último comentário, ignora cancelados e mostra pedidos, pagos, valor vendido, valor pago, clientes
+ * e ticket médio (o nº de códigos vem pronto por props).
+ *
+ * Quem usa: LiveTab (e outras abas do painel Vendas pelo Instagram).
+ * Banco: tabela orders (só leitura, até 5000 linhas).
+ */
 import { useEffect, useState } from 'react';
 import { StatCard } from '@/components/ui/stat-card';
 import { Hash, ShoppingBag, DollarSign, Wallet, Users, Receipt, CheckCircle2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { money } from './data';
 
+/** Cliente do Supabase sem tipagem (as tabelas usadas aqui não estão nos tipos gerados). */
 const db = supabase as any;
+/** Tipos de pedido que vêm do Instagram. */
 const IG_TYPES = ['INSTAGRAM_COMMENT', 'INSTAGRAM_LIVE', 'INSTAGRAM_LIVE_MANYCHAT'];
 
 /** Cards da live a partir dos PEDIDOS reais do Instagram no período (não do comentário). */
@@ -22,6 +34,7 @@ export function OrderKpis({ tenantId, codes, from, to }: { tenantId: string; cod
         .select('id, total_amount, is_paid, is_cancelled, customer_phone, customer_name')
         .eq('tenant_id', tenantId).in('event_type', IG_TYPES)
         .gte('created_at', start).lte('created_at', end).limit(5000);
+            // Clientes únicas pelo telefone (ou nome/@), sem diferenciar maiúsculas
       const rows = (data || []).filter((o: any) => !o.is_cancelled);
       const clients = new Set(rows.map((o: any) => String(o.customer_phone || o.customer_name || o.id).replace(/^@/, '').toLowerCase()));
       if (alive) setK({

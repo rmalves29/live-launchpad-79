@@ -3,6 +3,11 @@
  * Acesso por link secreto. A afiliada escolhe os produtos da vitrine dela, vê o link, as vendas e a comissão e, se o lojista
  * liberou, dispara oferta relâmpago, cria cupons e define frete grátis. Tudo passa pela função `affiliate-portal`, que confere
  * permissões e limites no servidor.
+ *
+ * Quem usa: rota pública "/t/:slug/afiliada/:token" do App.tsx (sem login; o token do link identifica a afiliada).
+ * Ações enviadas à edge function `affiliate-portal` (campo "action"): get, save_products, start_flash,
+ * end_flash, create_coupon, toggle_coupon, set_free_ship e set_pix.
+ * O link de divulgação da afiliada é LIVE_SHOP_PUBLIC_BASE + /t/:slug/live/a/:codigo (página LiveShop).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
@@ -16,7 +21,10 @@ import { toast } from 'sonner';
 import { Copy, Loader2, Lock, Package, Search, X, Zap } from 'lucide-react';
 import { LIVE_SHOP_PUBLIC_BASE } from '@/lib/live-shop';
 
+// ===== Seção: Tipos dos dados devolvidos pela função affiliate-portal =====
+/** Produto que a loja liberou para afiliadas (o "pool" de onde ela escolhe a vitrine). */
 type PoolItem = { id: number; code: string | null; name: string; image_url: string | null; price: number; promotional_price: number | null; stock: number; variations: number };
+/** Tudo que a ação "get" devolve: afiliada e permissões/limites, loja, produtos, cupons, ofertas, resumo e pedidos. */
 type Portal = {
   ok: true;
   affiliate: {
@@ -36,21 +44,28 @@ type Portal = {
   now: string;
 };
 
+// ===== Seção: Constantes e funções auxiliares =====
+// Opções de "produtos por página"
 const PAGE_SIZES = [25, 50, 100];
+// money: formata em R$ | num: converte "1.234,56" em número (NaN se inválido)
+// norm: tira acentos e põe em minúsculas (para a busca) | hms: segundos em "HH:MM:SS"
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const num = (v: string) => { const x = Number(String(v).replace(/\./g, '').replace(',', '.')); return Number.isFinite(x) ? x : NaN; };
 const norm = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const hms = (s: number) => { const x = Math.max(0, s); return [Math.floor(x / 3600), Math.floor((x % 3600) / 60), x % 60].map((n) => String(n).padStart(2, '0')).join(':'); };
+// Rótulo e cor do selo de cada status de venda da afiliada
 const STATUS: Record<string, [string, 'default' | 'secondary' | 'outline']> = {
   aguardando: ['Aguardando pagamento', 'outline'], confirmado: ['Confirmada', 'default'], comissao_paga: ['Comissão paga', 'default'], cancelado: ['Cancelado', 'secondary'],
 };
 
+/** Chama a edge function "affiliate-portal" com a ação e o token; devolve a resposta (lança erro só em falha de conexão). */
 async function api(token: string, action: string, extra: Record<string, unknown> = {}) {
   const { data, error } = await supabase.functions.invoke('affiliate-portal', { body: { action, token, ...extra } });
   if (error) throw new Error(error.message || 'Falha de conexão');
   return data as any;
 }
 
+/** Bloco visual com título, dica opcional, algo à direita (ex.: selo) e o conteúdo. */
 function Section({ title, hint, children, right }: { title: string; hint?: string; children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <section className="rounded-xl border bg-card p-4 space-y-3">
@@ -66,11 +81,14 @@ function Section({ title, hint, children, right }: { title: string; hint?: strin
   );
 }
 
+/** Aviso de recurso bloqueado (quando o lojista não liberou aquela função para a afiliada). */
 const Locked = ({ text }: { text: string }) => (
   <div className="flex items-center gap-2 rounded-xl border border-dashed p-3 text-sm text-muted-foreground"><Lock className="h-4 w-4" />{text}</div>
 );
 
+/** Página da afiliada. */
 export default function AffiliatePortal() {
+  // ===== Seção: Estado da página =====
   const { token = '' } = useParams<{ slug: string; token: string }>();
   const [data, setData] = useState<Portal | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +116,11 @@ export default function AffiliatePortal() {
   const [pix, setPix] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
+  // ===== Seção: Carregamento e relógio =====
+  /**
+   * Carrega tudo da afiliada pela ação "get". Guarda a diferença entre o relógio do servidor e o do aparelho
+   * (clock) para a contagem regressiva das ofertas não depender da hora do celular.
+   */
   const load = useCallback(async () => {
     try {
       const r = await api(token, 'get');
@@ -113,16 +136,20 @@ export default function AffiliatePortal() {
       setLoading(false);
     }
   }, [token]);
+  // Carrega ao abrir, atualiza o relógio a cada segundo e volta para a página 1 ao mudar busca/filtro
   useEffect(() => { load(); }, [load]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => { setPage(0); }, [search, filter, pageSize]);
 
+  // ===== Seção: Vitrine (seleção, ordem, busca e paginação) =====
+  // ids salvos no servidor (na ordem) e ids atuais (com alterações ainda não salvas); dirty = tem mudança pendente
   const savedIds = useMemo(() => (data ? [...data.selected].sort((a, b) => a.position - b.position).map((r) => r.product_id) : []), [data]);
   const ids = chosen ?? savedIds;
   const idSet = useMemo(() => new Set(ids), [ids]);
   const dirty = chosen !== null && JSON.stringify(chosen) !== JSON.stringify(savedIds);
   const byId = useMemo(() => new Map((data?.pool || []).map((p) => [p.id, p])), [data]);
 
+  // Lista visível: só os da vitrine ou todos, filtrada pela busca (todas as palavras precisam aparecer)
   const visible = useMemo(() => {
     if (!data) return [] as PoolItem[];
     const words = norm(search).split(/\s+/).filter(Boolean);
@@ -132,17 +159,21 @@ export default function AffiliatePortal() {
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(page, pages - 1);
   const pageRows = visible.slice(safePage * pageSize, safePage * pageSize + pageSize);
+  // A ordem só pode ser trocada vendo "Na minha vitrine" e sem busca
   const canOrder = filter === 'in' && !search.trim();
 
+  /** Marca/desmarca um produto na vitrine (só no rascunho local até salvar). */
   const toggle = (id: number, on: boolean) => setChosen((prev) => {
     const cur = prev ?? savedIds;
     return on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id);
   });
+  /** Move um produto para a posição desejada (1 = primeiro). */
   const move = (id: number, want: number) => setChosen((prev) => {
     const cur = (prev ?? savedIds).filter((x) => x !== id);
     cur.splice(Math.max(0, Math.min(cur.length, want - 1)), 0, id);
     return cur;
   });
+  /** Aplica a posição digitada no campo quando ele perde o foco (ignora valor inválido ou igual ao atual). */
   const commitPos = (id: number, rank: number) => {
     const raw = pos.get(id);
     setPos((p) => { const n = new Map(p); n.delete(id); return n; });
@@ -151,6 +182,11 @@ export default function AffiliatePortal() {
     if (Number.isFinite(want) && want >= 1 && want !== rank) move(id, want);
   };
 
+  // ===== Seção: Ações enviadas ao servidor =====
+  /**
+   * Executa uma ação da afiliada: marca o botão como ocupado, mostra sucesso/erro,
+   * roda o "after" (ex.: limpar o campo) e recarrega tudo. Devolve true se deu certo.
+   */
   async function run(label: string, fn: () => Promise<any>, okMsg: string, after?: () => void) {
     setBusy(label);
     try {
@@ -168,6 +204,7 @@ export default function AffiliatePortal() {
     }
   }
 
+  /** Salva a lista e a ordem dos produtos da vitrine (ação "save_products"). */
   async function saveProducts() {
     setSaving(true);
     try {
@@ -183,6 +220,8 @@ export default function AffiliatePortal() {
     }
   }
 
+  // ===== Seção: Tela =====
+  // Carregando ou link inválido/desativado
   if (loading) return <div className="mx-auto max-w-3xl space-y-3 p-4"><Skeleton className="h-16 w-full" /><Skeleton className="h-40 w-full" /><Skeleton className="h-64 w-full" /></div>;
   if (error || !data) {
     return (
@@ -194,6 +233,7 @@ export default function AffiliatePortal() {
     );
   }
 
+  // Dados usados na tela: afiliada, link de divulgação e produtos já escolhidos (na ordem)
   const a = data.affiliate;
   const shopUrl = `${LIVE_SHOP_PUBLIC_BASE}/t/${data.tenant.slug}/live/a/${a.code}`;
   const selectedProducts = ids.map((id) => byId.get(id)).filter(Boolean) as PoolItem[];
@@ -201,6 +241,7 @@ export default function AffiliatePortal() {
   return (
     <div className="min-h-screen bg-muted/30">
       <div className="mx-auto max-w-3xl space-y-4 p-4 pb-24">
+        {/* Cabeçalho: logo da loja, saudação e comissão */}
         <header className="flex items-center gap-3">
           {data.tenant.logo_url
             ? <img src={data.tenant.logo_url} alt="" className="h-11 w-11 rounded-full object-cover" />
@@ -212,6 +253,7 @@ export default function AffiliatePortal() {
           <Badge variant="secondary">{ids.length} na sua vitrine</Badge>
         </header>
 
+        {/* Link de divulgação com botão de copiar */}
         <Section title="Seu link para divulgar" hint="É a sua vitrine: só aparecem os produtos que você marcar abaixo.">
           <div className="flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 break-all rounded bg-muted px-2 py-1.5 text-xs">{shopUrl}</code>
@@ -219,6 +261,7 @@ export default function AffiliatePortal() {
           </div>
         </Section>
 
+        {/* Resumo financeiro: vendas e comissão do mês, a receber e já recebido */}
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
           {[
             ['Vendas no mês', money(data.summary.sales_month), ''],
@@ -233,6 +276,7 @@ export default function AffiliatePortal() {
           ))}
         </div>
 
+        {/* Vitrine: escolher produtos, ordem, busca e paginação */}
         <Section
           title="Produtos da minha vitrine"
           hint="Marque o que quer vender e defina a ordem. Preço e estoque são da loja. Clique em Salvar para o seu link mostrar a mudança."
@@ -304,12 +348,14 @@ export default function AffiliatePortal() {
               <Button size="sm" variant="outline" disabled={safePage + 1 >= pages} onClick={() => setPage(safePage + 1)}>Próxima</Button>
             </div>
           </div>
+          {/* Salvar ou descartar as mudanças da vitrine */}
           <div className="flex justify-end gap-2">
             <Button variant="outline" disabled={!dirty || saving} onClick={() => setChosen(null)}>Descartar</Button>
             <Button disabled={!dirty || saving} onClick={saveProducts}>{saving ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Salvando…</> : 'Salvar minha vitrine'}</Button>
           </div>
         </Section>
 
+        {/* Oferta relâmpago (só se o lojista liberou): lista as ativas com contagem regressiva e cria nova */}
         {a.allow_flash ? (
           <Section title="Oferta relâmpago" hint={`Até ${a.flash_max_concurrent} por vez, duração de até ${a.flash_max_minutes} min e desconto de até ${a.flash_max_discount_pct}%. Vale só no seu link.`}>
             {data.flashes.map((f) => {
@@ -349,6 +395,7 @@ export default function AffiliatePortal() {
           </Section>
         ) : <Locked text="Oferta relâmpago: não liberada pelo lojista." />}
 
+        {/* Cupons da afiliada (só se o lojista liberou) */}
         {a.allow_coupons ? (
           <Section title="Meus cupons" hint={`Até ${a.coupon_max_active} ativos, desconto de até ${a.coupon_max_discount_pct}% e pedido mínimo de pelo menos ${money(a.coupon_min_order)}. Valem só no seu link.`}>
             {data.coupons.length > 0 && (
@@ -375,6 +422,7 @@ export default function AffiliatePortal() {
           </Section>
         ) : <Locked text="Cupons: não liberados pelo lojista." />}
 
+        {/* Frete grátis no link da afiliada (só se o lojista liberou) */}
         {a.allow_free_shipping ? (
           <Section title="Frete grátis" hint={`Frete grátis no seu link a partir de um valor de pedido que você escolhe (mínimo de ${money(a.ship_min_order)}).`}>
             <div className="flex flex-wrap items-end gap-2">
@@ -390,6 +438,7 @@ export default function AffiliatePortal() {
           </Section>
         ) : <Locked text="Frete grátis: não liberado pelo lojista." />}
 
+        {/* Vendas feitas pelo link (mostra no máximo 100) */}
         <Section title="Minhas vendas" hint="Aparecem pelo primeiro nome do cliente. A comissão é confirmada quando o pagamento é aprovado.">
           {data.orders.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">Ainda não há vendas pelo seu link. Divulgue o link acima.</p>
@@ -415,6 +464,7 @@ export default function AffiliatePortal() {
           )}
         </Section>
 
+        {/* Chave Pix para receber a comissão */}
         <Section title="Meu Pix" hint="A chave que o lojista usa para pagar a sua comissão.">
           <div className="flex flex-wrap items-end gap-2">
             <Input className="max-w-xs" value={pix} onChange={(e) => setPix(e.target.value)} placeholder="CPF, e-mail, telefone ou chave aleatória" aria-label="Chave Pix" />

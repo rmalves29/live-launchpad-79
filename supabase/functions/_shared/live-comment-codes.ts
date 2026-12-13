@@ -3,6 +3,9 @@
 //
 // Formatos aceitos: C76126x2, C76126 x2, 2xC76126, 2x C76126, C76126X2, C76126 (qtd 1),
 // variantes com "/" ou "-" (C370/24, C014-1, T002-01) e prefixo de 1 a 3 letras (C, T, P, SKU...).
+//
+// Quem usa: Edge Function zapi-webhook (mensagens do grupo de WhatsApp) e _shared/instagram-sales.ts (comentários do Instagram).
+// Não acessa banco: só lê texto.
 
 /**
  * Mensagens de DIVULGAÇÃO de produto (SendFlow) mencionam o código no texto informativo
@@ -13,6 +16,10 @@ export function isProductBroadcastMessage(messageText: string): boolean {
     && /(para\s+(comprar|adquirir)[^\n]{0,40}(digite|responda)|digite\s+apenas\s+o\s+c[oó]digo)/i.test(messageText);
 }
 
+/**
+ * Extrai todos os códigos de produto (com quantidade) de um texto.
+ * Devolve lista sem repetição: [{ code: "C123", qty: 2 }, ...]. Quantidade fica entre 1 e 99.
+ */
 export function extractProductEntries(messageText: string): Array<{ code: string; qty: number }> {
   const productEntries: Array<{ code: string; qty: number }> = [];
 

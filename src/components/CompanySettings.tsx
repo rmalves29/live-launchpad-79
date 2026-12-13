@@ -1,3 +1,8 @@
+/**
+ * CompanySettings — formulário "Dados da Empresa" (nome, CNPJ, e-mail, telefone e endereço).
+ * Lê e grava as colunas company_* da própria linha da empresa na tabela `tenants`.
+ * Esses dados são usados pelas integrações (Melhor Envio, Mercado Pago etc.), por exemplo como remetente.
+ */
 import { useState, useEffect } from 'react';
 import { useTenantContext } from '@/contexts/TenantContext';
 import { supabaseTenant } from '@/lib/supabase-tenant';
@@ -9,6 +14,7 @@ import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
 import { Building2, Save, Loader2 } from 'lucide-react';
 
+/** Campos do formulário; os nomes são iguais às colunas da tabela `tenants`. */
 interface CompanyData {
   company_name: string;
   company_document: string;
@@ -23,6 +29,7 @@ interface CompanyData {
   company_cep: string;
 }
 
+/** Componente do formulário. Não recebe props; usa a empresa atual (tenantId). */
 export const CompanySettings = () => {
   const { tenantId } = useTenantContext();
   const [loading, setLoading] = useState(true);
@@ -41,12 +48,15 @@ export const CompanySettings = () => {
     company_cep: '',
   });
 
+  // Carrega os dados quando a empresa atual é conhecida.
+  // ATENÇÃO: se não houver tenantId, loading nunca vira false e a tela fica girando para sempre.
   useEffect(() => {
     if (tenantId) {
       loadCompanyData();
     }
   }, [tenantId]);
 
+  /** Busca as colunas company_* da empresa e preenche o formulário (vazio quando não houver valor). */
   const loadCompanyData = async () => {
     try {
       const { data, error } = await supabaseTenant.raw
@@ -80,6 +90,7 @@ export const CompanySettings = () => {
     }
   };
 
+  /** Grava o formulário inteiro na linha da empresa em `tenants`. Não valida os campos marcados com *. */
   const handleSave = async () => {
     if (!tenantId) return;
 
@@ -101,6 +112,7 @@ export const CompanySettings = () => {
     }
   };
 
+  /** Atualiza um campo do formulário. */
   const handleInputChange = (field: keyof CompanyData, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
   };
@@ -125,6 +137,7 @@ export const CompanySettings = () => {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        {/* Identificação: nome e CNPJ */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-2">
             <Label htmlFor="company_name">Nome da Empresa *</Label>
@@ -147,6 +160,7 @@ export const CompanySettings = () => {
           </div>
         </div>
 
+        {/* Contato: e-mail e telefone */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-2">
             <Label htmlFor="company_email">E-mail *</Label>
@@ -172,6 +186,7 @@ export const CompanySettings = () => {
 
         <Separator />
 
+        {/* Endereço completo */}
         <div className="space-y-4">
           <h3 className="text-lg font-medium">Endereço</h3>
           
@@ -253,6 +268,7 @@ export const CompanySettings = () => {
           </div>
         </div>
 
+        {/* Botão salvar */}
         <div className="flex justify-end">
           <Button onClick={handleSave} disabled={saving}>
             {saving ? (

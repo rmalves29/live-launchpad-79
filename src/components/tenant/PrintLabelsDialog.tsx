@@ -1,3 +1,11 @@
+/**
+ * Janela "Imprimir Etiquetas" de produtos (aberta na tela de Produtos: pages/produtos/Index.tsx).
+ * - O usuário bipa/digita o código do produto (Enter) ou chega com produtos marcados na tabela; define a quantidade de cada.
+ * - Configura tamanho da etiqueta, colunas, espaços, margens, modo impressora térmica (Zebra) e giro de 180°.
+ * - A configuração fica salva no navegador (localStorage, chave `printLabelsConfig:{id da loja}`), não no banco.
+ * - Imprime abrindo uma nova janela com HTML próprio: nome, código de barras Code 128 (SVG gerado aqui) e código.
+ * Não acessa o banco: a lista de produtos vem do pai.
+ */
 import { useState, useRef, useEffect } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -9,6 +17,7 @@ import { useTenant } from '@/hooks/useTenant';
 import { toast } from 'sonner';
 
 
+/** Produto como vem da tela de Produtos. */
 interface Product {
   id: number;
   code: string;
@@ -17,11 +26,13 @@ interface Product {
   is_active: boolean;
 }
 
+/** Produto escolhido + quantas etiquetas imprimir dele. */
 interface LabelItem {
   product: Product;
   quantity: number;
 }
 
+/** Propriedades: aberto/fechado, lista de produtos da loja e ids já marcados na tabela. */
 interface PrintLabelsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -29,10 +40,12 @@ interface PrintLabelsDialogProps {
   preSelectedIds?: number[];
 }
 
+/** Diálogo de impressão de etiquetas. */
 export default function PrintLabelsDialog({ open, onOpenChange, products, preSelectedIds }: PrintLabelsDialogProps) {
   const { tenant } = useTenant();
   const storageKey = tenant?.id ? `printLabelsConfig:${tenant.id}` : null;
 
+  // ===== Seção: Configuração da etiqueta (medidas em mm) =====
   const [labelWidth, setLabelWidth] = useState(33);
   const [labelHeight, setLabelHeight] = useState(18);
   const [columns, setColumns] = useState(3);
@@ -65,6 +78,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
     } catch {}
   }, [storageKey]);
 
+  /** Salva a configuração atual no navegador para esta loja. */
   const saveConfig = () => {
     if (!storageKey) {
       toast.error('Tenant não identificado');
@@ -75,6 +89,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
     }));
     toast.success('Configuração de etiqueta salva para esta empresa');
   };
+  // ===== Seção: Lista de etiquetas a imprimir =====
   const [items, setItems] = useState<LabelItem[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -102,6 +117,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
     }
   }, [open]);
 
+  /** Enter no campo de código: acha o produto (aceita com ou sem "C" no início); se já estiver na lista soma 1, senão adiciona. Código não encontrado só limpa o campo. */
   const handleCodeSubmit = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter' || !codeInput.trim()) return;
     e.preventDefault();
@@ -132,6 +148,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
     setCodeInput('');
   };
 
+  /** Soma/subtrai quantidade (mínimo 1). */
   const updateQuantity = (productId: number, delta: number) => {
     setItems(prev => prev.map(item =>
       item.product.id === productId
@@ -140,6 +157,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
     ));
   };
 
+  /** Define a quantidade digitada (mínimo 1). */
   const setQuantity = (productId: number, qty: number) => {
     setItems(prev => prev.map(item =>
       item.product.id === productId
@@ -148,22 +166,27 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
     ));
   };
 
+  /** Remove o produto da lista. */
   const removeItem = (productId: number) => {
     setItems(prev => prev.filter(i => i.product.id !== productId));
   };
 
   const totalLabels = items.reduce((sum, i) => sum + i.quantity, 0);
 
+  // ===== Seção: Impressão =====
+  /** Monta o HTML das etiquetas e abre a janela de impressão (que imprime e fecha sozinha). */
   const handlePrint = () => {
     if (items.length === 0) return;
 
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 
+    // Repete cada produto pela quantidade pedida (uma etiqueta por unidade)
     const allLabels = items.flatMap(({ product, quantity }) =>
       Array.from({ length: quantity }, () => product)
     );
 
+    // HTML de uma etiqueta: nome, código de barras e código em texto
     const renderLabel = (product: Product) => {
       const barcodeHtml = generateCode128SVG(product.code);
       return `
@@ -175,6 +198,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
       `;
     };
 
+    // Térmica: cada "página" tem o tamanho exato de colunas x linhas de etiquetas; senão, tudo numa página com margens
     let bodyHtml = '';
     let pageCss = '';
 
@@ -194,6 +218,7 @@ export default function PrintLabelsDialog({ open, onOpenChange, products, preSel
       bodyHtml = `<div class="page">${allLabels.map(renderLabel).join('')}</div>`;
     }
 
+    // Escreve o documento na nova janela (CSS com as medidas escolhidas; o script chama a impressão ao carregar)
     printWindow.document.write(`<!DOCTYPE html>
 <html>
 <head>
@@ -272,6 +297,7 @@ ${bodyHtml}
     printWindow.document.close();
   };
 
+  // ===== Seção: Tela =====
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
@@ -417,6 +443,7 @@ ${bodyHtml}
           </div>
         </div>
 
+        {/* Botões: salvar configuração, cancelar e imprimir */}
         <DialogFooter className="gap-2 sm:gap-2">
           <Button variant="outline" onClick={saveConfig}>
             <Save className="h-4 w-4 mr-2" />
@@ -433,10 +460,16 @@ ${bodyHtml}
   );
 }
 
+// ===== Seção: Funções auxiliares =====
+/** Escapa caracteres especiais de HTML (& < > ") para o nome/código não quebrar o HTML impresso. */
 function escapeHtml(str: string) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/**
+ * Gera o código de barras Code 128 (conjunto B) como SVG a partir do texto.
+ * Tabela de barras -> start B (104) + caracteres + dígito verificador (soma ponderada % 103) + stop (106).
+ */
 function generateCode128SVG(text: string): string {
   const CODE128B: number[][] = [
     [2,1,2,2,2,2],[2,2,2,1,2,2],[2,2,2,2,2,1],[1,2,1,2,2,3],[1,2,1,3,2,2],
@@ -469,8 +502,10 @@ function generateCode128SVG(text: string): string {
   const codes: number[] = [START_B];
   let checksum = START_B;
 
+  // Converte cada caractere em código (ASCII - 32); caracteres fora da faixa são ignorados
   for (let i = 0; i < text.length; i++) {
     const charCode = text.charCodeAt(i) - 32;
+    // ATENÇÃO: o caractere ignorado ainda conta na posição (i + 1) do dígito verificador, então um código com acento/caractere especial gera código de barras com verificador errado.
     if (charCode < 0 || charCode > 95) continue;
     codes.push(charCode);
     checksum += charCode * (i + 1);
@@ -479,6 +514,7 @@ function generateCode128SVG(text: string): string {
   codes.push(checksum % 103);
   codes.push(STOP);
 
+  // Transforma os códigos em larguras de barras/espaços e desenha só as barras (posições pares) no SVG
   const bars: number[] = [];
   for (const code of codes) {
     const pattern = CODE128B[code];

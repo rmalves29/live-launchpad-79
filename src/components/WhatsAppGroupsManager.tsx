@@ -1,3 +1,10 @@
+/**
+ * WhatsAppGroupsManager — cartão "Grupos do WhatsApp" das Configurações.
+ * Quem usa: src/pages/config/Index.tsx.
+ * Define quais grupos de WhatsApp aparecem no relatório de vendas por grupo (só os cadastrados aqui + "Pedido Manual").
+ * Banco: tabela `whatsapp_allowed_groups` (cadastro) e `orders.whatsapp_group_name` (sugestões).
+ * Também pede a lista de grupos à Edge Function `zapi-proxy` (ação "list-groups") para sugerir nomes.
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,6 +16,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useTenant } from '@/hooks/useTenant';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Um grupo permitido no relatório (linha de whatsapp_allowed_groups). */
 interface AllowedGroup {
   id: string;
   tenant_id: string;
@@ -17,6 +25,7 @@ interface AllowedGroup {
   created_at: string;
 }
 
+/** Cartão de gerenciamento dos grupos permitidos. */
 export function WhatsAppGroupsManager() {
   const { toast } = useToast();
   const { tenant } = useTenant();
@@ -27,6 +36,7 @@ export function WhatsAppGroupsManager() {
   const [suggestedGroups, setSuggestedGroups] = useState<string[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
 
+  // Ao abrir (ou trocar de loja), carrega os grupos cadastrados e as sugestões.
   useEffect(() => {
     if (tenant?.id) {
       loadGroups();
@@ -34,6 +44,7 @@ export function WhatsAppGroupsManager() {
     }
   }, [tenant?.id]);
 
+  /** Lê os grupos cadastrados da loja; se a tabela ainda não existe no banco (erro 42P01), mostra lista vazia sem erro. */
   const loadGroups = async () => {
     if (!tenant?.id) return;
     
@@ -66,6 +77,10 @@ export function WhatsAppGroupsManager() {
     }
   };
 
+  /**
+   * Monta as sugestões: nomes de grupo vindos dos pedidos (só os que parecem grupo: "VIP", "#", "GRUPO"...)
+   * + grupos da conexão do WhatsApp, tirando os que já estão cadastrados.
+   */
   const loadSuggestions = async () => {
     if (!tenant?.id) return;
     
@@ -130,6 +145,7 @@ export function WhatsAppGroupsManager() {
     }
   };
 
+  /** Cadastra um grupo como ativo; se já existe (erro 23505 = duplicado), só avisa. */
   const addGroup = async (groupName: string) => {
     if (!tenant?.id || !groupName.trim()) return;
 
@@ -175,6 +191,7 @@ export function WhatsAppGroupsManager() {
     }
   };
 
+  /** Liga/desliga um grupo (ativo/inativo) sem apagar. */
   const toggleGroup = async (group: AllowedGroup) => {
     try {
       const { error } = await supabaseTenant.raw
@@ -203,6 +220,7 @@ export function WhatsAppGroupsManager() {
     }
   };
 
+  /** Remove o grupo (depois de confirmar) e devolve o nome para a lista de sugestões. */
   const deleteGroup = async (group: AllowedGroup) => {
     if (!confirm(`Remover "${group.group_name}" da lista de grupos permitidos?`)) return;
 
@@ -234,6 +252,7 @@ export function WhatsAppGroupsManager() {
     }
   };
 
+  // Enquanto carrega, mostra só o cartão com o ícone girando.
   if (loading) {
     return (
       <Card>
@@ -389,6 +408,7 @@ export function WhatsAppGroupsManager() {
           )}
         </div>
 
+        {/* Dica explicando o efeito no relatório */}
         <div className="text-xs text-muted-foreground bg-muted/30 p-3 rounded-lg">
           <strong>💡 Dica:</strong> O relatório de Grupos de WhatsApp só mostrará vendas 
           dos grupos cadastrados aqui + "Pedido Manual". Grupos de outros tenants 

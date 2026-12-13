@@ -2,6 +2,17 @@
  * Componente de integração com Bling ERP
  * Permite configurar credenciais, autorizar via OAuth2 e selecionar módulos para sincronização
  */
+/*
+ * Detalhes para quem for mexer:
+ * - Usado por: TenantIntegrationsPage.tsx (aba Bling da tela de Integrações da loja).
+ * - Tabela do banco: `integration_bling` (uma linha por loja/tenant: credenciais, tokens, loja e depósito do Bling, módulos ligados).
+ * - Edge Functions chamadas: `bling-oauth` (actions app_info, status, authorize, authorize_cartzy, refresh),
+ *   `bling-list-stores` (lojas/canais de venda do Bling) e `bling-deposits` (listar e criar depósitos).
+ * - Duas formas de conectar: "um clique" com o aplicativo do Cartzy (app_mode = 'cartzy') ou aplicativo próprio da loja
+ *   (Client ID + Client Secret digitados aqui). A volta do OAuth chega com ?bling=success|error na URL.
+ * - Painéis filhos (só aparecem com o Bling autorizado): importar produtos, sincronizar pedidos, sincronizar produtos,
+ *   saúde do estoque, dados fiscais, formas de pagamento e atualização de endereços em massa.
+ */
 
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -42,10 +53,13 @@ import {
   AlertTriangle
 } from 'lucide-react';
 
+// ===== Seção: Tipos =====
+/** Propriedades do componente: id da loja (tenant). */
 interface BlingIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela `integration_bling` como vem do banco. */
 interface BlingIntegrationData {
   id: string;
   tenant_id: string;
@@ -73,12 +87,14 @@ interface BlingIntegrationData {
   updated_at: string;
 }
 
+/** Loja/canal de venda cadastrado no Bling (lista para vincular as vendas do Cartzy). */
 interface BlingStore {
   id: number;
   descricao: string;
   tipo: string;
 }
 
+/** Depósito de estoque do Bling. `desconsiderarSaldo` = depósito que não conta saldo (não pode ser escolhido). */
 interface BlingDeposit {
   id: number;
   descricao: string;
@@ -86,6 +102,7 @@ interface BlingDeposit {
   desconsiderarSaldo: boolean;
 }
 
+/** Resposta da action `status` da função `bling-oauth`: se está autorizado, ativo e se o token expirou. */
 interface OAuthStatus {
   authorized: boolean;
   is_active: boolean;
@@ -93,6 +110,8 @@ interface OAuthStatus {
   expires_at: string | null;
 }
 
+// ===== Seção: Módulos de sincronização (chaves iguais às colunas sync_* de integration_bling) =====
+/** Lista dos módulos que a loja pode ligar/desligar na tela (cada um vira um Switch). */
 const SYNC_MODULES = [
   {
     key: 'sync_orders',
@@ -138,7 +157,13 @@ const SYNC_MODULES = [
   },
 ] as const;
 
+// ===== Seção: Componente principal =====
+/**
+ * Tela completa da integração com o Bling. Recebe o tenantId e monta os cartões de status, conexão,
+ * credenciais, OAuth, loja/depósito, módulos e os painéis de sincronização.
+ */
 export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
+  // Estado do formulário (credenciais, loja e depósito escolhidos, módulos ligados).
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const [clientId, setClientId] = useState('');
@@ -161,6 +186,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     sync_logistics: true,
   });
 
+  // ===== Seção: Carregamento de dados (queries) =====
   // Verificar resultado do callback OAuth
   useEffect(() => {
     const blingResult = searchParams.get('bling');
@@ -213,6 +239,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     enabled: !!tenantId,
   });
 
+  // Pergunta à função `bling-oauth` (action app_info) se o aplicativo do Cartzy está disponível; cache de 5 minutos.
   // Conexão com um clique: o aplicativo do Cartzy no Bling está configurado?
   const { data: appInfo } = useQuery({
     queryKey: ['bling-app-info', tenantId],
@@ -233,6 +260,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     staleTime: 5 * 60_000,
   });
 
+  // Só consulta depois que a linha da integração existir; repete a cada 30 segundos para o selo de status ficar atualizado.
   // Verificar status OAuth
   const { data: oauthStatus, isLoading: statusLoading } = useQuery({
     queryKey: ['bling-oauth-status', tenantId],
@@ -262,6 +290,8 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     refetchInterval: 30000, // Verificar a cada 30 segundos
   });
 
+  // Lista as lojas (canais de venda) do Bling pela função `bling-list-stores`; só roda com token e integração ativa.
+  // ATENÇÃO: esta chamada não envia o token de login (Authorization), diferente das outras chamadas desta tela.
   // Query para buscar lojas do Bling
   const { data: blingStores, isLoading: storesLoading, refetch: refetchStores } = useQuery({
     queryKey: ['bling-stores', tenantId],
@@ -301,6 +331,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     retry: false,
   });
 
+  // ===== Seção: Ações (mutations) =====
   // Cria um depósito novo no Bling e já seleciona
   const createDepositMutation = useMutation({
     mutationFn: async (name: string) => {
@@ -320,6 +351,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     onError: (e: any) => toast.error(e?.message || 'Erro ao criar depósito'),
   });
 
+  // Salva credenciais, módulos, loja e depósito em `integration_bling`: update se já existe a linha, insert se é a primeira vez.
   // Mutation para salvar/atualizar credenciais
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -364,6 +396,8 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     },
   });
 
+  // Pede à função `bling-oauth` a URL de autorização ('authorize_cartzy' = aplicativo do Cartzy; 'authorize' = aplicativo próprio)
+  // e redireciona o navegador para o Bling. Sem `mode`, usa o app_mode já salvo na integração.
   // Mutation para iniciar OAuth
   const authorizeMutation = useMutation({
     mutationFn: async (mode?: 'cartzy' | 'proprio') => {
@@ -402,6 +436,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     },
   });
 
+  // Pede à função `bling-oauth` (action refresh) um token novo usando o refresh_token guardado.
   // Mutation para renovar token
   const refreshMutation = useMutation({
     mutationFn: async () => {
@@ -434,6 +469,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     },
   });
 
+  // Liga/desliga a integração (coluna is_active).
   // Mutation para ativar/desativar integração (DEVE estar antes de qualquer return condicional)
   const toggleActiveMutation = useMutation({
     mutationFn: async (newActive: boolean) => {
@@ -456,6 +492,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
     },
   });
 
+  // ===== Seção: Valores calculados para a tela =====
   // Toggle módulo
   const toggleModule = (key: string) => {
     setModules(prev => ({ ...prev, [key]: !prev[key] }));
@@ -464,6 +501,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
   // Contagem de módulos ativos
   const activeModulesCount = Object.values(modules).filter(Boolean).length;
 
+  // `usesCartzyApp` = loja conectada pelo aplicativo do Cartzy (não precisa de Client ID/Secret).
   // Verificar se as credenciais estão preenchidas
   const usesCartzyApp = integration?.app_mode === 'cartzy';
   const cartzyAppAvailable = !!appInfo?.cartzy_app_available;
@@ -471,6 +509,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
   const isAuthorized = oauthStatus?.authorized;
   const isExpired = oauthStatus?.is_expired;
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-32">
@@ -835,6 +874,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
+            {/* Seletor da loja (canal de venda) do Bling */}
             <div className="space-y-2">
               <Label htmlFor="bling_store">Loja (canal de venda)</Label>
               <div className="flex gap-2">
@@ -861,6 +901,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
               </div>
             </div>
 
+            {/* Seletor do depósito do estoque + criação de depósito novo */}
             <div className="space-y-2">
               <Label htmlFor="bling_deposit">Depósito do estoque</Label>
               <div className="flex gap-2">
@@ -907,6 +948,7 @@ export default function BlingIntegration({ tenantId }: BlingIntegrationProps) {
             </div>
 
 
+            {/* Resumo da loja e do depósito escolhidos */}
             {(storeName && storeId) || (depositName && depositId) ? (
               <Alert className="border-green-500 bg-green-50 dark:bg-green-950">
                 <CheckCircle2 className="h-4 w-4 text-green-600" />

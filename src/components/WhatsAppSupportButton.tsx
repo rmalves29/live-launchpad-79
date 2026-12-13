@@ -1,3 +1,9 @@
+/**
+ * WhatsAppSupportButton — botão flutuante "Central de Atendimento" (canto inferior direito).
+ * Quem usa: src/App.tsx (carregado sob demanda e mostrado nas telas do sistema).
+ * Menu com 3 departamentos: Suporte Técnico (chat com IA pela Edge Function `support-chat`, só logado),
+ * Financeiro e Vendas (abrem o WhatsApp num link wa.me).
+ */
 import { useState, useRef, useEffect } from 'react';
 import { MessageCircle, X, Send, Bot, User, AlertCircle, Headphones, DollarSign, ShoppingBag, LogIn } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,6 +15,7 @@ import ReactMarkdown from 'react-markdown';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useTenant } from '@/hooks/useTenant';
 
+/** Uma mensagem do chat (do usuário ou do assistente). */
 interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -16,13 +23,17 @@ interface Message {
   timestamp: Date;
 }
 
+/** Tela atual dentro da janela: menu de departamentos ou um departamento. */
 type Department = 'menu' | 'support' | 'financial' | 'sales';
 
+// Números de WhatsApp para onde Financeiro e Vendas são mandados.
+// ATENÇÃO: os dois números são fictícios ("5511999999999"); os botões Financeiro e Vendas abrem uma conversa com número inválido.
 const WHATSAPP_NUMBERS = {
   financial: '5511999999999', // Número do financeiro
   sales: '5511999999999', // Número de vendas
 };
 
+/** Botão flutuante + janela de atendimento. */
 export function WhatsAppSupportButton() {
   const [isOpen, setIsOpen] = useState(false);
   const [department, setDepartment] = useState<Department>('menu');
@@ -35,12 +46,14 @@ export function WhatsAppSupportButton() {
   const isMobile = useIsMobile();
   const { tenant } = useTenant();
 
+  // Rola o chat até a última mensagem sempre que chega mensagem nova.
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages]);
 
+  /** Fecha a janela e, depois da animação, volta tudo ao início (menu, conversa vazia). */
   const handleClose = () => {
     setIsOpen(false);
     // Reset ao fechar
@@ -52,6 +65,7 @@ export function WhatsAppSupportButton() {
     }, 300);
   };
 
+  /** Escolha de departamento: Financeiro/Vendas abrem o WhatsApp; Suporte abre o chat (ou pede login). */
   const handleDepartmentSelect = (dept: Department) => {
     if (dept === 'financial' || dept === 'sales') {
       // Redirecionar para WhatsApp
@@ -78,6 +92,7 @@ export function WhatsAppSupportButton() {
     }
   };
 
+  /** Envia a pergunta ao `support-chat` (IA); guarda o id da conversa e avisa se foi passada a um atendente humano. */
   const sendMessage = async () => {
     if (!input.trim() || isLoading || !tenant) return;
 
@@ -121,6 +136,7 @@ export function WhatsAppSupportButton() {
 
       setMessages(prev => [...prev, assistantMessage]);
 
+    // Se falhar: tira a mensagem da lista e devolve o texto ao campo para tentar de novo.
     } catch (error: any) {
       console.error('Support chat error:', error);
       toast.error('Erro ao enviar mensagem. Tente novamente.');
@@ -131,6 +147,7 @@ export function WhatsAppSupportButton() {
     }
   };
 
+  // Enter envia; Shift+Enter não envia.
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -138,6 +155,7 @@ export function WhatsAppSupportButton() {
     }
   };
 
+  /** Tela do menu com os 3 departamentos. */
   const renderMenu = () => (
     <div className="flex-1 flex flex-col items-center justify-center p-6 gap-4">
       <h3 className="text-lg font-semibold text-foreground mb-2">Como podemos ajudar?</h3>
@@ -189,6 +207,7 @@ export function WhatsAppSupportButton() {
     </div>
   );
 
+  /** Tela que pede login para usar o suporte técnico. */
   const renderLoginRequired = () => (
     <div className="flex-1 flex flex-col items-center justify-center p-6 gap-4">
       <div className="w-16 h-16 rounded-full bg-yellow-500/10 flex items-center justify-center">
@@ -218,6 +237,7 @@ export function WhatsAppSupportButton() {
     </div>
   );
 
+  /** Tela do chat com a IA (mensagens, "digitando...", aviso de atendente humano e campo de texto). */
   const renderChat = () => (
     <>
       {/* Messages */}

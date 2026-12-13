@@ -1,6 +1,19 @@
+/**
+ * GroupsManager — aba "Grupos" do Fluxo de Envio: lista e gerencia os grupos de WhatsApp da loja.
+ *
+ * O que faz: mostra a tabela de grupos (entrada aberta "Enviar", ativo, link de convite, participantes),
+ * busca/filtra (só admin, mostrar inativos), importa os grupos do WhatsApp, atualiza os links de convite,
+ * adiciona grupo manual (pelo JID), edita o link e remove o grupo do gerenciamento.
+ *
+ * Quem usa: telas do Fluxo de Envio (src/pages/fluxo-envio/).
+ * Banco: tabela fe_groups (leitura, insert, update, delete) + Realtime em UPDATE de fe_groups da loja.
+ * Edge Functions: "fe-list-groups" (busca os grupos no WhatsApp — UazAPI ou Z-API — e marca is_admin)
+ *   e "fe-refresh-group-links" (atualiza só os links de convite dos grupos onde é admin).
+ */
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
+// ATENÇÃO: useAuth é importado mas não é usado neste arquivo.
 import { useAuth } from '@/hooks/useAuth';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -18,6 +31,7 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 
+/** Grupo de WhatsApp da loja (tabela fe_groups). is_entry_open = recebe novos membros pelo link da campanha. */
 interface FeGroup {
   id: string;
   tenant_id: string;
@@ -32,10 +46,12 @@ interface FeGroup {
   created_at: string;
 }
 
+/** Tela de grupos. Não recebe props: usa a loja logada. */
 export default function GroupsManager() {
   const { tenant } = useTenant();
   const { toast } = useToast();
   const [groups, setGroups] = useState<FeGroup[]>([]);
+    // ATENÇÃO: totalCount é preenchido mas não aparece na tela (o selo usa groups.length filtrado).
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -47,6 +63,8 @@ export default function GroupsManager() {
   const [search, setSearch] = useState('');
   const [editingLink, setEditingLink] = useState<{ id: string; invite_link: string } | null>(null);
 
+    // ===== Seção: Carregamento e atualização em tempo real =====
+    /** Busca todos os grupos da loja (mais antigos primeiro). */
   const fetchGroups = useCallback(async () => {
     if (!tenant) return;
     setLoading(true);
@@ -81,6 +99,8 @@ export default function GroupsManager() {
     return () => { supabase.removeChannel(channel); };
   }, [tenant, fetchGroups]);
 
+    // ===== Seção: Ações (sincronizar, atualizar links, adicionar, ligar/desligar, remover, editar link) =====
+    /** Botão "Buscar do WhatsApp": chama fe-list-groups e mostra quantos grupos foram sincronizados. */
   const syncFromWhatsApp = async () => {
     if (!tenant) return;
     setSyncing(true);
@@ -111,6 +131,7 @@ export default function GroupsManager() {
     setSyncing(false);
   };
 
+    /** Botão "Atualizar Links": chama fe-refresh-group-links (não mexe em nome nem participantes). */
   const refreshGroupLinks = async () => {
     if (!tenant) return;
     setRefreshingLinks(true);
@@ -134,6 +155,7 @@ export default function GroupsManager() {
     setRefreshingLinks(false);
   };
 
+    /** Adiciona um grupo manualmente (JID + nome + link opcional). */
   const addGroup = async () => {
     if (!tenant || !newGroup.group_jid || !newGroup.group_name) {
       toast({ title: 'Preencha JID e nome do grupo', variant: 'destructive' });
@@ -158,6 +180,7 @@ export default function GroupsManager() {
     }
   };
 
+    /** Liga/desliga "Enviar" (entrada de novos membros pelo link da campanha). */
   const toggleEntryOpen = async (group: FeGroup) => {
     await supabase
       .from('fe_groups' as any)
@@ -166,6 +189,7 @@ export default function GroupsManager() {
     fetchGroups();
   };
 
+    /** Ativa/desativa o grupo. */
   const toggleActive = async (group: FeGroup) => {
     await supabase
       .from('fe_groups' as any)
@@ -174,12 +198,14 @@ export default function GroupsManager() {
     fetchGroups();
   };
 
+    /** Remove o grupo do gerenciamento (apaga a linha de fe_groups; não sai do grupo no WhatsApp). */
   const deleteGroup = async (id: string) => {
     if (!confirm('Remover este grupo do gerenciamento?')) return;
     await supabase.from('fe_groups' as any).delete().eq('id', id);
     fetchGroups();
   };
 
+    /** Salva o link de convite editado à mão. */
   const saveInviteLink = async () => {
     if (!editingLink) return;
     await supabase
@@ -191,8 +217,10 @@ export default function GroupsManager() {
     fetchGroups();
   };
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+            {/* Cabeçalho: contadores, busca, filtros e botões de ação */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2">
           <h3 className="text-lg font-semibold text-foreground">Grupos WhatsApp</h3>
@@ -260,6 +288,7 @@ export default function GroupsManager() {
         </div>
       </div>
 
+            {/* Tabela de grupos (filtrada por busca, admin e inativos) */}
       {loading ? (
         <div className="text-center py-8 text-muted-foreground">Carregando grupos...</div>
       ) : groups.length === 0 ? (

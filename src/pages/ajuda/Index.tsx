@@ -1,3 +1,12 @@
+/**
+ * Ajuda — Central de Tutoriais (vídeos do YouTube) para as lojas.
+ *
+ * Quem usa: rota "/ajuda" do App.tsx (liberada pela feature "tutoriais"); o botão de ajuda da barra
+ * superior abre "/ajuda?page=CHAVE" para já mostrar o vídeo daquela página.
+ * O que faz: lê os vídeos da tabela "help_tutorials", ordena pela ordem das páginas (helpPageRank) e por
+ * "sort_order", mostra o player com a descrição e uma lista lateral com busca e filtro por categoria (HELP_GROUPS).
+ * Super admin também vê botões de criar, editar (TutorialFormDialog) e excluir vídeos.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
@@ -17,15 +26,20 @@ import { TutorialFormDialog, type TutorialRow } from '@/components/ajuda/Tutoria
 import { toast } from 'sonner';
 import { Play, Search, X, Plus, Pencil, Trash2, PlayCircle } from 'lucide-react';
 
+/** Um tutorial (mesmo formato usado no formulário de cadastro). */
 type Tutorial = TutorialRow;
 
+/** Nome amigável da página do sistema a partir da chave (ex.: "pedidos" -> "Pedidos"). */
 const pageLabel = (key: string) => ALL_HELP_PAGES.find((p) => p.key === key)?.label || key;
+/** Miniatura do YouTube do vídeo (null se o link não for do YouTube). */
 const thumb = (url: string) => {
   const id = extractYoutubeId(url);
   return id ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : null;
 };
 
+/** Página da Central de Tutoriais. */
 export default function Ajuda() {
+  // ===== Seção: Estado, permissões e filtros =====
   const [params, setParams] = useSearchParams();
   const { profile } = useAuth();
   const isSuperAdmin = profile?.role === 'super_admin';
@@ -38,6 +52,8 @@ export default function Ajuda() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Tutorial | null>(null);
 
+  // ===== Seção: Carregar e ações do super admin =====
+  /** Busca todos os vídeos. */
   async function load() {
     const { data } = await supabase.from('help_tutorials').select('*').order('sort_order');
     setItems((data as Tutorial[]) || []);
@@ -48,16 +64,19 @@ export default function Ajuda() {
     load();
   }, []);
 
+  /** Abre o formulário para um vídeo novo. */
   function openNew() {
     setEditing(null);
     setFormOpen(true);
   }
 
+  /** Abre o formulário para editar o vídeo. */
   function openEdit(t: Tutorial) {
     setEditing(t);
     setFormOpen(true);
   }
 
+  /** Exclui o vídeo depois de confirmar no navegador. */
   async function remove(t: Tutorial) {
     if (!confirm(`Excluir "${t.title}"?`)) return;
     const { error } = await supabase.from('help_tutorials').delete().eq('id', t.id);
@@ -66,6 +85,8 @@ export default function Ajuda() {
     load();
   }
 
+  // ===== Seção: Ordenação, filtro e vídeo aberto =====
+  // Ordena pela ordem das páginas do sistema e depois pela ordem do vídeo
   const sorted = useMemo(
     () =>
       [...items].sort(
@@ -74,6 +95,7 @@ export default function Ajuda() {
     [items]
   );
 
+  // Aplica filtro de categoria e busca por título, descrição ou nome da página
   const q = query.trim().toLowerCase();
   const list = useMemo(
     () =>
@@ -93,9 +115,11 @@ export default function Ajuda() {
     list[0];
   const currentId = current ? extractYoutubeId(current.youtube_url) : null;
 
+  // Quantos vídeos há em cada categoria (para os botões de categoria)
   const countByGroup = (id: string) => items.filter((t) => getHelpGroup(t.page_key)?.id === id).length;
   const filtering = !!(activeGroup || q);
 
+  /** Limpa busca, categoria e o ?page= da URL. */
   function clearFilters() {
     setQuery('');
     setActiveGroup('');
@@ -111,8 +135,10 @@ export default function Ajuda() {
     .concat([{ id: 'outros', label: 'Outros', videos: list.filter((t) => !getHelpGroup(t.page_key)) }])
     .filter((g) => g.videos.length > 0);
 
+  // ===== Seção: Tela =====
   return (
     <div className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6">
+      {/* Título e botão "Novo vídeo" (só super admin) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Tutoriais</h1>
@@ -125,6 +151,7 @@ export default function Ajuda() {
         )}
       </div>
 
+      {/* Carregando / sem vídeos / player + lista */}
       {loading ? (
         <p className="text-sm text-muted-foreground">Carregando...</p>
       ) : items.length === 0 ? (
@@ -191,6 +218,7 @@ export default function Ajuda() {
 
           {/* Lista de vídeos */}
           <aside className="min-w-0 space-y-3 lg:sticky lg:top-4 lg:self-start">
+            {/* Busca */}
             <div className="relative">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -211,6 +239,7 @@ export default function Ajuda() {
               )}
             </div>
 
+            {/* Botões de categoria (desabilitados quando não têm vídeos) */}
             <div className="space-y-1.5">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Categorias</p>
               <div className="flex flex-wrap gap-1.5">
@@ -241,6 +270,7 @@ export default function Ajuda() {
               </div>
             </div>
 
+            {/* Contador e "Limpar filtros" */}
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>{list.length} {list.length === 1 ? 'vídeo' : 'vídeos'}</span>
               {filtering && (
@@ -250,6 +280,7 @@ export default function Ajuda() {
               )}
             </div>
 
+            {/* Vídeos agrupados por categoria; clicar abre no player e sobe a página */}
             <div className="max-h-[70vh] space-y-4 overflow-y-auto pr-1">
               {groupedList.map((g) => (
                 <div key={g.id} className="space-y-2">
@@ -296,6 +327,7 @@ export default function Ajuda() {
         </div>
       )}
 
+      {/* Formulário de criar/editar vídeo (só super admin) */}
       {isSuperAdmin && (
         <TutorialFormDialog open={formOpen} onOpenChange={setFormOpen} editing={editing} onSaved={load} />
       )}

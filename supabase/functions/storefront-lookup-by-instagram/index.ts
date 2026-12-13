@@ -3,15 +3,22 @@
 //
 // Body: { tenant_slug: string, instagram: string }
 // Resp: { found: boolean, phone?: string, instagram?: string, name?: string, blocked?: boolean }
+//
+// Edge function "storefront-lookup-by-instagram" — chamada por src/components/storefront/IdentifyCustomerDialog.tsx.
+// Pública (sem login), usa a chave service role. Tabelas: tenants, customers. Limite: 60 consultas por minuto
+// (enforceRateLimit, chave "storefront-lookup").
+// ATENÇÃO: devolve o telefone e o nome da cliente para quem souber o @ do Instagram; o único freio é o limite de chamadas.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function jsonResp(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -19,6 +26,7 @@ function jsonResp(body: unknown, status = 200) {
   });
 }
 
+/** Instagram sem arroba e sem espaços; vazio vira null. */
 function normalizeInstagram(ig: string | null | undefined): string | null {
   if (!ig) return null;
   const t = String(ig).trim().replace(/^@+/, '').replace(/\s+/g, '');
@@ -30,10 +38,12 @@ function escapeLike(v: string): string {
   return v.replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
   try {
+    // Lê e valida loja e Instagram
     const body = await req.json().catch(() => ({}));
     const tenant_slug = typeof body?.tenant_slug === 'string' ? body.tenant_slug.trim() : '';
     const instagramRaw = typeof body?.instagram === 'string' ? body.instagram : '';
@@ -50,6 +60,7 @@ Deno.serve(async (req) => {
     const rlBlocked = await enforceRateLimit(req, supabase, "storefront-lookup", 60, 60);
     if (rlBlocked) return rlBlocked;
 
+    // Acha a loja ativa pelo slug
     const { data: tenant } = await supabase
       .from('tenants')
       .select('id')

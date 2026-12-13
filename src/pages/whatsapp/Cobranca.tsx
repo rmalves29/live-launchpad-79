@@ -1,3 +1,13 @@
+/**
+ * Tela "WhatsApp — Cobrança Automática" (envio em massa de mensagens / cobranças para clientes).
+ * Fluxo: o lojista filtra os destinatários (pedidos por status/evento/data, toda a base de clientes,
+ * histórico de compras, quem já recebeu há pouco, limite máximo), escreve a mensagem com variáveis
+ * ({{nome}}, {{produtos}}, {{total}}, {{pedido}}), pode anexar imagem e botão, e escolhe a pausa anti-bloqueio.
+ * Envio imediato: a tela cria um job em "sending_jobs" (tipo cobranca) e chama a edge function "cobranca-process",
+ * que faz o loop no servidor (continua mesmo com a aba fechada); a tela só acompanha o progresso a cada 2s.
+ * Tabelas lidas: orders, cart_items, customers, whatsapp_messages, whatsapp_templates, integration_whatsapp, sending_jobs.
+ * Também usa: edge function "zapi-proxy" (status da conexão e tags), Storage "product-images" (imagem anexada).
+ */
 import { useState, useEffect, useMemo, useRef } from 'react';
 import type { DateRange } from 'react-day-picker';
 import { supabaseTenant } from '@/lib/supabase-tenant';
@@ -21,12 +31,15 @@ import { cn } from '@/lib/utils';
 import BulkSendHistory from '@/components/whatsapp/BulkSendHistory';
 import ZapiDisconnectedModal from '@/components/whatsapp/ZapiDisconnectedModal';
 
+// ===== Seção: Tipos e auxiliares =====
+/** Filtros de pedido escolhidos na coluna 1 (status pago, tipo de evento e período). */
 interface FilterCriteria {
   isPaid: string;
   eventType: string;
   orderDate: DateRange | undefined;
 }
 
+/** Um item do pedido, usado para montar a lista {{produtos}} da mensagem. */
 interface OrderItem {
   product_name: string;
   product_code: string;
@@ -34,6 +47,7 @@ interface OrderItem {
   unit_price: number;
 }
 
+/** Um destinatário da cobrança (vem de um pedido ou da base de clientes). */
 interface Customer {
   customer_phone: string;
   customer_name?: string;
@@ -46,12 +60,14 @@ interface Customer {
   items?: OrderItem[];
 }
 
+/** Situação do envio para um telefone (mostrada na lista de clientes). */
 interface SendStatus {
   phone: string;
   status: 'pending' | 'sending' | 'sent' | 'error';
   error?: string;
 }
 
+/** Etiqueta (tag) do WhatsApp Business, lida pela Z-API. */
 interface WhatsAppTag {
   id: string;
   name: string;
@@ -76,10 +92,12 @@ const getTagColor = (colorIndex: number): string => {
   return colors[colorIndex] || '#808080';
 };
 
+/** Componente da tela de cobrança em massa. */
 export default function Cobranca() {
   const { toast } = useToast();
   const { tenant } = useTenant();
   
+  // ===== Seção: Estado da tela (filtros, mensagem, destinatários) =====
   const [filters, setFilters] = useState<FilterCriteria>({
     isPaid: 'all',
     eventType: 'all',
@@ -115,6 +133,7 @@ export default function Cobranca() {
   // Qualquer filtro de pedido (status, evento ou data) busca clientes pelos pedidos; a data só limita o período
   const orderFilterActive = filters.isPaid !== 'all' || filters.eventType !== 'all' || !!filters.orderDate?.from;
 
+  // ===== Seção: Lista final de destinatários (filtros aplicados em cascata) =====
   // Lista final de destinatários = lista carregada + filtros de histórico de compras
   const afterHistory = useMemo(() => {
     if (!historyFilterActive) return baseCustomers;
@@ -140,14 +159,18 @@ export default function Cobranca() {
     if (!recentReady || !recentBulkPhones) return [];
     return afterHistory.filter((c) => !recentBulkPhones.phones.has(normalizeForStorage(c.customer_phone || '')));
   }, [afterHistory, hasRecentFilter, recentReady, recentBulkPhones]);
+  // Por último corta a lista no limite máximo de mensagens (se informado).
   const customers = useMemo(
     () => (hasMaxMessages ? afterRecent.slice(0, maxMessagesNum) : afterRecent),
     [afterRecent, hasMaxMessages, maxMessagesNum]
   );
+  // Contadores mostrados na tela: quantos ficaram de fora pelo limite e pelo filtro de "já recebeu".
   const leftOutByMax = hasMaxMessages ? Math.max(0, afterRecent.length - customers.length) : 0;
   const removedByRecent = hasRecentFilter && recentReady ? afterHistory.length - afterRecent.length : 0;
+  // ===== Seção: Estado do envio em andamento =====
   const [sending, setSending] = useState(false);
   const [sendProgress, setSendProgress] = useState({ current: 0, total: 0 });
+  // ATENÇÃO: a URL da API do WhatsApp é carregada mas não é usada em nenhum lugar desta tela.
   const [whatsappApiUrl, setWhatsappApiUrl] = useState<string | null>(null);
   const [sendStatuses, setSendStatuses] = useState<Record<string, SendStatus>>({});
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
@@ -186,11 +209,13 @@ export default function Cobranca() {
   const [orphanJob, setOrphanJob] = useState<{ id: string; processed: number; total: number; status: string } | null>(null);
 
 
+  // ===== Seção: Montagem da mensagem (variáveis) =====
   // Formata moeda no padrão BR (sem símbolo R$ duplicado)
   const fmtBRL = (n: number) =>
     `R$ ${n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   // Renderiza variáveis do template para um cliente específico
+  // ATENÇÃO: esta função não é mais chamada nesta tela (as variáveis agora são trocadas no servidor, em cobranca-process).
   const renderTemplate = (tpl: string, customer: Customer): string => {
     let out = tpl || '';
 
@@ -239,6 +264,7 @@ export default function Cobranca() {
     return out;
   };
 
+  // ===== Seção: Carregamento inicial (template, tags e envio que ficou aberto) =====
   // Carregar template padrão MSG_MASSA e URL do WhatsApp
   useEffect(() => {
     loadDefaultTemplate();
@@ -270,6 +296,7 @@ export default function Cobranca() {
     }
   };
 
+  /** Cancela o envio que ficou aberto (botão do aviso amarelo): marca o job como cancelado no banco. */
   const cancelOrphanJob = async () => {
     if (!orphanJob) return;
     try {
@@ -285,6 +312,8 @@ export default function Cobranca() {
   };
 
 
+  // ===== Seção: Tags do WhatsApp (via zapi-proxy) =====
+  /** Busca as etiquetas do WhatsApp da loja; se o WhatsApp não estiver conectado, fica sem tags. */
   const loadTags = async () => {
     if (!tenant?.id) return;
     
@@ -312,6 +341,8 @@ export default function Cobranca() {
     }
   };
 
+  /** Aplica uma etiqueta a um contato pelo zapi-proxy. Devolve true se deu certo (ou se não há tag escolhida). */
+  // ATENÇÃO: esta função não é chamada nesta tela (a tag agora vai no job e é aplicada pelo servidor).
   const addTagToContact = async (phone: string, tagId: string): Promise<boolean> => {
     if (!tenant?.id || !tagId || tagId === 'none') return true; // Se não tiver tag selecionada, sucesso
     
@@ -335,6 +366,7 @@ export default function Cobranca() {
     }
   };
 
+  /** Lê a URL da API da integração de WhatsApp ativa da loja. */
   const loadWhatsAppUrl = async () => {
     try {
       const { data, error } = await supabaseTenant
@@ -356,6 +388,7 @@ export default function Cobranca() {
     }
   };
 
+  /** Carrega o template de mensagem em massa (tipo MSG_MASSA) mais recente da loja para preencher o texto. */
   const loadDefaultTemplate = async () => {
     try {
       const { data, error } = await supabaseTenant
@@ -377,6 +410,8 @@ export default function Cobranca() {
     }
   };
 
+  // ===== Seção: Carregar destinatários =====
+  /** Monta a lista de destinatários a partir dos pedidos filtrados (ou da base toda) e inclui os itens de cada pedido. */
   const loadCustomers = async () => {
     // Se estiver usando toda a base, carregar da tabela customers
     if (useAllCustomers) {
@@ -393,12 +428,14 @@ export default function Cobranca() {
       setLoading(true);
 
       const fromStr = filters.orderDate?.from ? format(filters.orderDate.from, 'yyyy-MM-dd') : null;
+      // Monta a consulta de pedidos com os filtros escolhidos (é refeita a cada página).
       const buildQuery = () => {
         let q = supabaseTenant
           .from('orders')
           .select('id, cart_id, payment_link, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, created_at')
           .order('created_at', { ascending: false });
 
+        // Período: com data final usa o intervalo; só com data inicial pega apenas aquele dia.
         if (fromStr) {
           if (filters.orderDate!.to) {
             const toStr = format(filters.orderDate!.to, 'yyyy-MM-dd');
@@ -408,9 +445,11 @@ export default function Cobranca() {
           }
         }
 
+        // Status do pagamento.
         if (filters.isPaid === 'paid') q = q.eq('is_paid', true);
         else if (filters.isPaid === 'unpaid') q = q.eq('is_paid', false);
 
+        // Tipo de evento: "bazar" também inclui pedidos manuais.
         if (filters.eventType === 'bazar') q = q.in('event_type', ['BAZAR', 'MANUAL']);
         else if (filters.eventType !== 'all') q = q.eq('event_type', filters.eventType.toUpperCase());
 
@@ -625,6 +664,7 @@ export default function Cobranca() {
     }
   };
 
+  // Recarrega a lista sempre que muda um filtro: toda a base, pedidos filtrados ou (só com filtros de histórico/limite) a base toda.
   useEffect(() => {
     if (useAllCustomers) {
       loadAllCustomers();
@@ -669,18 +709,22 @@ export default function Cobranca() {
     }
   };
 
+  // Espera 400ms depois de digitar os dias antes de consultar (evita uma consulta por tecla).
   useEffect(() => {
     if (!hasRecentFilter || !tenant?.id) return;
     const t = setTimeout(() => loadRecentBulk(recentDaysNum), 400);
     return () => clearTimeout(t);
   }, [hasRecentFilter, recentDaysNum, tenant?.id]);
 
+  // Carrega o histórico de compras uma vez, quando algum filtro de histórico é preenchido.
   useEffect(() => {
     if (historyFilterActive && !purchaseStats && !loadingStats && tenant?.id) {
       loadPurchaseStats();
     }
   }, [historyFilterActive, purchaseStats, tenant?.id]);
 
+  // ===== Seção: Agendamento do envio =====
+  /** Valida data/hora e grava um job agendado (tipo mass_message) com os destinatários e a configuração. */
   // Função para agendar envio
   const scheduleMessage = async () => {
     if (!scheduledDate || !scheduledTime) {
@@ -735,6 +779,8 @@ export default function Cobranca() {
     }
 
     try {
+      // ATENÇÃO: o agendado é gravado como tipo mass_message com status running e início no futuro; o vigia de agendados
+      // (sendflow-check-scheduled) procura status scheduled, então confira quem executa esse job. A imagem anexada não vai no agendado.
       // Criar job agendado na tabela sending_jobs
       const { error } = await supabaseTenant.from('sending_jobs').insert({
         tenant_id: tenant.id,
@@ -799,6 +845,11 @@ export default function Cobranca() {
     }
   };
 
+  // ===== Seção: Envio imediato (feito no servidor) =====
+  /**
+   * Botão "Iniciar Envio": valida, confere se o WhatsApp está conectado, sobe a imagem, cria o job em sending_jobs,
+   * dispara a edge function cobranca-process e fica lendo o progresso do job a cada 2s até terminar.
+   */
   const handleSendMessages = async () => {
     // Se for agendado, usar a função de agendamento
     if (isScheduled) {
@@ -806,6 +857,7 @@ export default function Cobranca() {
       return;
     }
 
+    // Validações básicas: mensagem, destinatários e loja.
     if (!messageTemplate.trim()) {
       toast({
         title: 'Erro',
@@ -992,6 +1044,7 @@ export default function Cobranca() {
           total: d.total_items || customers.length,
         });
 
+        // Pausado pelo servidor: se o motivo parece desconexão do WhatsApp, abre o aviso de desconectado.
         if (d.status === 'paused') {
           if (!pausedRef.current) {
             pausedRef.current = true;
@@ -1007,6 +1060,7 @@ export default function Cobranca() {
           setIsPaused(false);
         }
 
+        // Terminou (concluído, cancelado ou erro): para o acompanhamento, limpa o estado e mostra o resultado.
         if (d.status === 'completed' || d.status === 'cancelled' || d.status === 'error') {
           const sent = d.job_data?.sentCount ?? 0;
           const errs = d.job_data?.errorCount ?? 0;
@@ -1036,6 +1090,7 @@ export default function Cobranca() {
     }, 2000);
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="container mx-auto p-6 space-y-6">
       <div>
@@ -1045,6 +1100,7 @@ export default function Cobranca() {
         <p className="text-muted-foreground mt-1">Configure o envio automático de cobranças para clientes pendentes</p>
       </div>
 
+      {/* Aviso de envio anterior que ficou aberto (a página foi recarregada no meio) */}
       {orphanJob && (
         <div className="rounded-xl border border-yellow-400/60 bg-yellow-50 dark:bg-yellow-950/20 p-4 flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-start gap-3">
@@ -1071,6 +1127,7 @@ export default function Cobranca() {
 
       
 
+      {/* Janela de aviso quando o WhatsApp está desconectado */}
       <ZapiDisconnectedModal
         open={disconnectedModal.open}
         onClose={() => setDisconnectedModal({ open: false })}
@@ -1079,6 +1136,7 @@ export default function Cobranca() {
       />
 
 
+      {/* Três colunas: filtros de clientes, mensagem e configurações de envio */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* ============ COLUNA 1 — FILTROS DE CLIENTES ============ */}
         <Card className="rounded-2xl border-[#e5e7eb] shadow-sm">
@@ -1099,6 +1157,7 @@ export default function Cobranca() {
             </div>
 
             <div className={cn("space-y-4 transition-opacity", useAllCustomers && "opacity-50 pointer-events-none")}>
+              {/* Filtro: status do pedido */}
               <div className="space-y-2">
                 <Label htmlFor="isPaid" className="text-sm">Status do Pedido</Label>
                 <Select value={filters.isPaid} onValueChange={(value) => setFilters({ ...filters, isPaid: value })} disabled={useAllCustomers}>
@@ -1113,6 +1172,7 @@ export default function Cobranca() {
                 </Select>
               </div>
 
+              {/* Filtro: tipo de evento */}
               <div className="space-y-2">
                 <Label htmlFor="eventType" className="text-sm">Evento</Label>
                 <Select value={filters.eventType} onValueChange={(value) => setFilters({ ...filters, eventType: value })} disabled={useAllCustomers}>
@@ -1127,6 +1187,7 @@ export default function Cobranca() {
                 </Select>
               </div>
 
+              {/* Filtro: data (ou período) do pedido */}
               <div className="space-y-2">
                 <Label className="text-sm">Data do Pedido</Label>
                 <Popover>
@@ -1160,6 +1221,7 @@ export default function Cobranca() {
                 </Popover>
               </div>
 
+              {/* Tag do WhatsApp aplicada a quem receber */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="tag" className="text-sm">Tag WhatsApp</Label>
@@ -1194,6 +1256,7 @@ export default function Cobranca() {
                   Considera pedidos pagos e não cancelados. Quem nunca comprou fica de fora quando um destes filtros está preenchido.
                 </p>
               </div>
+              {/* Filtro: sem comprar há X dias ou mais */}
               <div className="space-y-1.5">
                 <Label htmlFor="minDaysSinceLastPurchase" className="text-xs text-muted-foreground">Sem comprar há (dias ou mais)</Label>
                 <Input
@@ -1207,6 +1270,7 @@ export default function Cobranca() {
                   className="h-10 rounded-lg bg-white border-[#e5e7eb]"
                 />
               </div>
+              {/* Filtro: comprou mais de X vezes */}
               <div className="space-y-1.5">
                 <Label htmlFor="minPurchaseCount" className="text-xs text-muted-foreground">Comprou mais de (vezes)</Label>
                 <Input
@@ -1231,6 +1295,7 @@ export default function Cobranca() {
                   <XIcon className="w-3 h-3 mr-1" /> Limpar filtros de histórico
                 </Button>
               )}
+              {/* Filtro: não reenviar para quem recebeu mensagem em massa há poucos dias */}
               <div className="space-y-1.5 pt-2 border-t border-[#e5e7eb]">
                 <Label htmlFor="skipRecentDays" className="text-xs text-muted-foreground">Não enviar para quem recebeu mensagem em massa nos últimos (dias)</Label>
                 <Input
@@ -1251,6 +1316,7 @@ export default function Cobranca() {
                   </p>
                 )}
               </div>
+              {/* Limite máximo de mensagens neste envio */}
               <div className="space-y-1.5 pt-2 border-t border-[#e5e7eb]">
                 <Label htmlFor="maxMessages" className="text-xs text-muted-foreground">Enviar no máximo (mensagens)</Label>
                 <Input
@@ -1337,6 +1403,7 @@ export default function Cobranca() {
             <CardTitle className="text-lg font-semibold">Mensagem de Cobrança</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            {/* Texto da mensagem e botões para inserir variáveis */}
             <div className="space-y-2">
               <Label className="text-sm">Mensagem personalizada</Label>
               <Textarea
@@ -1471,6 +1538,7 @@ export default function Cobranca() {
               )}
             </div>
 
+            {/* Agendamento do envio (data e hora) */}
             <div className="pt-2">
               <div className="flex items-center justify-between p-3 bg-[#f9fafb] rounded-xl border border-[#e5e7eb] mb-3">
                 <div className="flex items-center gap-2">
@@ -1540,6 +1608,7 @@ export default function Cobranca() {
             <CardTitle className="text-lg font-semibold">Configurações de Envio</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            {/* Intervalo entre mensagens (anti-bloqueio) */}
             <div className="space-y-2">
               <Label htmlFor="delayBetweenMessages" className="text-sm">Delay entre mensagens (segundos)</Label>
               <Input
@@ -1553,6 +1622,7 @@ export default function Cobranca() {
               />
             </div>
 
+            {/* Quantas mensagens antes de cada pausa */}
             <div className="space-y-2">
               <Label htmlFor="messagesBeforePause" className="text-sm">Pausa a cada</Label>
               <div className="flex items-center gap-2">
@@ -1569,6 +1639,7 @@ export default function Cobranca() {
               </div>
             </div>
 
+            {/* Duração da pausa */}
             <div className="space-y-2">
               <Label htmlFor="pauseDuration" className="text-sm">Pausa por</Label>
               <div className="flex items-center gap-2">
@@ -1597,6 +1668,7 @@ export default function Cobranca() {
                   style={{ width: `${sendProgress.total ? (sendProgress.current / sendProgress.total) * 100 : 0}%` }}
                 />
               </div>
+              {/* Estimativa de tempo: mensagens x intervalo + pausas */}
               {(() => {
                 const remaining = sending
                   ? Math.max((sendProgress.total || customers.length) - sendProgress.current, 0)
@@ -1621,6 +1693,7 @@ export default function Cobranca() {
             </div>
 
 
+            {/* Botão principal: iniciar envio ou agendar */}
             <Button
               onClick={handleSendMessages}
               disabled={sending || customers.length === 0 || !messageTemplate.trim() || (isScheduled && (!scheduledDate || !scheduledTime))}
@@ -1644,6 +1717,7 @@ export default function Cobranca() {
               )}
             </Button>
 
+            {/* Pausar/retomar e cancelar: mudam o status do job no banco, que o servidor respeita */}
             <div className="grid grid-cols-2 gap-2">
               <Button
                 variant="outline"
@@ -1653,6 +1727,7 @@ export default function Cobranca() {
                   const next = !pausedRef.current;
                   pausedRef.current = next;
                   setIsPaused(next);
+                  // Grava pausa ou retomada no job; ao retomar chama o servidor de novo para continuar de onde parou.
                   if (jobIdRef.current) {
                     const patch: any = { status: next ? 'paused' : 'running' };
                     if (next) patch.paused_at = new Date().toISOString();
@@ -1685,6 +1760,7 @@ export default function Cobranca() {
                   cancelledRef.current = true;
                   pausedRef.current = false;
                   setIsPaused(false);
+                  // Marca o job como cancelado; o servidor para depois da mensagem atual.
                   if (jobIdRef.current) {
                     supabaseTenant
                       .from('sending_jobs')
@@ -1705,6 +1781,7 @@ export default function Cobranca() {
         </Card>
       </div>
 
+      {/* Histórico de envios em massa */}
       <BulkSendHistory refreshKey={historyRefreshKey} />
     </div>
   );

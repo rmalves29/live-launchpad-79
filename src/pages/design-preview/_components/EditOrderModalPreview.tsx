@@ -1,10 +1,16 @@
 import { X, Plus, Minus, Trash2 } from "lucide-react";
 
+/**
+ * Prévia (mockup) do modal "Editar pedido", usada só na página /design-preview.
+ * Tudo é fixo/fictício (pedido #1247, itens de exemplo): os botões não salvam nada.
+ * Recebe `open` (mostra ou não) e `onClose` (fecha o modal). Devolve null quando fechado.
+ */
 export function EditOrderModalPreview({ open, onClose }: { open: boolean; onClose: () => void }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl">
+        {/* Cabeçalho: número do pedido, cliente e botão de fechar */}
         <div className="px-6 py-4 border-b border-[#e5e7eb] flex items-center justify-between">
           <div>
             <h2 className="text-[18px] font-semibold text-[#111827]">Editar pedido #1247</h2>
@@ -16,6 +22,7 @@ export function EditOrderModalPreview({ open, onClose }: { open: boolean; onClos
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          {/* Campo de status do pedido */}
           <div>
             <label className="text-[13px] font-medium text-[#374151] mb-2 block">Status</label>
             <select className="w-full px-3 py-2 rounded-lg border border-[#e5e7eb] text-[14px]">
@@ -26,6 +33,7 @@ export function EditOrderModalPreview({ open, onClose }: { open: boolean; onClos
             </select>
           </div>
 
+          {/* Lista de itens com botões de mais, menos e remover (só visual) */}
           <div>
             <label className="text-[13px] font-medium text-[#374151] mb-2 block">Itens do pedido</label>
             <div className="border border-[#e5e7eb] rounded-lg divide-y divide-[#f3f4f6]">
@@ -55,6 +63,7 @@ export function EditOrderModalPreview({ open, onClose }: { open: boolean; onClos
             </div>
           </div>
 
+          {/* Observações do pedido */}
           <div>
             <label className="text-[13px] font-medium text-[#374151] mb-2 block">Observações</label>
             <textarea
@@ -65,6 +74,7 @@ export function EditOrderModalPreview({ open, onClose }: { open: boolean; onClos
           </div>
         </div>
 
+        {/* Rodapé: Cancelar fecha; Salvar não faz nada (mockup) */}
         <div className="px-6 py-4 border-t border-[#e5e7eb] flex justify-end gap-2">
           <button onClick={onClose} className="px-4 py-2 rounded-lg border border-[#e5e7eb] text-[14px] font-medium text-[#374151] hover:bg-[#f9fafb]">
             Cancelar

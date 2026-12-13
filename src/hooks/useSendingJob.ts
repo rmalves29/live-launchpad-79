@@ -1,7 +1,16 @@
+/**
+ * useSendingJob — tipos e funções básicas para gravar/ler um envio em massa na tabela sending_jobs
+ * (criar, atualizar progresso, pausar, concluir, cancelar, buscar pausado, retomar).
+ *
+ * Quem usa: hoje só o TIPO SendingJob é importado (pela tela /sendflow). O processamento real do
+ * SendFlow fica no servidor (sendflow-process), criado pelo hook useBackendSendFlow.
+ * ATENÇÃO: a função useSendingJob() não é chamada em nenhum lugar do código (parece código antigo, de quando o envio rodava no navegador).
+ */
 import { useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
 
+/** Conteúdo de sending_jobs.job_data: configuração do envio + contadores de progresso. */
 export interface SendingJobData {
   productIds: number[];
   groupIds: string[];
@@ -22,6 +31,7 @@ export interface SendingJobData {
   isWaitingForNextProduct?: boolean;
 }
 
+/** Uma linha da tabela sending_jobs (um envio em massa). */
 export interface SendingJob {
   id: string;
   job_type: 'sendflow' | 'mass_message';
@@ -35,6 +45,7 @@ export interface SendingJob {
   paused_at?: string;
 }
 
+/** Hook com as operações de um envio em sending_jobs. Guarda o id do job atual em currentJobId. */
 export const useSendingJob = () => {
   const { tenant } = useTenant();
   const [currentJobId, setCurrentJobId] = useState<string | null>(null);

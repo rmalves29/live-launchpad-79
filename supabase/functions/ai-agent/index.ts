@@ -1,12 +1,21 @@
+/**
+ * ai-agent — Edge Function do "Agente IA" (tela src/pages/agente-ia/Index.tsx).
+ * Recebe a pergunta da lojista (e imagem opcional), busca os dados da loja (pedidos, produtos, clientes,
+ * mensagens de WhatsApp), monta um resumo no texto de instrução da IA e devolve a resposta em streaming.
+ * Tabelas: orders, products, customers, whatsapp_messages. API externa: gateway de IA da Lovable (modelo Gemini).
+ * Variáveis: LOVABLE_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Cabeçalhos CORS (a tela chama direto do navegador). */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Corpo da requisição: pergunta, loja, histórico da conversa e imagem opcional. */
 interface AgentRequest {
   message: string;
   tenant_id: string;
@@ -15,13 +24,16 @@ interface AgentRequest {
   analyze_product_images?: boolean; // Se true, inclui imagens dos produtos na análise
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
+  // ATENÇÃO: não confere se quem chama pertence à loja do tenant_id (só registra a chamada); qualquer um com o id pode consultar os dados da loja.
   observeCaller(req, "ai-agent"); // etapa 4.4: só registra quem chama (não bloqueia)
 
   try {
+    // Lê as chaves do ambiente; sem a chave da IA, não continua
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
     const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -30,6 +42,7 @@ serve(async (req) => {
       throw new Error("LOVABLE_API_KEY is not configured");
     }
 
+    // Lê o corpo e valida os campos obrigatórios
     const { 
       message, 
       tenant_id, 
@@ -47,6 +60,7 @@ serve(async (req) => {
 
     const supabase = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
 
+    // ATENÇÃO: apesar de "sem limite", o Supabase devolve no máximo 1000 linhas por consulta por padrão; lojas grandes ficam com pedidos faltando.
     // Buscar TODOS os dados do tenant sem limite artificial
     const [ordersRes, productsRes, customersRes, messagesRes] = await Promise.all([
       supabase
@@ -89,6 +103,7 @@ serve(async (req) => {
     const productsWithImages = products.filter(p => p.image_url);
 
     // PRÉ-CALCULAR TOP CLIENTES para dados precisos
+    // Agrupa os pedidos por telefone: quantos pedidos e quanto gastou (total e só pagos)
     const clientStats: Record<string, { name: string; phone: string; totalOrders: number; paidOrders: number; totalRevenue: number; paidRevenue: number }> = {};
     
     for (const order of orders) {
@@ -120,10 +135,12 @@ serve(async (req) => {
       }
     }
 
+    // Rankings: 15 maiores por número de pedidos e 15 maiores por valor pago
     const clientArray = Object.values(clientStats);
     const topByOrderCount = [...clientArray].sort((a, b) => b.totalOrders - a.totalOrders).slice(0, 15);
     const topByPaidRevenue = [...clientArray].sort((a, b) => b.paidRevenue - a.paidRevenue).slice(0, 15);
 
+    // Texto de instrução da IA com as métricas e os dados da loja (o texto vai entre crases, não comentar dentro)
     const systemPrompt = `Você é um assistente de IA especializado em análise de negócios para e-commerce e vendas via WhatsApp.
 Você tem acesso aos dados COMPLETOS do sistema e pode responder perguntas sobre pedidos, clientes, produtos e mensagens.
 Você também pode ANALISAR IMAGENS quando enviadas pelo usuário.
@@ -221,12 +238,14 @@ ${JSON.stringify(messages.slice(0, 30), null, 2)}
       userContent = message;
     }
 
+    // Conversa enviada à IA: instrução + últimas 10 mensagens do histórico + pergunta atual
     const aiMessages = [
       { role: "system", content: systemPrompt },
       ...conversation_history.slice(-10), // Últimas 10 mensagens para contexto
       { role: "user", content: userContent }
     ];
 
+    // Chama o gateway de IA em modo streaming
     const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -240,6 +259,7 @@ ${JSON.stringify(messages.slice(0, 30), null, 2)}
       }),
     });
 
+    // Erros conhecidos: 429 (limite de requisições) e 402 (sem créditos); outros viram erro 500
     if (!response.ok) {
       if (response.status === 429) {
         return new Response(

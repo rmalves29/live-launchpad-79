@@ -1,16 +1,27 @@
+/**
+ * archive-and-cleanup — Arquiva registros antigos de tabelas de log e depois apaga do banco.
+ * Quem chama: tela de super admin "Arquivo histórico" (src/pages/admin/ArquivoHistorico.tsx).
+ * Faz: lê as linhas mais velhas que o prazo (padrão 30 dias) em lotes, grava cada lote compactado (JSONL + gzip)
+ *   no Storage, bucket "archives", apaga do banco só as linhas arquivadas e registra o arquivo em archive_files.
+ * Tabelas permitidas: webhook_logs e fe_group_events. Parâmetros por corpo JSON ou pela URL:
+ *   table, retention_days, dry_run (simulação: grava em "dryrun/" e não apaga), chunk_size, max_chunks, max_runtime_ms.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Cabeçalhos CORS. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Configuração de cada tabela: nome, coluna de data (para o prazo) e coluna de ordenação/identificação. */
 type TableConfig = {
   table: string;
   dateColumn: string;
   orderColumn: string;
 };
 
+/** Tabelas que podem ser arquivadas. */
 const SUPPORTED: Record<string, TableConfig> = {
   webhook_logs: { table: "webhook_logs", dateColumn: "created_at", orderColumn: "id" },
   fe_group_events: { table: "fe_group_events", dateColumn: "created_at", orderColumn: "id" },
@@ -19,6 +30,7 @@ const SUPPORTED: Record<string, TableConfig> = {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
+  // Lê os parâmetros (corpo JSON tem prioridade sobre a URL)
   const startedAt = Date.now();
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
@@ -36,6 +48,7 @@ Deno.serve(async (req) => {
   const maxChunks = Number(body.max_chunks ?? url.searchParams.get("max_chunks") ?? 5);
   const maxRuntimeMs = Number(body.max_runtime_ms ?? 90000);
 
+  // Só aceita tabelas da lista
   const cfg = SUPPORTED[tableKey];
   if (!cfg) {
     return new Response(JSON.stringify({
@@ -43,6 +56,7 @@ Deno.serve(async (req) => {
     }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
   }
 
+  // Data de corte: tudo criado antes disso será arquivado
   const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
   const cutoffISO = cutoffDate.toISOString();
   const runId = crypto.randomUUID().slice(0, 8);
@@ -52,6 +66,7 @@ Deno.serve(async (req) => {
   let totalExported = 0, totalDeleted = 0;
 
   try {
+    // Repete por lote até acabar as linhas, atingir o número máximo de lotes ou o tempo limite
     for (let i = 0; i < maxChunks; i++) {
       if (Date.now() - startedAt > maxRuntimeMs) {
         console.log(`[${runId}] runtime limit at chunk ${i}`);
@@ -141,6 +156,7 @@ Deno.serve(async (req) => {
       if (rows.length < chunkSize) break;
     }
 
+    // Conta quantas linhas antigas ainda faltam (para a próxima execução)
     const { count: remaining } = await supabase
       .from(cfg.table)
       .select("id", { count: "exact", head: true })
@@ -154,6 +170,7 @@ Deno.serve(async (req) => {
       dry_run: dryRun, duration_ms: Date.now() - startedAt, chunks,
     }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+  // Em erro: registra a falha em archive_files e devolve o que já foi feito
   } catch (err: any) {
     const msg = err?.message ?? String(err);
     console.error(`[${runId}] ERROR:`, msg);

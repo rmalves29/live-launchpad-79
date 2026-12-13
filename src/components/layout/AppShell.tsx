@@ -1,3 +1,9 @@
+/**
+ * Moldura (layout) de todas as telas internas do Cartzy depois do login (usada no App.tsx em volta das páginas).
+ * - Celular: barra no topo com botão de menu (abre a barra lateral numa gaveta), logo e seletor de loja.
+ * - Computador: barra lateral fixa (AppSidebar) + barra superior (TopBar).
+ * - Também mostra o popup de avisos/novidades (AnnouncementPopup).
+ */
 import { ReactNode, useState } from 'react';
 import { AppSidebar, SidebarContent } from './AppSidebar';
 import { TopBar } from './TopBar';
@@ -9,6 +15,7 @@ import { TenantSwitcher } from '@/components/TenantSwitcher';
 import { NavLink } from 'react-router-dom';
 import { AnnouncementPopup } from '@/components/AnnouncementPopup';
 
+/** Recebe o conteúdo da página (children) e o coloca dentro da moldura. */
 export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -41,6 +48,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TopBar />
         <div className="flex-1 min-w-0 max-w-full">{children}</div>
       </main>
+      {/* Popup de comunicados do sistema */}
       <AnnouncementPopup />
     </div>
   );

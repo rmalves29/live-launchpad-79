@@ -1,6 +1,17 @@
 // API pública da "Loja da Live" (página /t/:slug/live aberta pelo link da live do Instagram).
 // Todas as ações usam a service role e validam o tenant pelo slug. Nada de segredo sai daqui.
 // Ações: catalog | customer_lookup | customer_save | coupon_check | reserve | create_order | cancel_order
+//
+// Quem chama: a tela pública da Loja da Live (src, página /t/:slug/live e o link da afiliada /t/:slug/live/a/:codigo).
+// A lista de ações acima está incompleta; o roteador no fim do arquivo atende também: catalog_version, recognize,
+// lead_register, recent_sales, roulette_lookup, roulette_watch, merge_check, cart_sync e cart_state.
+// Tabelas principais: tenants, products, customers, carts, cart_items, orders, coupons, gifts, live_flash_offers,
+// live_cart_reservations, live_shop_settings, affiliates/affiliate_products, live_badges, live_kits, live_leads,
+// live_roulette_*, product_promotions, storefront_visitors e as integrações de pagamento (só para ler a configuração).
+// Funções do banco: reserve_product_stock, release_product_stock, restore_order_stock, purchase_limit_check,
+// get_tenant_order_merge_days e live_roulette_draw.
+// Regras importantes: o primeiro que chega leva a peça (reserva atômica); erros de negócio voltam com HTTP 200 e ok false;
+// arquivos _shared/live-*.ts são cópias idênticas das regras da tela (src/lib) e não devem divergir.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_shared/purchase-limit.ts';
 import { computeCouponDiscount } from '../_shared/coupon-rules.ts';
@@ -14,21 +25,25 @@ import { applyUpsell, upsellConfig, type UpsellConfig } from '../_shared/live-up
 import { applyQtyTiers, qtyEligible, qtyPricingConfig, type QtyPricingConfig } from '../_shared/live-qty-tiers.ts';
 import { descontoPromocao, promocoesNoAr, type Promocao } from '../_shared/regras-pedido.ts';
 
+// ===== Seção: Configuração e utilitários gerais =====
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// Cliente do Supabase com chave de serviço (as ações são públicas, por isso cada uma valida a loja pelo slug).
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
 function json(data: unknown) {
   // Erros de negócio voltam com status 200 e { ok:false, error, code } para o cliente tratar sem exceção.
   return new Response(JSON.stringify(data), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
+/** Atalho para responder erro de negócio: ok false, mensagem, código e campos extras. */
 const fail = (error: string, code = 'ERROR', extra: Record<string, unknown> = {}) => json({ ok: false, error, code, ...extra });
 
 // Promoções > Limite por cliente: devolve o aviso no formato de "estoque insuficiente" com max_qty = quanto
 // ela ainda pode levar, para o carrinho da Loja da Live se ajustar sozinho.
+// ===== Seção: Limite de compra por cliente =====
 async function checkPurchaseLimits(tenantId: string, phone: string, items: Array<{ product_id: number; qty: number }>, products: Map<number, any>) {
   for (const it of items) {
     const { data: r } = await sb.rpc('purchase_limit_check', { p_tenant_id: tenantId, p_phone: phone, p_product_id: it.product_id, p_new_qty: it.qty });
@@ -40,14 +55,18 @@ async function checkPurchaseLimits(tenantId: string, phone: string, items: Array
   }
   return null;
 }
+/** Converte o erro do banco de "limite por cliente" na mesma resposta de estoque insuficiente (ou null se não for esse erro). */
 function purchaseLimitFail(err: unknown, productId?: number) {
   const hit = parsePurchaseLimitError(err);
   if (!hit) return null;
   return fail(purchaseLimitCustomerMessage(hit).replace(/\*/g, ''), 'INSUFFICIENT_STOCK', { product_id: productId, stock: hit.remaining, max_qty: hit.remaining, reason: 'purchase_limit' });
 }
+// Arredonda para centavos e converte texto/número com valor padrão quando inválido.
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown, d = 0) => { const n = typeof v === 'string' ? Number(v) : typeof v === 'number' ? v : NaN; return Number.isFinite(n) ? n : d; };
 
+// ===== Seção: Telefone, IP, visitante e CPF =====
+// Telefone: só dígitos, sem zeros à esquerda e sem o 55 do Brasil; a busca tenta com e sem o 55.
 function digits(v: unknown) { return String(v ?? '').replace(/\D/g, ''); }
 function normPhone(v: unknown) {
   let d = digits(v).replace(/^0+/, '');
@@ -55,10 +74,12 @@ function normPhone(v: unknown) {
   return d;
 }
 const phoneVariants = (p: string) => [p, '55' + p];
+/** Gera o hash SHA-256 em hexadecimal (usado para guardar o IP sem expor o número real). */
 async function sha256Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+/** Descobre o IP de quem chamou pelos cabeçalhos do proxy. */
 function clientIp(req: Request): string {
   const fwd = req.headers.get('x-forwarded-for');
   if (fwd) return fwd.split(',')[0].trim();
@@ -75,10 +96,13 @@ async function touchVisitor(tenantId: string, ip: string, phone: string, custome
     );
   } catch (e: any) { console.warn('[live-shop] touchVisitor:', e?.message); }
 }
+// Visitante reconhecido pelo IP só vale se foi visto nos últimos 60 dias.
 const RECOGNIZE_MAX_AGE_DAYS = 60;
 
+/** Data de hoje no horário de Brasília (UTC-3), no formato AAAA-MM-DD. */
 function brtToday() { return new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10); }
 
+/** Valida o CPF pelos dois dígitos verificadores (rejeita CPFs com todos os números iguais). */
 function isValidCPF(cpf: string) {
   const d = digits(cpf);
   if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
@@ -104,6 +128,10 @@ type Entry<T> = { at: number; p: Promise<T> };
 const tenantCache = new Map<string, Entry<any>>();
 const catalogCache = new Map<string, Entry<{ body: string; ok: boolean }>>();
 
+/**
+ * Guarda em memória a promessa do carregamento por alguns milissegundos (ttl) e reaproveita para quem pedir a mesma chave.
+ * Se a promessa falhar, ela sai do cache. Limita o tamanho do mapa a CACHE_MAX entradas.
+ */
 function cached<T>(map: Map<string, Entry<T>>, key: string, ttl: number, load: () => Promise<T>): Promise<T> {
   const now = Date.now();
   const hit = map.get(key);
@@ -118,6 +146,7 @@ function cached<T>(map: Map<string, Entry<T>>, key: string, ttl: number, load: (
   return p;
 }
 
+/** Responde a vitrine usando o cache curto; resposta com erro não fica guardada. */
 async function cachedCatalogResponse(key: string, build: () => Promise<Response>): Promise<Response> {
   const p = cached(catalogCache, key, CATALOG_TTL_MS, async () => {
     const res = await build();
@@ -132,6 +161,8 @@ async function cachedCatalogResponse(key: string, build: () => Promise<Response>
   return new Response(r.body, { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
 
+// ===== Seção: Loja (tenant) =====
+/** Limpa o slug recebido (decodifica, tira caracteres invisíveis) e busca a loja ativa usando o cache de 15 s. */
 async function getTenant(slugRaw: unknown) {
   let slug = String(slugRaw ?? '');
   try { slug = decodeURIComponent(slug); } catch { /* mantém */ }
@@ -140,6 +171,7 @@ async function getTenant(slugRaw: unknown) {
   return await cached(tenantCache, slug, TENANT_TTL_MS, () => loadTenant(slug));
 }
 
+/** Lê no banco os dados da loja ativa que a vitrine precisa (nome, cores, modo de reserva, horários e chaves de recursos). */
 async function loadTenant(slug: string) {
   const { data } = await sb
     .from('tenants')
@@ -168,6 +200,7 @@ function scopeAffiliate(q: any, affId?: string | null) {
   return affId ? q.or(`affiliate_id.is.null,affiliate_id.eq.${affId}`) : q.is('affiliate_id', null);
 }
 
+// Preço que vale (promocional se houver), preço "de" riscado (quando o normal é maior) e se o produto está em promoção.
 const effectivePrice = (p: any) => (num(p.promotional_price) > 0 ? num(p.promotional_price) : num(p.price));
 const wasPrice = (p: any) => (num(p.promotional_price) > 0 && num(p.price) > num(p.promotional_price) ? num(p.price) : null);
 const isPromo = (p: any) => num(p.promotional_price) > 0;
@@ -202,8 +235,10 @@ function applyFlash(rows: any[], offers: any[]) {
 }
 
 // ------------------------------- cupom -------------------------------
+// Uma linha do pedido para o cálculo do cupom: preço unitário, quantidade e se já está em promoção.
 type Line = { unit_price: number; qty: number; promotional: boolean };
 
+/** Diz se o cupom está valendo agora: ativo, dentro das datas e sem ter passado do limite de usos. */
 function couponActive(c: any) {
   const now = Date.now();
   if (!c || c.is_active === false) return false;
@@ -213,12 +248,14 @@ function couponActive(c: any) {
   return true;
 }
 
+/** Calcula o desconto do cupom nas linhas do pedido (ou devolve a mensagem de cupom inválido). */
 function computeCoupon(coupon: any, lines: Line[]): { ok: boolean; discount: number; message?: string } {
   if (!couponActive(coupon)) return { ok: false, discount: 0, message: 'Cupom inválido ou expirado.' };
   // Mesma regra da tela (src/lib/live-shop.ts): uma cópia só em _shared/coupon-rules.ts
   return computeCouponDiscount(coupon, lines.map((l) => ({ unitPrice: l.unit_price, qty: l.qty, promotional: l.promotional })));
 }
 
+/** Busca o cupom da live pelo código (maiúsculo), respeitando a regra de afiliada. */
 async function loadCoupon(tenantId: string, code: unknown, affId?: string | null) {
   const c = String(code ?? '').trim().toUpperCase();
   if (!c) return null;
@@ -227,6 +264,8 @@ async function loadCoupon(tenantId: string, code: unknown, affId?: string | null
   return data as any;
 }
 
+// ===== Seção: Produtos e itens do pedido =====
+/** Carrega os produtos pedidos (por id) já com a oferta relâmpago aplicada. Devolve um mapa id → produto. */
 async function loadProducts(tenantId: string, ids: number[], affId?: string | null) {
   if (!ids.length) return new Map<number, any>();
   const { data } = await sb
@@ -239,6 +278,7 @@ async function loadProducts(tenantId: string, ids: number[], affId?: string | nu
   return new Map<number, any>(rows.map((p: any) => [p.id, p]));
 }
 
+/** Limpa a lista de itens que veio da tela: junta repetidos, ignora inválidos e limita a 99 unidades por produto. */
 function sanitizeItems(raw: unknown): Array<{ product_id: number; qty: number }> {
   const merged = new Map<number, number>();
   for (const it of Array.isArray(raw) ? raw : []) {
@@ -266,6 +306,10 @@ async function giftsWithLeft(tenantId: string, gifts: any[], excludeOrderId?: nu
 // ------------------------------- ações -------------------------------
 
 // Cupons, brindes, fretes e gateway da vitrine (independem dos produtos; rodam em paralelo com a lista).
+/**
+ * Monta os "extras" da vitrine (só na primeira página): cupons, presentes com saldo, dicas de frete, forma de pagamento,
+ * dados da loja, configuração, afiliada, recursos ligados e os cards especiais (promoções, roleta, upsell, kits, selos, destaque).
+ */
 async function loadCatalogExtras(tenant: any, aff?: any) {
   const extras: Record<string, unknown> = {};
     const nowIso = new Date().toISOString();
@@ -278,6 +322,7 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
       sb.from('integration_infinitepay').select('is_active, enable_pix, enable_credit_card, pix_discount_percent').eq('tenant_id', tenant.id).maybeSingle(),
     ]);
 
+        // Cupons ativos e o que a tela precisa saber de cada um.
     extras.coupons = (couponsRes.data || [])
       .filter((c: any) => couponActive(c))
       .map((c: any) => ({
@@ -286,6 +331,7 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
         progressive_tiers: c.progressive_tiers, apply_to_promotional: c.apply_to_promotional !== false, auto_apply: c.auto_apply === true,
         description: typeof c.description === 'string' && c.description.trim() ? c.description.trim() : null, expires_at: c.expires_at,
       }));
+        // Presentes automáticos que ainda têm saldo e fretes nacionais cadastrados.
     const giftsLeft = await giftsWithLeft(tenant.id, (giftsRes.data || []).filter((g: any) => g.auto_apply !== false));
     extras.gifts = giftsLeft.filter((g: any) => g.left !== 0).map((g: any) => ({ name: g.name, minimum_purchase_amount: num(g.minimum_purchase_amount), left: g.left, image_url: g.image_url || null }));
     extras.shipping_hints = (shipRes.data || [])
@@ -311,10 +357,12 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
         min_value: num(pg.min_installment_value),
       } : null,
     };
+        // Dados básicos da loja, configurações da live e afiliada do link (se houver).
     extras.tenant = { id: tenant.id, name: tenant.name, slug: tenant.slug, logo_url: tenant.logo_url, primary_color: tenant.primary_color };
     extras.settings = { reserve_mode: tenant.live_reserve_mode, cart_minutes: tenant.live_cart_minutes, close_at: tenant.live_shop_close_at || null, open_order: tenant.live_open_order === true };
     extras.affiliate = aff ? { name: aff.name, code: aff.code, free_ship_min: aff.allow_free_shipping && aff.free_ship_min != null ? num(aff.free_ship_min) : null } : null;
     extras.now = nowIso;
+        // Interruptores dos recursos da vitrine (tabela live_shop_settings).
     extras.features = await loadFeatures(tenant.id);
     // Promoções que valem na live: regras + categoria de cada produto/variação das categorias em promoção
     {
@@ -345,6 +393,7 @@ async function loadCatalogExtras(tenant: any, aff?: any) {
 
 // "Versão" da lista de produtos da live: muda quando um produto entra, sai, ou tem estoque/preço alterado.
 // É barata (2 consultas pequenas) para a vitrine aberta perguntar a cada poucos segundos se precisa recarregar.
+// Devolve um texto que junta: total de produtos da live, última alteração, ofertas no ar, afiliada, destaque, selos e kits.
 async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   const base = () => sb.from('products').select('updated_at', { count: 'exact' })
     .eq('tenant_id', tenant.id).eq('is_active', true).in('sale_type', ['LIVE', 'AMBOS']).gt('stock', 0);
@@ -369,10 +418,12 @@ async function catalogVersion(tenant: any, aff?: any): Promise<string> {
   return `${count ?? 0}:${last?.[0]?.updated_at || ''}:${offers.map((o: any) => o.id).join(',')}${affSig}:s${showing ? `${showing.id}@${showing.since || ''}` : ''}:b${bsig}:k${ksig}`;
 }
 
+// Colunas dos produtos que a vitrine lê para montar os cards.
 const CATALOG_COLS = 'id, code, name, price, promotional_price, stock, image_url, color, size, parent_product_id, is_live';
 
 // Agrupa as linhas de produtos e variações nos cards da vitrine (produto simples = 1 card; variações = 1 card com variants).
 async function buildItems(list: any[], tenantId: string) {
+    // Busca os produtos pai que não vieram na página (para o nome e a foto do card agrupado).
   const inPage = new Set(list.map((p: any) => p.id));
   const parentIds = Array.from(new Set(list.map((p: any) => p.parent_product_id).filter((id: any) => id && !inPage.has(id))));
   const parents = new Map<number, any>();
@@ -382,6 +433,7 @@ async function buildItems(list: any[], tenantId: string) {
   }
   for (const p of list) if (inPage.has(p.id)) parents.set(p.id, p);
 
+    // Agrupa variações no card do pai; produto sem variação vira um card sozinho.
   const groups = new Map<string, any>();
   for (const p of list) {
     const pid = p.parent_product_id && (parents.has(p.parent_product_id) || inPage.has(p.parent_product_id)) ? p.parent_product_id : null;
@@ -405,6 +457,7 @@ async function buildItems(list: any[], tenantId: string) {
       groups.set(`p${p.id}`, { key: `p${p.id}`, id: p.id, code: p.code, name: p.name, image_url: p.image_url, is_live: !!p.is_live, variants: [], stock: p.stock, price: effectivePrice(p), was: wasPrice(p), color: p.color || null, size: p.size || null });
     }
   }
+    // Para cards com variações: preço = menor preço, "a partir de" se variarem, estoque = soma das variações.
   return Array.from(groups.values()).map((g) => {
     if (g.variants.length) {
       const prices = g.variants.map((v: any) => v.price);
@@ -452,6 +505,11 @@ async function buildFlash(tenantId: string, offer: any, pageItems: any[]) {
   return { item, price: num(offer.flash_price), ends_at: offer.ends_at, now: new Date().toISOString() };
 }
 
+// ===== Seção: Ação catalog (lista da vitrine) =====
+/**
+ * Devolve uma página de cards da vitrine (com busca opcional). Na primeira página inclui também versão,
+ * ofertas relâmpago e os extras. Na vitrine da afiliada mostra só os produtos que ela escolheu.
+ */
 async function catalog(body: any, tenant: any, affView: any, aff: any) {
   const offset = Math.max(0, Math.floor(num(body.offset, 0)));
   const limit = Math.min(100, Math.max(1, Math.floor(num(body.limit, 60))));
@@ -492,6 +550,7 @@ async function catalog(body: any, tenant: any, affView: any, aff: any) {
     all.sort((a: any, b: any) => posOf(a) - posOf(b) || a.id - b.id);
     count = all.length;
     rows = all.slice(offset, offset + limit);
+      // Vitrine normal da loja: produtos de live com estoque, com busca por código ou nome.
   } else {
     let query = sb
       .from('products')
@@ -513,6 +572,7 @@ async function catalog(body: any, tenant: any, affView: any, aff: any) {
     count = res.count ?? rows.length;
   }
 
+    // Ofertas relâmpago no ar: aplica o preço nos produtos e monta os cards de oferta.
   let offers = await getActiveFlashes(tenant.id, aff?.id);
   // vitrine da afiliada: oferta da loja só aparece se o produto estiver na lista dela; oferta dela aparece sempre
   if (affPos) offers = offers.filter((o: any) => o.affiliate_id || affPos!.has(Number(o.product_id)));
@@ -530,8 +590,11 @@ async function catalog(body: any, tenant: any, affView: any, aff: any) {
   return json(result);
 }
 
+// ===== Seção: Clientes, selos, destaque e recursos da vitrine =====
+// Colunas do cliente usadas pela vitrine.
 const CUSTOMER_FIELDS = 'id, name, phone, cpf, email, cep, street, number, complement, neighborhood, city, state, is_blocked';
 
+/** Procura o cliente da loja pelo telefone (com e sem 55). Devolve o primeiro encontrado. */
 async function findCustomer(tenantId: string, phone: string) {
   const { data } = await sb.from('customers').select(CUSTOMER_FIELDS).eq('tenant_id', tenantId).in('phone', phoneVariants(phone)).limit(1);
   return (data && data[0]) as any;
@@ -540,6 +603,7 @@ async function findCustomer(tenantId: string, phone: string) {
 // Reconhecimento automático: o aparelho (telefone salvo) é verificado no cliente; aqui o IP (vitrine antiga).
 // Interruptores dos recursos da vitrine (live_shop_settings). Sem linha ou erro = tudo desligado.
 // Cupom da live em destaque (features.cupom_destaque): só o código. A vitrine mostra se ele estiver entre os cupons ativos da live.
+// ATENÇÃO: os dois primeiros comentários acima falam do reconhecimento por IP e dos interruptores da vitrine, não desta função.
 function featuredCoupon(raw: any): { enabled: boolean; code: string } {
   const code = String(raw?.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 40);
   return { enabled: raw?.enabled === true && !!code, code };
@@ -547,6 +611,7 @@ function featuredCoupon(raw: any): { enabled: boolean; code: string } {
 
 // Selos dinâmicos: os da loja (lidos na hora) + "Mais vendido" (guardado 60 s por loja). Falha = sem selos.
 const bestCache = new Map<string, Entry<number[]>>();
+/** Lista os produtos mais vendidos na live nos últimos 7 dias (pedidos pagos), agrupando variações no pai. */
 async function loadBestSellers(tenantId: string): Promise<number[]> {
   return await cached(bestCache, tenantId, 60_000, async () => {
     const since = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
@@ -570,6 +635,7 @@ async function loadBestSellers(tenantId: string): Promise<number[]> {
   }).catch(() => []);
 }
 
+/** Monta os selos de cada card: selos manuais da loja (na ordem escolhida) mais o "Mais vendido", se ligado. */
 async function loadBadges(tenantId: string, cfg: { enabled: boolean; mais_vendido: boolean }): Promise<Record<string, Badge[]>> {
   if (!cfg.enabled) return {};
   try {
@@ -620,6 +686,7 @@ async function loadShowing(tenantId: string): Promise<{ id: number; since: strin
   }
 }
 
+/** Lê os recursos ligados na vitrine (live_shop_settings.features) já normalizados; erro = tudo desligado. */
 async function loadFeatures(tenantId: string) {
   try {
     const { data } = await sb.from('live_shop_settings').select('features').eq('tenant_id', tenantId).maybeSingle();
@@ -632,6 +699,7 @@ async function loadFeatures(tenantId: string) {
 
 // Prova social: últimas vendas pagas da live (24 h), só primeiro nome + 1 item. Guardado 30 s por loja.
 const proofCache = new Map<string, Entry<any[]>>();
+/** Ação recent_sales: devolve as últimas vendas pagas para a prova social (se o recurso estiver ligado). */
 async function recentSales(tenant: any) {
   if (!(await loadFeatures(tenant.id)).prova_social.enabled) return json({ ok: true, sales: [] });
   const sales = await cached(proofCache, tenant.id, 30_000, async () => {
@@ -668,7 +736,9 @@ async function loadQtyTierIds(tenantId: string): Promise<Set<number>> {
 }
 
 // Contexto do preço por quantidade para um pedido/cupom: config + ids elegíveis (só busca os ids no modo "selecionados").
+// Contexto das promoções de um pedido: faixa por quantidade, ids elegíveis, upsell e kits.
 type PromoCtx = { cfg: QtyPricingConfig; ids: Set<number> | null; upsell: UpsellConfig; kits: Kit[] };
+/** Junta numa só leitura as configurações de faixa por quantidade, upsell e kits da loja. */
 async function qtyContext(tenantId: string): Promise<PromoCtx> {
   const f = await loadFeatures(tenantId);
   const cfg = f.qtd;
@@ -700,6 +770,7 @@ async function loadKits(tenantId: string): Promise<Array<Kit & { base_ids?: numb
   }
 }
 
+/** Monta os cards de cada kit ativo (modelos com estoque na live); kit "todos os produtos" usa a vitrine inteira. */
 async function loadKitCards(tenantId: string, affId?: string | null) {
   try {
     const kits = await loadKits(tenantId);
@@ -754,9 +825,11 @@ async function kitsSig(tenantId: string): Promise<string> {
   }
 }
 
+// ===== Seção: Promoções, faixa por quantidade, upsell e kits no pedido =====
 // Promoção "leve X pague Y" / progressiva na Loja da Live (fase 3, 06/12/2026).
 // Só entram as promoções marcadas pela loja para valer na live (product_promotions.apply_live) e no ar agora.
 // Variação sem categoria usa a categoria do produto pai. Falha (ex.: migração não rodada) = nenhuma promoção.
+// Lista das promoções no ar e o mapa produto → categoria (variações herdam a categoria do pai).
 type LivePromos = { list: Promocao[]; cat: Map<number, string | number> };
 async function loadLivePromos(tenantId: string): Promise<LivePromos> {
   const vazio: LivePromos = { list: [], cat: new Map() };
@@ -830,6 +903,7 @@ function applyQtyToLines<T extends { p: any; qty: number; unit: number; line: Li
   });
 }
 
+/** Lê os giros extras da roleta por produto (variações herdam do pai quando não têm valor próprio). */
 async function loadExtraSpins(tenantId: string): Promise<Record<string, number>> {
   try {
     const { data, error } = await sb.from('products').select('id, live_extra_spins')
@@ -850,6 +924,7 @@ async function loadExtraSpins(tenantId: string): Promise<Record<string, number>>
   }
 }
 
+// ===== Seção: Roleta, pré-cadastro e reconhecimento =====
 // "Consultar meu prêmio": número do pedido + celular da compra. Devolve só os nomes dos prêmios sorteados.
 // watch = a vitrine acompanhando o próprio pedido até o pagamento confirmar (abre a roleta sozinha): limite maior,
 // contado por aparelho + pedido. Consulta manual ("Consultar meu prêmio"): 10 a cada 10 min por IP.
@@ -913,6 +988,7 @@ async function leadRegister(body: any, tenant: any, ip: string) {
   return json({ ok: true, lucky_number });
 }
 
+/** Ação recognize: reconhece a cliente pelo IP (hash) visto antes, se tiver menos de 60 dias e não estiver bloqueada. */
 async function recognize(tenant: any, ip: string) {
   if (!ip || ip === 'unknown') return json({ ok: true, found: false });
   const ipHash = await sha256Hex(`${tenant.id}:${ip}`);
@@ -927,6 +1003,8 @@ async function recognize(tenant: any, ip: string) {
   return json({ ok: true, found: true, complete, customer, via: 'ip' });
 }
 
+// ===== Seção: Cadastro da cliente =====
+/** Ação customer_lookup: procura a cliente pelo celular (com limite de consultas) e diz se o cadastro está completo. */
 async function customerLookup(body: any, tenant: any, ip: string) {
   const phone = normPhone(body.phone);
   if (phone.length < 10 || phone.length > 11) return fail('Informe o celular com DDD.', 'INVALID_PHONE');
@@ -963,6 +1041,10 @@ async function mergeCheck(body: any, tenant: any, ip: string) {
   return json({ ok: true, eligible: !!data?.length });
 }
 
+/**
+ * Ação customer_save: valida nome, CPF, e-mail e endereço e cria/atualiza o cadastro da cliente.
+ * Cliente bloqueada não pode salvar.
+ */
 async function customerSave(body: any, tenant: any, ip: string) {
   const c = body.customer || {};
   const phone = normPhone(c.phone);
@@ -986,6 +1068,7 @@ async function customerSave(body: any, tenant: any, ip: string) {
   const existing = await findCustomer(tenant.id, phone);
   if (existing?.is_blocked) return fail('Não foi possível continuar com este número. Fale com a loja.', 'BLOCKED');
 
+    // Dados a gravar (os mesmos para atualizar ou criar).
   const payload: Record<string, unknown> = {
     name, cpf, email: email || null, cep, street, number,
     complement: String(c.complement ?? '').trim().slice(0, 120) || null, neighborhood, city, state,
@@ -1003,6 +1086,8 @@ async function customerSave(body: any, tenant: any, ip: string) {
   return json({ ok: true, phone });
 }
 
+// ===== Seção: Cupom, reserva e cancelamento =====
+/** Ação coupon_check: confere o cupom com os preços reais (já com faixa, upsell e kits) e devolve o desconto. */
 async function couponCheck(body: any, tenant: any, aff: any) {
   const coupon = await loadCoupon(tenant.id, body.code, aff?.id);
   if (!coupon) return json({ ok: true, valid: false, message: 'Cupom inválido ou expirado.' });
@@ -1029,6 +1114,7 @@ async function reserve(body: any, tenant: any, aff: any) {
   const p = products.get(productId);
   if (!p || !p.is_active || !['LIVE', 'AMBOS'].includes(p.sale_type)) return fail('Produto indisponível.', 'NOT_AVAILABLE');
 
+    // Compara o que a sessão já tinha reservado com o que quer agora e reserva/devolve só a diferença.
   const { data: cur } = await sb.from('live_cart_reservations').select('qty').eq('tenant_id', tenant.id).eq('session_id', sessionId).eq('product_id', productId).maybeSingle();
   const have = num(cur?.qty);
   const delta = want - have;
@@ -1043,6 +1129,7 @@ async function reserve(body: any, tenant: any, aff: any) {
     await sb.rpc('release_product_stock', { p_product_id: productId, p_qty: -delta });
   }
 
+    // Guarda a reserva da sessão (ou apaga, se zerou) com o prazo de expiração do carrinho.
   const expiresAt = new Date(Date.now() + Math.max(1, num(tenant.live_cart_minutes, 15)) * 60_000).toISOString();
   if (want === 0) {
     await sb.from('live_cart_reservations').delete().eq('tenant_id', tenant.id).eq('session_id', sessionId).eq('product_id', productId);
@@ -1054,6 +1141,10 @@ async function reserve(body: any, tenant: any, aff: any) {
   return json({ ok: true, qty: want, expires_at: want === 0 ? null : expiresAt });
 }
 
+/**
+ * Cancela um pedido pendente da Loja da Live (não pago, não cancelado, não "pagar na retirada") se o celular conferir.
+ * Devolve o estoque antes. Devolve true se cancelou.
+ */
 async function cancelPending(tenantId: string, orderId: number, phone: string) {
   const { data: o } = await sb.from('orders').select('id, customer_phone, is_paid, is_cancelled, source, payment_method').eq('tenant_id', tenantId).eq('id', orderId).maybeSingle();
   if (!o || o.is_paid || o.is_cancelled || o.source !== 'live_shop') return false;
@@ -1065,6 +1156,7 @@ async function cancelPending(tenantId: string, orderId: number, phone: string) {
   return true;
 }
 
+/** Ação cancel_order: cancela o pedido pendente da cliente. */
 async function cancelOrder(body: any, tenant: any) {
   const phone = normPhone(body.phone);
   const ok = await cancelPending(tenant.id, Number(body.order_id), phone);
@@ -1075,6 +1167,7 @@ async function cancelOrder(body: any, tenant: any) {
 // O pedido nasce quando a cliente adiciona o primeiro item e acompanha o carrinho: item novo entra no pedido, item
 // retirado sai dele, e o estoque segue a regra normal (reserva ao entrar no pedido, devolve ao sair ou ao cancelar).
 // O evento continua INSTAGRAM_LIVE e a origem live_shop (mesmas etiquetas de sempre).
+/** Procura o pedido aberto mais recente da cliente na Loja da Live (não pago, não cancelado, sem "pagar na retirada"). */
 async function findOpenLiveOrder(tenantId: string, phone: string) {
   const { data } = await sb.from('orders')
     .select('id, cart_id, customer_phone, payment_link, observation, coupon_code, affiliate_id, affiliate_commission_percent')
@@ -1102,6 +1195,11 @@ async function dropOpenOrder(order: any) {
   }
 }
 
+/**
+ * Ações cart_sync e create_order (modo pedido aberto): deixa o pedido igual ao carrinho da tela.
+ * Ajusta itens e estoque, recalcula valores (faixa, cupom, presente, promoção, afiliada) e devolve o estado final.
+ * finalize = true quando a cliente vai pagar (grava a nota e conta o uso do cupom).
+ */
 async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any) {
   const phone = normPhone(body.phone);
   const items = sanitizeItems(body.items);
@@ -1119,6 +1217,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
     return json({ ok: true, order_id: null, items_state: [] });
   }
 
+    // Carrega os produtos e separa os que ainda estão disponíveis na live.
   const products = await loadProducts(tenant.id, items.map((i) => i.product_id), aff?.id);
   const availableP = (p: any) => !!p && p.is_active && ['LIVE', 'AMBOS'].includes(p.sale_type);
 
@@ -1246,6 +1345,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
   }
   const subtotal = round2(lines.reduce((sum, l) => sum + l.unit * l.qty, 0));
 
+    // Cupom digitado; se não houver (ou for inválido), escolhe o automático que dá mais desconto.
   let couponCode: string | null = null, couponDiscount = 0, couponMessage: string | undefined, couponRow: any = null, couponAuto = false;
   if (body.coupon_code) {
     couponRow = await loadCoupon(tenant.id, body.coupon_code, aff?.id);
@@ -1262,12 +1362,14 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
     if (best) { couponRow = best.row; couponCode = best.row.code; couponDiscount = best.discount; couponAuto = true; couponMessage = undefined; }
   }
 
+    // Presente: o de maior valor mínimo que o subtotal alcança e ainda tem saldo.
   let giftName: string | null = null;
   const { data: gifts } = await sb.from('gifts').select('name, minimum_purchase_amount, auto_apply, quantity').eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true).order('minimum_purchase_amount', { ascending: false });
   const giftsLeft = await giftsWithLeft(tenant.id, (gifts || []).filter((g: any) => g.auto_apply !== false && subtotal >= num(g.minimum_purchase_amount)), order.id);
   const gift = giftsLeft.find((g: any) => g.left !== 0);
   if (gift) giftName = gift.name;
 
+    // Desconto total = cupom + promoção; monta a atualização do pedido.
   const promo = livePromoDiscount(lines, await loadLivePromos(tenant.id));
   const discount = round2(couponDiscount + promo.total);
   const total = round2(Math.max(0, subtotal - discount));
@@ -1294,9 +1396,11 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
 
   // cupom usado: conta ao fechar o pedido (primeira vez com este valor de carrinho)
   if (finalize && couponRow && (changed || !order.payment_link)) {
+        // ATENÇÃO: soma 1 ao uso do cupom lendo o valor antigo; dois pedidos ao mesmo tempo podem contar só um uso.
     await sb.from('coupons').update({ used_count: num(couponRow.used_count) + 1 }).eq('id', couponRow.id);
   }
 
+    // Se algum produto não pôde entrar (estoque ou limite), devolve o aviso com o estado atual dos itens.
   const itemsState = lines.map((l) => ({ product_id: l.pid, qty: l.qty }));
   if (problem) {
     const lp = products.get(problem.product_id);
@@ -1321,6 +1425,7 @@ async function syncOpenOrder(body: any, tenant: any, finalize: boolean, aff: any
 }
 
 // O que ja esta no pedido aberto da cliente (para ela ver o mesmo carrinho ao voltar, ou em outro aparelho)
+/** Ação cart_state: devolve os itens do pedido aberto da cliente para a tela remontar o carrinho. */
 async function cartState(body: any, tenant: any, aff: any) {
   const phone = normPhone(body.phone);
   if (phone.length < 10 || phone.length > 11) return json({ ok: true, order_id: null, lines: [] });
@@ -1347,9 +1452,15 @@ async function cartState(body: any, tenant: any, aff: any) {
   return json({ ok: true, order_id: order.id, coupon_code: baseCode && baseCode !== 'BOGO' ? baseCode : null, lines });
 }
 
+// ===== Seção: Ação create_order (pedido pendente) =====
+/**
+ * Cria o pedido pendente da Loja da Live: valida cliente e produtos, reserva estoque, calcula valores
+ * (faixa, cupom, presente, promoção, afiliada) e grava carrinho, itens e pedido. Em loja com pedido aberto, só finaliza.
+ */
 async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   // Loja com pedido aberto: o pedido ja existe (criado ao adicionar no carrinho). Aqui so fecha os valores e segue para o pagamento.
   if (tenant.live_open_order === true) return await syncOpenOrder(body, tenant, true, aff);
+    // Validações básicas: celular, carrinho com itens e cliente cadastrada e não bloqueada.
   const phone = normPhone(body.phone);
   const sessionId = String(body.session_id ?? '').slice(0, 80);
   const items = sanitizeItems(body.items);
@@ -1360,8 +1471,10 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   if (!customer) return fail('Complete seu cadastro para continuar.', 'NO_CUSTOMER');
   if (customer.is_blocked) return fail('Não foi possível continuar com este número. Fale com a loja.', 'BLOCKED');
 
+    // Se a tela pediu para substituir um pedido anterior, cancela ele antes.
   if (body.replace_order_id) await cancelPending(tenant.id, Number(body.replace_order_id), phone);
 
+    // Todos os produtos precisam continuar ativos e à venda na live.
   const products = await loadProducts(tenant.id, items.map((i) => i.product_id), aff?.id);
   for (const it of items) {
     const p = products.get(it.product_id);
@@ -1378,6 +1491,7 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   const undo = async () => { for (const r of reservedNow) await sb.rpc('release_product_stock', { p_product_id: r.product_id, p_qty: r.qty }); };
 
   let sessionRows: any[] = [];
+    // No modo "reservar ao adicionar", aproveita o que a sessão já tinha reservado.
   if (tenant.live_reserve_mode === 'cart' && sessionId) {
     const { data } = await sb.from('live_cart_reservations').select('product_id, qty').eq('tenant_id', tenant.id).eq('session_id', sessionId);
     sessionRows = data || [];
@@ -1445,6 +1559,7 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   }).select('id').single();
   if (cartErr || !cart) { await undo(); console.error('[live-shop] cart:', cartErr?.message); return fail('Não foi possível criar o pedido. Tente novamente.', 'ORDER_ERROR'); }
 
+    // Desfaz tudo (pedido, itens, carrinho e reservas) se algum passo seguinte falhar.
   const rollbackAll = async (cartId: number, orderId?: number) => {
     if (orderId) await sb.from('orders').delete().eq('id', orderId);
     await sb.from('cart_items').delete().eq('cart_id', cartId);
@@ -1478,6 +1593,7 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
 
   // a reserva do carrinho virou pedido
   if (sessionRows.length) await sb.from('live_cart_reservations').delete().eq('tenant_id', tenant.id).eq('session_id', sessionId);
+    // ATENÇÃO: o uso do cupom é somado lendo o valor antigo (pode perder contagem com pedidos simultâneos).
   if (couponRow) await sb.from('coupons').update({ used_count: num(couponRow.used_count) + 1 }).eq('id', couponRow.id);
   await touchVisitor(tenant.id, ip, phone, customer.id);
 
@@ -1489,6 +1605,7 @@ async function createOrder(body: any, tenant: any, ip: string, aff: any) {
   });
 }
 
+// ===== Seção: Roteador das ações (entrada principal) =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   try {
@@ -1503,6 +1620,7 @@ Deno.serve(async (req) => {
     // ref = link da afiliada aberto agora (define a vitrine); attr_ref = afiliada lembrada no aparelho (só atribui a venda, preços e cupons)
     const affView = await getAffiliate(tenant, body.ref);
     const aff = affView || (await getAffiliate(tenant, body.attr_ref));
+        // Cada ação da tela chama a função correspondente; catalog e catalog_version passam pelo cache curto.
     switch (body.action) {
       case 'catalog':
       case 'catalog_version': {

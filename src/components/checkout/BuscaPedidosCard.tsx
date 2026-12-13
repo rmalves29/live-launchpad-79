@@ -1,11 +1,14 @@
 // Parte da tela do Checkout do sistema (/t/:slug/checkout), separada do PublicCheckout.tsx sem mudar o layout.
 // O que a tela mostra é conferido pelo teste visual tests/visual/checkout.mjs.
+// Cartão "Buscar Pedidos em Aberto": o cliente escolhe buscar por telefone, @ do Instagram ou @ do TikTok.
+// Quem usa: src/pages/pedidos/PublicCheckout.tsx, que faz a busca de verdade (função searchOrders).
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Loader2, Search, Phone } from 'lucide-react';
 import type { CheckoutLookupType } from '@/lib/social-handle';
 
+/** Props: tipo de busca escolhido, valores digitados e a função de busca que vem da página. */
 export interface BuscaPedidosCardProps {
   isAmarTheme: boolean;
   lookupType: CheckoutLookupType;
@@ -20,6 +23,7 @@ export interface BuscaPedidosCardProps {
   searched: boolean;
 }
 
+/** Cartão de busca de pedidos em aberto do checkout público. */
 export function BuscaPedidosCard({ isAmarTheme, lookupType, setLookupType, phone, onPhoneChange, handleInput, setHandleInput, searchOrders, loadingOrders, searched }: BuscaPedidosCardProps) {
   return (
     <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
@@ -30,6 +34,7 @@ export function BuscaPedidosCard({ isAmarTheme, lookupType, setLookupType, phone
         </CardTitle>
       </CardHeader>
       <CardContent className="p-6">
+        {/* Botões para escolher buscar por Telefone, @ Instagram ou @ TikTok */}
         <div className="grid grid-cols-3 gap-2 mb-4" role="radiogroup" aria-label="Buscar pedidos por">
           {([
             { value: 'phone', label: 'Telefone' },
@@ -49,9 +54,11 @@ export function BuscaPedidosCard({ isAmarTheme, lookupType, setLookupType, phone
             </Button>
           ))}
         </div>
+        {/* Rótulo do campo muda conforme o tipo de busca */}
         <label className="text-sm font-medium mb-2 block">
           {lookupType === 'phone' ? 'Telefone do cliente' : lookupType === 'tiktok' ? 'Seu @ do TikTok' : 'Seu @ do Instagram'}
         </label>
+        {/* Campo de busca (telefone com máscara ou @ sem o símbolo "@") e botão Buscar; Enter também busca */}
         <div className="flex gap-3">
           <div className="relative flex-1">
             {lookupType === 'phone' ? (
@@ -90,6 +97,7 @@ export function BuscaPedidosCard({ isAmarTheme, lookupType, setLookupType, phone
             <span className="ml-2 font-medium">Buscar Pedidos</span>
           </Button>
         </div>
+        {/* Dica que aparece antes da primeira busca */}
         {!searched && (
           <div className="mt-6 text-center py-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
             <Search className="h-10 w-10 mx-auto text-slate-300 dark:text-slate-600 mb-3" />

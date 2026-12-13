@@ -1,3 +1,9 @@
+/**
+ * AvailabilitySettings — cartão de configuração "Dias para postagem" (prazo de manuseio).
+ * Lê e grava `handling_days` na tabela `app_settings` (linha única, id = 1).
+ * Esse número de dias é somado ao prazo de entrega da transportadora no cálculo de frete.
+ * ATENÇÃO: a tabela `app_settings` usada aqui não tem filtro de empresa (tenant); parece uma configuração global da plataforma.
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -7,16 +13,19 @@ import { Clock, Save } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 
+/** Componente do cartão. Não recebe props. */
 export const AvailabilitySettings = () => {
   const { toast } = useToast();
   const [handlingDays, setHandlingDays] = useState<number>(3);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // Carrega o valor salvo ao abrir.
   useEffect(() => {
     loadSettings();
   }, []);
 
+  /** Busca `handling_days` no banco. PGRST116 = nenhuma linha ainda (usa o padrão 3). */
   const loadSettings = async () => {
     setLoading(true);
     try {
@@ -40,6 +49,7 @@ export const AvailabilitySettings = () => {
     }
   };
 
+  /** Grava o valor (upsert na linha id = 1) e avisa com um toast. */
   const saveSettings = async () => {
     setSaving(true);
     try {
@@ -80,6 +90,7 @@ export const AvailabilitySettings = () => {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Campo de dias para postagem */}
         <div>
           <Label htmlFor="handling_days">Dias para postagem</Label>
           <div className="flex items-center space-x-4 mt-2">
@@ -101,6 +112,7 @@ export const AvailabilitySettings = () => {
           </p>
         </div>
 
+        {/* Botão salvar */}
         <Button 
           onClick={saveSettings}
           disabled={saving || loading}

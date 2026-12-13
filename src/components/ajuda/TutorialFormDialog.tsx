@@ -1,3 +1,8 @@
+/**
+ * TutorialFormDialog — janela para cadastrar ou editar um vídeo tutorial (YouTube) da Ajuda.
+ * Quem usa: src/pages/ajuda/Index.tsx (super admin gerenciando os vídeos).
+ * Banco: grava na tabela `help_tutorials`. As categorias (páginas do sistema) vêm de src/lib/help-page-key.
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -9,6 +14,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { toast } from 'sonner';
 import { ALL_HELP_PAGES, HELP_GROUPS, extractYoutubeId } from '@/lib/help-page-key';
 
+/** Uma linha da tabela help_tutorials (um vídeo ligado a uma página do sistema). */
 export interface TutorialRow {
   id: string;
   page_key: string;
@@ -18,8 +24,10 @@ export interface TutorialRow {
   sort_order: number;
 }
 
+// Formulário vazio: começa na categoria "dashboard".
 const EMPTY = { page_key: 'dashboard', title: '', youtube_url: '', description: '', sort_order: 0 };
 
+/** Props da janela: aberta/fechada, vídeo em edição (ou null para novo) e aviso de "salvou". */
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -28,10 +36,12 @@ interface Props {
   onSaved: () => void;
 }
 
+/** Janela de cadastro/edição de vídeo tutorial. */
 export function TutorialFormDialog({ open, onOpenChange, editing, onSaved }: Props) {
   const [form, setForm] = useState<Omit<TutorialRow, 'id'>>(EMPTY);
   const [saving, setSaving] = useState(false);
 
+  // Toda vez que a janela abre, preenche com o vídeo em edição ou limpa para um novo.
   useEffect(() => {
     if (!open) return;
     setForm(
@@ -47,6 +57,7 @@ export function TutorialFormDialog({ open, onOpenChange, editing, onSaved }: Pro
     );
   }, [open, editing]);
 
+  /** Valida (título, link e se é link do YouTube válido) e salva: update se está editando, insert se é novo. */
   async function save() {
     if (!form.title.trim() || !form.youtube_url.trim()) {
       toast.error('Preencha título e link do YouTube.');
@@ -68,6 +79,7 @@ export function TutorialFormDialog({ open, onOpenChange, editing, onSaved }: Pro
     onSaved();
   }
 
+  // Nome amigável da categoria a partir da chave da página.
   const labelOf = (key: string) => ALL_HELP_PAGES.find((p) => p.key === key)?.label || key;
 
   return (
@@ -77,6 +89,7 @@ export function TutorialFormDialog({ open, onOpenChange, editing, onSaved }: Pro
           <DialogTitle>{editing ? 'Editar vídeo' : 'Novo vídeo'}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
+          {/* Categoria (página do sistema onde o vídeo aparece), agrupada por menu */}
           <div>
             <Label>Categoria</Label>
             <Select value={form.page_key} onValueChange={(v) => setForm((f) => ({ ...f, page_key: v }))}>

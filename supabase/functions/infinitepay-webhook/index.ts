@@ -2,19 +2,27 @@
 // Recebe webhook do InfinitePay e marca o pedido como pago.
 // Como o InfinitePay não envia HMAC, validamos o pagamento via payment_check
 // antes de marcar is_paid = true (defesa contra spoofing).
+//
+// Quem chama: a InfinitePay (link de pagamento do pedido, gateway da PRÓPRIA loja). O endereço do webhook leva o
+// tenant_id e o order_nsu na URL. Tabelas: orders (achado pelo nsu dentro do link de pagamento) e
+// integration_infinitepay (handle da loja, usado na confirmação). Marca o pedido como pago com forma de pagamento
+// (pix, crédito ou débito) e parcelas; pedido já pago não é mexido.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada da função (recebe o webhook) =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   try {
+    // Identificadores que vêm na URL do webhook
     const url = new URL(req.url);
     const tenantIdParam = url.searchParams.get("tenant_id");
     const orderNsuParam = url.searchParams.get("order_nsu");
@@ -53,6 +61,7 @@ serve(async (req) => {
     }
 
     // Buscar o pedido pelo order_nsu salvo no payment_link
+    // ATENÇÃO: a busca é por "contém nsu=<valor>" no link; um nsu que seja começo de outro (ex.: 12 e 123) pode casar com o pedido errado.
     const nsuToFind = orderNsuParam || orderNsu;
     let orderQuery = sb
       .from("orders")
@@ -81,6 +90,7 @@ serve(async (req) => {
       });
     }
 
+    // Loja do pedido: a da URL ou, se não vier, a do pedido encontrado
     const tenantId = tenantIdParam || orders[0].tenant_id;
 
     // Buscar handle do tenant
@@ -135,6 +145,7 @@ serve(async (req) => {
       console.error("[infinitepay-webhook] Erro no payment_check:", err);
     }
 
+    // ATENÇÃO: com isto, se a confirmação na InfinitePay falhar, basta o próprio webhook dizer "pago" para marcar o pedido — anula a defesa contra webhook falso descrita no topo.
     // Se payment_check falhar mas o webhook diz paid, ainda confiamos parcialmente
     // mas marcamos só se vier do webhook E foi possível bater alguma confirmação
     if (!confirmedPaid && paid) {
@@ -149,12 +160,14 @@ serve(async (req) => {
       });
     }
 
+    // Forma de pagamento conforme o meio de captura
     // Determinar payment_method baseado no capture_method
     let paymentMethod = "infinitepay";
     if (captureMethod === "pix") paymentMethod = "infinitepay_pix";
     else if (captureMethod === "credit_card" || captureMethod === "credit") paymentMethod = "infinitepay_credit";
     else if (captureMethod === "debit_card" || captureMethod === "debit") paymentMethod = "infinitepay_debit";
 
+    // Marca como pagos os pedidos encontrados que ainda não estavam pagos
     for (const ord of orders) {
       if (ord.is_paid) continue;
       const { error: updErr } = await sb

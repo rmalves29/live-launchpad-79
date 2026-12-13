@@ -6,17 +6,22 @@ import { blingAppCreds, cartzyBlingApp } from "./bling-app.ts";
 //  - Estoque: sempre lê o saldo ATUAL do depósito escolhido na API (não confia no corpo do aviso, que pode chegar repetido/fora de ordem).
 //  - Produto: atualiza nome, ativo/inativo e SKU ERP. NÃO mexe em código "C", preço, preço promocional, foto nem tipo de venda.
 //  - Variações: nova variação no Bling vira filho no Cartzy; variação removida no Bling é só desativada no Cartzy.
+// Quem usa: bling-webhook (avisos), erp-stock-reconcile (cron de estoque), bling-sweep-deleted (cron) e next-product-code.ts.
+// Tabelas: integration_bling, products, erp_stock_sync_state; função do banco erp_pending_qty.
 // deno-lint-ignore-file no-explicit-any
 
+// Endereço da API v3 do Bling e pausa simples.
 const BLING = "https://api.bling.com.br/Api/v3";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- assinatura ----------
+// Calcula a assinatura HMAC-SHA256 (em hexadecimal) do corpo recebido.
 async function hmacHex(secret: string, raw: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw));
   return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+// Compara dois textos sem vazar tempo (evita adivinhar a assinatura pela demora da resposta).
 function sameString(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -98,6 +103,7 @@ export async function diagnoseSignature(supabase: any, raw: string, header: stri
 }
 
 // ---------- token + chamadas ----------
+// Renova o token de acesso com o refresh token (aplicativo do Cartzy ou da loja) e grava o novo token; null se falhar.
 async function refreshToken(supabase: any, integ: any): Promise<string | null> {
   if (!integ.refresh_token || !blingAppCreds(integ)) return null;
   try {
@@ -119,6 +125,7 @@ async function refreshToken(supabase: any, integ: any): Promise<string | null> {
     return null;
   }
 }
+/** Devolve um token válido: se faltam menos de 5 min para vencer, tenta renovar (se falhar, usa o atual). */
 export async function validToken(supabase: any, integ: any): Promise<string | null> {
   if (integ.token_expires_at && new Date(integ.token_expires_at).getTime() - Date.now() < 5 * 60 * 1000) {
     return (await refreshToken(supabase, integ)) || integ.access_token;
@@ -126,6 +133,7 @@ export async function validToken(supabase: any, integ: any): Promise<string | nu
   return integ.access_token;
 }
 
+/** GET na API do Bling com pausa de 380ms antes de cada chamada e até 4 tentativas quando vem 429 (limite de chamadas). */
 export async function blingGet(token: string, path: string): Promise<{ ok: boolean; status: number; data: any }> {
   for (let attempt = 1; attempt <= 4; attempt++) {
     await sleep(380);
@@ -137,6 +145,7 @@ export async function blingGet(token: string, path: string): Promise<{ ok: boole
   return { ok: false, status: 429, data: {} };
 }
 
+/** Saldo virtual de cada produto no depósito informado (mapa id do produto no Bling -> saldo); vazio se a chamada falhar. */
 export async function depositBalances(token: string, depositId: number, ids: number[]): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (!ids.length) return out;
@@ -149,6 +158,7 @@ export async function depositBalances(token: string, depositId: number, ids: num
   return out;
 }
 
+// Lê o texto da variação do Bling (ex.: "Cor:Azul;Tamanho:M") e separa cor, tamanho e um rótulo para o nome.
 function parseVariation(raw: string) {
   const attrs: Record<string, string> = {};
   for (const part of String(raw || "").split(";")) {
@@ -243,11 +253,14 @@ export async function pendingQty(supabase: any, tenantId: string, erp: string, p
   return out;
 }
 
+/** Grava/atualiza o estado da sincronização de estoque do ERP da loja (ex.: quando houve a última mudança). */
 export async function touchErpState(supabase: any, tenantId: string, erp: string, patch: Record<string, any>) {
   await supabase.from("erp_stock_sync_state").upsert({ tenant_id: tenantId, erp, ...patch, updated_at: new Date().toISOString() }, { onConflict: "tenant_id,erp" });
 }
 
 // ---------- aviso de ESTOQUE ----------
+// Atualiza o estoque de um produto ligado: confere o depósito, liga pelo código se ainda não estiver ligado,
+// lê o saldo atual na API, desconta o que está reservado no Cartzy e grava. Devolve um texto curto do que aconteceu.
 export async function syncStockEvent(supabase: any, integ: any, token: string, data: any): Promise<string> {
   const blingId = Number(data?.produto?.id ?? data?.idProduto ?? data?.id);
   if (!blingId) return "sem_id_do_produto";
@@ -278,6 +291,8 @@ export async function syncStockEvent(supabase: any, integ: any, token: string, d
 }
 
 // ---------- aviso de PRODUTO ----------
+// Aplica a mudança de um produto do Bling: excluído vira desativado e zerado; senão atualiza nome, ativo e SKU ERP
+// do produto pai e cria/atualiza/desativa as variações. Devolve um resumo das mudanças.
 export async function syncProductEvent(supabase: any, integ: any, token: string, eventName: string, data: any): Promise<string> {
   const tenantId = integ.tenant_id;
   const evId = Number(data?.id ?? data?.produto?.id);
@@ -309,6 +324,7 @@ export async function syncProductEvent(supabase: any, integ: any, token: string,
   const { data: localRoot } = await supabase.from("products").select("id, name, is_active, sku_erp, sale_type, image_url").eq("tenant_id", tenantId).eq("bling_product_id", rootId).maybeSingle();
   if (!localRoot) return "produto_nao_vinculado";
 
+  // Compara nome, ativo/inativo e código do pai e só grava o que mudou.
   const changes: string[] = [];
   const nome = String(root.nome || "").trim();
   const codigo = String(root.codigo || "").trim();
@@ -324,12 +340,15 @@ export async function syncProductEvent(supabase: any, integ: any, token: string,
   if (blingKids.length) {
     const { data: kids } = await supabase.from("products").select("id, bling_product_id, name, size, color, is_active, sku_erp").eq("tenant_id", tenantId).eq("parent_product_id", localRoot.id);
     const byBling = new Map<number, any>((kids || []).filter((k: any) => k.bling_product_id).map((k: any) => [Number(k.bling_product_id), k]));
+    // ATENÇÃO: aqui usa só o depósito escolhido na integração; sem escolha, a variação nova nasce com estoque 0
+    // (o aviso de estoque usa também o depósito padrão do Bling).
     const depositId = Number(integ.bling_deposit_id) || 0;
     const baseName = nome || localRoot.name;
 
     const missing = blingKids.filter((k) => !byBling.has(Number(k.id)));
     const balances = missing.length && depositId ? await depositBalances(token, depositId, missing.map((k) => Number(k.id))) : new Map<number, number>();
 
+    // Para cada variação do Bling: atualiza a que já existe no Cartzy ou cria uma nova.
     for (const k of blingKids) {
       const kid = Number(k.id);
       const v = parseVariation(k.variacao?.nome || "");

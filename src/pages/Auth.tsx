@@ -1,3 +1,11 @@
+/**
+ * Arquivo: pages/Auth.tsx (rota /auth quando o endereço NÃO é de uma loja específica)
+ * Tela de login / criação de conta do sistema (painel principal). Com loja no endereço, src/App.tsx usa TenantAuth.
+ * Depois do login confere se a conta pode entrar: super admin entra sempre; afiliada vai para /afiliado;
+ * empresa sem pagamento vai para /contratacao/pagamento; assinatura vencida vai para a renovação;
+ * empresa inativa/bloqueada mostra o aviso e desloga. Também envia o e-mail de "Esqueci minha senha".
+ * Banco: tabelas profiles (tenant_id, role, access_scope) e tenants. Login por signInWithPasswordResilient (lib/auth-password).
+ */
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -11,12 +19,14 @@ import cartzyLogo from "@/assets/cartzy-logo.png";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isInvalidCredentialsError, isNetworkAuthError, signInWithPasswordResilient } from "@/lib/auth-password";
 
+/** Tela de login/cadastro. Depois de entrar, volta para a página que a pessoa tentou abrir (ou /relatorios). */
 export default function Auth() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as any)?.from?.pathname || "/relatorios";
 
+  // Modo da tela (entrar ou criar conta), campos digitados e erro de acesso mostrado no aviso vermelho
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -27,6 +37,11 @@ export default function Auth() {
     document.title = mode === "login" ? "Entrar - Sistema" : "Criar conta - Sistema";
   }, [mode]);
 
+  /**
+   * Confere se a empresa da conta pode usar o sistema.
+   * Devolve { allowed: true } ou { allowed: false, reason } — reason pode ser um texto para mostrar
+   * ou os códigos especiais 'signup_unpaid' e 'subscription_expired' (que mandam para outra página).
+   */
   const checkTenantAccess = async (userId: string): Promise<{ allowed: boolean; reason?: string; tenantName?: string }> => {
     try {
       // Pequeno delay para garantir que a sessão está estabelecida
@@ -133,6 +148,7 @@ export default function Auth() {
     }
   };
 
+  /** Faz o login e manda a pessoa para a página certa conforme o tipo de conta e a situação da empresa. */
   const handleLogin = async () => {
     setLoading(true);
     setAccessError(null);
@@ -201,6 +217,7 @@ export default function Auth() {
 
       toast({ title: "Bem-vindo!", description: "Login realizado com sucesso." });
       navigate(from, { replace: true });
+    // Erros do login: senha errada, falha de conexão ou outro erro
     } catch (err: any) {
       console.error('[Auth] Erro no login', err);
 
@@ -224,6 +241,7 @@ export default function Auth() {
     }
   };
 
+  /** Cria uma conta nova (Supabase Auth) e volta para o modo "Entrar". */
   const handleSignup = async () => {
     setLoading(true);
     try {
@@ -243,6 +261,7 @@ export default function Auth() {
     }
   };
 
+  /** Envia o e-mail de redefinição de senha (o link abre /reset-password). */
   // Use Supabase's built-in password reset flow
   const handlePasswordReset = async () => {
     if (!email) {
@@ -263,6 +282,7 @@ export default function Auth() {
     }
   };
 
+  // ===== Seção: tela =====
   return (
     <div className="min-h-screen flex items-center justify-center bg-background">
       <main className="w-full max-w-md p-4">
@@ -279,6 +299,7 @@ export default function Auth() {
             <AlertDescription className="mt-2">
               <p className="mb-3">{accessError}</p>
               <div className="flex flex-col gap-1 text-sm">
+                {/* ATENÇÃO: telefone (11) 99999-9999 e e-mail suporte@orderzap.com.br parecem dados de exemplo/antigos */}
                 <div className="flex items-center gap-2">
                   <Phone className="h-3 w-3" />
                   <span>Suporte: (11) 99999-9999</span>
@@ -292,6 +313,7 @@ export default function Auth() {
           </Alert>
         )}
 
+        {/* Cartão com o formulário de e-mail e senha */}
         <Card>
           <CardHeader>
             <CardTitle className="text-center">
@@ -326,6 +348,7 @@ export default function Auth() {
               />
             </div>
 
+            {/* Botões: Entrar + "Esqueci minha senha" ou Criar conta */}
             {mode === "login" ? (
               <>
                 <Button className="w-full" onClick={handleLogin} disabled={loading}>
@@ -348,6 +371,7 @@ export default function Auth() {
               </Button>
             )}
 
+            {/* Alternar entre entrar e criar conta */}
             <div className="text-center text-sm text-muted-foreground">
               {mode === "login" ? (
                 <>

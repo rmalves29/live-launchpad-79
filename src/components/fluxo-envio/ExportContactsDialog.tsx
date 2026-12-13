@@ -1,3 +1,16 @@
+/**
+ * ExportContactsDialog — janela de exportação em CSV do Fluxo de Envio.
+ *
+ * O que faz: dois modos —
+ *   "contacts": contatos dos grupos com status (no grupo, saiu, não verificado);
+ *   "movements": movimentação (entradas/saídas) dos grupos.
+ * Filtros: status (só em contatos), campanha, período (de/até) e grupos. Quem monta o CSV é o servidor;
+ * a tela só mostra o resumo e baixa o arquivo.
+ *
+ * Quem usa: telas/relatórios do Fluxo de Envio.
+ * Banco: lê fe_groups e fe_campaigns para os filtros.
+ * Edge Function: "fe-export-contacts" (devolve { success, summary, csv, grupos_com_erro }).
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -8,6 +21,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Download, Loader2 } from 'lucide-react';
 
+/** Props: aberta/fechada, id da loja e modo da exportação ('contacts' ou 'movements'). */
 interface Props {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -15,8 +29,10 @@ interface Props {
   mode: 'contacts' | 'movements';
 }
 
+/** Resumo devolvido pelo servidor (total e, em contatos, a contagem por status). */
 interface Summary { total: number; no_grupo?: number; saiu?: number; nao_verificado?: number; sem_numero?: number }
 
+/** Faz o navegador baixar o texto CSV como arquivo (cria um link temporário e clica nele). */
 function downloadCsv(csv: string, filename: string) {
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -26,8 +42,10 @@ function downloadCsv(csv: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
+/** Data de hoje no horário de Brasília (UTC-3) no formato AAAA-MM-DD, usada no nome do arquivo. */
 const today = () => new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
 
+/** Janela de exportação. Só fecha pelos botões (clique fora e Esc são bloqueados). */
 export default function ExportContactsDialog({ open, onOpenChange, tenantId, mode }: Props) {
   const [groups, setGroups] = useState<{ id: string; group_name: string }[]>([]);
   const [campaigns, setCampaigns] = useState<{ id: string; name: string }[]>([]);
@@ -42,6 +60,7 @@ export default function ExportContactsDialog({ open, onOpenChange, tenantId, mod
   const [groupErrors, setGroupErrors] = useState<{ grupo: string; erro: string }[]>([]);
   const [csv, setCsv] = useState<string | null>(null);
 
+    // Ao abrir: limpa o resultado anterior e carrega grupos e campanhas para os filtros
   useEffect(() => {
     if (!open || !tenantId) return;
     setSummary(null); setCsv(null); setError(null); setGroupErrors([]);
@@ -53,6 +72,7 @@ export default function ExportContactsDialog({ open, onOpenChange, tenantId, mod
 
   const filename = mode === 'contacts' ? `contatos-grupos-${today()}.csv` : `movimentacao-grupos-${today()}.csv`;
 
+    /** Botão "Gerar": pede o CSV para fe-export-contacts com os filtros escolhidos e guarda resumo + CSV. */
   const generate = async () => {
     setLoading(true); setError(null); setSummary(null); setCsv(null); setGroupErrors([]);
     try {
@@ -73,9 +93,11 @@ export default function ExportContactsDialog({ open, onOpenChange, tenantId, mod
     }
   };
 
+    /** Marca/desmarca um grupo no filtro (nenhum marcado = todos). */
   const toggleGroup = (id: string) =>
     setGroupIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
+    // ===== Seção: Tela (filtros, resumo e botões) =====
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -146,6 +168,7 @@ export default function ExportContactsDialog({ open, onOpenChange, tenantId, mod
         </div>
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+                    {/* ATENÇÃO: depois de gerar, mudar os filtros não limpa o CSV; "Baixar CSV" baixa o resultado antigo até reabrir a janela. */}
           {csv ? (
             <Button onClick={() => downloadCsv(csv, filename)}><Download className="mr-1 h-4 w-4" /> Baixar CSV</Button>
           ) : (

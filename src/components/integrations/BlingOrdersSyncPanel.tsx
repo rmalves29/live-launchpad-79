@@ -1,3 +1,16 @@
+/**
+ * BlingOrdersSyncPanel — cartão "Sincronização de Pedidos" da integração com o Bling.
+ * Usado por: BlingIntegration.tsx (aparece quando o Bling está autorizado e o módulo "Gestão de Pedidos" está ligado).
+ * O que faz (cada botão chama uma Edge Function com o token do usuário logado):
+ *  - Enviar um pedido específico ........ `bling-sync-orders` action send_order
+ *  - Forçar reenvio (cria pedido NOVO) .. `bling-sync-orders` action force_resync_order (skip_stock: true)
+ *  - Enviar todos os pagos pendentes .... `bling-sync-orders` action sync_all (com filtro opcional de datas)
+ *  - Buscar pedidos do Bling ............ `bling-sync-orders` action fetch_orders (só conta e mostra no console)
+ *  - Buscar rastreios ................... `sync-bling-tracking` (atualiza rastreio e manda WhatsApp ao cliente)
+ *  - Corrigir fretes .................... `bling-fix-freight` (primeiro simula com dry_run, pede confirmação, depois corrige)
+ * Tabela lida direto: `orders` (contagem de pedidos pagos ainda sem bling_order_id).
+ * Erros de escopo/permissão do Bling são repassados para a tela-mãe via setScopeError (mostra o cartão vermelho).
+ */
 import { useState } from 'react';
 import { useQuery, QueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -20,13 +33,16 @@ import {
   Truck
 } from 'lucide-react';
 
+/** Propriedades: loja (tenantId), queryClient da tela-mãe (para recarregar dados) e função que mostra o erro de permissão. */
 interface BlingOrdersSyncPanelProps {
   tenantId: string;
   queryClient: QueryClient;
   setScopeError: (error: string | null) => void;
 }
 
+/** Painel com os botões de envio/importação de pedidos, rastreios e correção de frete entre o Cartzy e o Bling. */
 export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeError }: BlingOrdersSyncPanelProps) {
+  // Estados de "carregando" de cada botão + campos digitados (datas e ids de pedido).
   const [isSyncing, setIsSyncing] = useState(false);
   const [isFetching, setIsFetching] = useState(false);
   const [isFixingFreight, setIsFixingFreight] = useState(false);
@@ -63,9 +79,12 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     refetchInterval: 30000,
   });
 
+  // ATENÇÃO: syncedCount é sempre 0 (código morto) — o selo "sincronizado(s)" nunca aparece.
   // Por enquanto, não temos contagem de sincronizados (coluna não existe)
   const syncedCount = 0;
 
+  // ===== Seção: Ações dos botões =====
+  /** Envia um único pedido (id digitado) ao Bling. Se já estava sincronizado, a função responde `skipped`. */
   const handleSyncSingle = async () => {
     const orderId = parseInt(singleOrderId.trim(), 10);
     if (isNaN(orderId)) {
@@ -73,6 +92,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
       return;
     }
 
+    // Chama a função `bling-sync-orders` com o token do usuário logado.
     setIsSyncingSingle(true);
     try {
       setScopeError(null);
@@ -101,6 +121,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
         throw new Error(result.error || 'Erro ao sincronizar pedido');
       }
 
+      // Mostra mensagem conforme o resultado (já sincronizado, enviado ou só processado) e recarrega a contagem.
       if (result.success) {
         const data = result.data;
         if (data.skipped) {
@@ -123,6 +144,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     }
   };
 
+  /** Envia ao Bling todos os pedidos pagos ainda não sincronizados (respeitando as datas inicial/final, se preenchidas). */
   const handleSyncAll = async () => {
     setIsSyncing(true);
     try {
@@ -167,6 +189,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
           setScopeError(scopeIssue.error);
         }
         
+        // Resumo: nada pendente, só pedidos antigos ignorados, ou contagem de enviados/falhas/ignorados.
         if (data.synced === 0 && data.failed === 0 && data.skipped === 0) {
           toast.info('Nenhum pedido pendente para sincronizar!');
         } else if (data.synced === 0 && data.failed === 0 && data.skipped > 0) {
@@ -191,6 +214,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     }
   };
 
+  /** Busca os últimos pedidos cadastrados no Bling. Só mostra a quantidade em toast e lista no console (não grava nada). */
   const handleFetchFromBling = async () => {
     setIsFetching(true);
     try {
@@ -232,6 +256,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     }
   };
 
+  /** Busca códigos de rastreio no Bling (função `sync-bling-tracking`); a função também manda WhatsApp ao cliente quando acha código novo. */
   const handleSyncTracking = async () => {
     setIsSyncingTracking(true);
     try {
@@ -275,6 +300,10 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     }
   };
 
+  /**
+   * Força o reenvio de um pedido que já estava no Bling: cria um pedido NOVO lá (o antigo precisa ser apagado à mão no Bling).
+   * Pede confirmação antes. Envia skip_stock: true para não baixar estoque de novo.
+   */
   const handleForceResync = async () => {
     const orderId = parseInt(forceResyncOrderId.trim(), 10);
     if (isNaN(orderId)) {
@@ -326,6 +355,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     }
   };
 
+  /** Corrige o valor do frete de pedidos já enviados ao Bling: simula (dry_run), pergunta, e só então corrige de verdade. */
   const handleFixFreight = async () => {
     setIsFixingFreight(true);
     try {
@@ -400,6 +430,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -413,6 +444,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
               Envie pedidos do sistema para o Bling ou busque pedidos do Bling
             </CardDescription>
           </div>
+          {/* Selos de contagem: sincronizados / pendentes / tudo sincronizado */}
           <div className="flex gap-2">
             {typeof syncedCount === 'number' && syncedCount > 0 && (
               <Badge variant="default" className="bg-green-600">
@@ -634,6 +666,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
           </Button>
         </div>
 
+        {/* Dica sobre o limite de 50 pedidos por vez */}
         <Alert>
           <Info className="h-4 w-4" />
           <AlertDescription>

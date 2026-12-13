@@ -1,14 +1,25 @@
+/**
+ * pagarme-create-subscription-v2 — cria a assinatura MENSAL recorrente no cartão de um plano do Cartzy para uma empresa.
+ * Quem chama: a tela de planos/assinatura, com plano, cartão (ou token do cartão), titular e endereço, e o login do usuário.
+ * Usa a conta Pagar.me do Cartzy (PAGARME_ORDERZAP_API_KEY e PAGARME_ORDERZAP_PUBLIC_KEY para tokenizar o cartão).
+ * Tabelas: profiles (permissão), subscription_recurrences (registro da assinatura), tenants (validade, plano e módulos liberados).
+ * Planos por módulo (live, grupos_vip, completo) têm preço do servidor (_shared/plan-modules.ts); planos antigos usam o preço enviado.
+ * A confirmação das próximas cobranças chega por pagarme-subscription-webhook.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { getModulePlan } from "../_shared/plan-modules.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+/** Endereço base da API v5 da Pagar.me. */
 const PAGARME_API = "https://api.pagar.me/core/v5";
 
+/** Dados que a tela envia para criar a assinatura. */
 interface Body {
   tenant_id: string;
   plan_id: string; // basic | pro | enterprise (legados) ou live | grupos_vip | completo (por módulo)
@@ -38,6 +49,7 @@ interface Body {
   };
 }
 
+/** Monta resposta JSON com CORS (esta função sempre responde 200, com success true/false). */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -45,10 +57,12 @@ function json(body: unknown, status = 200) {
   });
 }
 
+/** Monta o cabeçalho de autenticação Basic da Pagar.me a partir da chave secreta. */
 function pagarmeAuthHeader(secret: string) {
   return "Basic " + btoa(`${secret}:`);
 }
 
+// ===== Seção: Entrada e permissões =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -89,6 +103,7 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "Sem permissão para este tenant" }, 200);
     }
 
+    // ===== Seção: Preço, intervalo e número de cobranças =====
     // Planos por módulo: sempre mensal, sem fim, e o preço vem do servidor (não do navegador).
     const modulePlan = getModulePlan(body.plan_id);
     const interval_months = modulePlan ? 1 : (Number(body.interval_months) > 0 ? Number(body.interval_months) : 1);
@@ -102,6 +117,7 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "Preço inválido" }, 200);
     }
 
+    // ===== Seção: Preparação da assinatura =====
     const apiKey = Deno.env.get("PAGARME_ORDERZAP_API_KEY");
     if (!apiKey) return json({ success: false, error: "PAGARME_ORDERZAP_API_KEY não configurada" }, 200);
 
@@ -122,6 +138,7 @@ Deno.serve(async (req) => {
 
     const document = body.holder_document.replace(/\D/g, "");
     const phoneDigits = (body.holder_phone || "").replace(/\D/g, "");
+    // ATENÇÃO: o comentário abaixo fala em 8 letras, mas o código usa as 12 primeiras letras do tenant_id.
     // code tem limite de 52 chars na Pagar.me — usa primeiros 8 chars do tenant_id
     const tenantShort = body.tenant_id.replace(/-/g, "").slice(0, 12);
     const code = `oz-${body.plan_id}-${tenantShort}-${Date.now().toString(36)}`;
@@ -155,6 +172,7 @@ Deno.serve(async (req) => {
 
 
 
+    // ===== Seção: Cria a assinatura na Pagar.me =====
     const subscriptionPayload: Record<string, unknown> = {
       code,
       payment_method: "credit_card",
@@ -236,6 +254,8 @@ Deno.serve(async (req) => {
       );
     }
 
+    // ===== Seção: Grava a assinatura e libera o acesso =====
+    // Dados úteis da resposta: ids, cartão (bandeira e final), próxima cobrança e situação
     const subscriptionId = result.id;
     const customerId = result?.customer?.id;
     const cardObj = result?.card || result?.cards?.[0];
@@ -282,6 +302,7 @@ Deno.serve(async (req) => {
       }, 200);
     }
 
+    // ATENÇÃO: com situação "active" a validade é estendida mesmo se a primeira cobrança ainda não aparece como paga.
     // Se a Pagar.me já retornou cobrança aprovada, estende tenant agora
     const firstCharge = result?.current_cycle?.charge || result?.charges?.[0];
     const chargeStatus = firstCharge?.status;

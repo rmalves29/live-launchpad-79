@@ -1,3 +1,9 @@
+/**
+ * CategoriasManager — cadastro de categorias de produtos da loja (ex.: "Anéis", "Promo").
+ * Lista, cria, ativa/desativa e exclui registros da tabela `product_categories` e mostra quantos
+ * produtos (`products.category_id`) estão em cada categoria. As categorias servem para aplicar promoções em lote.
+ * Usa supabaseTenant (cliente que já filtra pela empresa atual).
+ */
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,6 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Uma categoria; products_count é calculado na tela (não vem da tabela). */
 interface Categoria {
   id: string;
   name: string;
@@ -17,10 +24,12 @@ interface Categoria {
   products_count?: number;
 }
 
+/** Transforma o nome em "slug": minúsculas, sem acentos, só letras/números separados por "-". */
 const slugify = (s: string) =>
   s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
+/** Componente da tela de categorias. Não recebe props. */
 export default function CategoriasManager() {
   const { toast } = useToast();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -29,6 +38,7 @@ export default function CategoriasManager() {
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
 
+  /** Carrega as categorias (ordem alfabética) e conta os produtos de cada uma. */
   const load = async () => {
     setLoading(true);
     try {
@@ -38,6 +48,7 @@ export default function CategoriasManager() {
         .order('name', { ascending: true });
       if (error) throw error;
 
+      // Conta os produtos por categoria buscando só a coluna category_id dos produtos.
       const ids = (data || []).map((c: any) => c.id);
       const counts: Record<string, number> = {};
       if (ids.length) {
@@ -57,6 +68,7 @@ export default function CategoriasManager() {
 
   useEffect(() => { load(); }, []);
 
+  /** Cria uma categoria nova com o nome digitado (ativa, com slug gerado e da empresa atual). */
   const handleCreate = async () => {
     const name = newName.trim();
     if (!name) return;
@@ -77,6 +89,7 @@ export default function CategoriasManager() {
     }
   };
 
+  /** Liga/desliga a categoria (campo is_active). */
   const handleToggle = async (cat: Categoria) => {
     try {
       const { error } = await (supabaseTenant as any)
@@ -88,6 +101,7 @@ export default function CategoriasManager() {
     }
   };
 
+  /** Pede confirmação e exclui a categoria; os produtos dela ficam sem categoria. */
   const handleDelete = async (cat: Categoria) => {
     const ok = await confirm({
       description: `Excluir categoria "${cat.name}"? Os produtos vinculados ficarão sem categoria.`,
@@ -118,6 +132,7 @@ export default function CategoriasManager() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {/* Campo + botão para criar categoria (Enter também cria) */}
           <div className="flex gap-2">
             <Input
               placeholder="Nova categoria (ex: Anéis)"
@@ -131,6 +146,7 @@ export default function CategoriasManager() {
             </Button>
           </div>
 
+          {/* Lista: carregando, vazia ou tabela de categorias */}
           {loading ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-5 w-5 animate-spin mr-2" /> Carregando...

@@ -4,7 +4,10 @@
 //  - `cienteObjetoNaoProibido: "1"`, peso em gramas (texto), dimensões em cm (texto);
 //  - declaração de conteúdo com os produtos do pedido (um item com o valor total).
 // Funções puras (sem rede e sem banco) para poderem ser testadas.
+// Quem usa: correios-labels (gera etiquetas / cron de auto-remessa) e correios-shipping. Testes em correios-prepostagem.test.ts.
+// ===== Seção: Tipos =====
 
+/** Dados de uma pessoa (remetente ou destinatário) para a etiqueta. */
 export interface PessoaPostagem {
   nome: string;
   cpfCnpj?: string | null;
@@ -19,6 +22,7 @@ export interface PessoaPostagem {
   cep: string;
 }
 
+/** Tudo o que é preciso para montar uma pré-postagem: pessoas, serviço, peso, medidas, conteúdo e valor declarado. */
 export interface DadosPrePostagem {
   remetente: PessoaPostagem;
   destinatario: PessoaPostagem;
@@ -31,6 +35,7 @@ export interface DadosPrePostagem {
   logisticaReversa?: boolean;
 }
 
+// ===== Seção: Códigos de serviço (PAC, SEDEX, Mini Envios) =====
 // Serviços de contrato (os códigos da cotação do frete, em correios-shipping)
 export const SERVICO_PAC = "04669";
 export const SERVICO_SEDEX = "04162";
@@ -41,6 +46,7 @@ const SERVICO_PAC_ANTIGO = "03298";
 const SERVICO_SEDEX_ANTIGO = "03220";
 const SERVICOS_CONHECIDOS = new Set([SERVICO_PAC, SERVICO_SEDEX, SERVICO_SEDEX_12, SERVICO_MINI_ENVIOS, SERVICO_PAC_ANTIGO, SERVICO_SEDEX_ANTIGO]);
 
+// Deixa só os dígitos.
 const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
 /**
@@ -107,6 +113,7 @@ export function servicoDoPedido(
  */
 export const CAIXA_MINI_ENVIOS_CM = { comprimento: 16, largura: 11, altura: 3 };
 
+/** Usa a caixa fixa do Mini Envios quando o serviço é Mini Envios (padrão ou do contrato); senão mantém as medidas da loja. */
 export function ajustarDimensoes(
   servico: string,
   dim: { altura: number; largura: number; comprimento: number },
@@ -132,6 +139,8 @@ export function codigoNaoExisteNoCartao(texto: string): boolean {
   return /Servi[cç]os?\s+\d+\s+n[aã]o\s+encontrados?/i.test(String(texto || ""));
 }
 
+// ===== Seção: Montagem do corpo enviado aos Correios =====
+// Separa DDD e número; número com 9 dígitos ou mais conta como celular. Telefone curto demais devolve null.
 function separarTelefone(raw?: string | null) {
   let d = digits(raw);
   if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
@@ -140,6 +149,7 @@ function separarTelefone(raw?: string | null) {
   return { ddd: d.slice(0, 2), numero, celular: numero.length >= 9 };
 }
 
+/** Converte a pessoa no formato da API CWS, cortando cada campo no tamanho máximo que os Correios aceitam. */
 export function pessoaDTO(p: PessoaPostagem) {
   const fone = separarTelefone(p.telefone);
   const doc = digits(p.cpfCnpj);
@@ -176,6 +186,10 @@ export function validarPessoa(tipo: "remetente" | "destinatario", p: PessoaPosta
   return campos.filter(([, v]) => !String(v ?? "").trim()).map(([c]) => c);
 }
 
+/**
+ * Monta o corpo da pré-postagem: valida remetente e destinatário (erro com a lista do que falta),
+ * peso em gramas e medidas em cm como texto (mínimo 1) e a declaração de conteúdo com um item do valor total.
+ */
 export function montarCorpoPrePostagem(d: DadosPrePostagem) {
   const faltaRem = validarPessoa("remetente", d.remetente);
   if (faltaRem.length) {
@@ -207,6 +221,7 @@ export function montarCorpoPrePostagem(d: DadosPrePostagem) {
   };
 }
 
+// ===== Seção: Mensagens de erro e situação do rastreio =====
 /** Texto de erro dos Correios: junta as mensagens (`msgs`) quando a resposta é JSON. */
 export function mensagemErroCorreios(status: number, corpo: string): string {
   let detalhe = String(corpo || "").slice(0, 400);

@@ -9,7 +9,15 @@
  * 3. Throttling para múltiplas mensagens ao mesmo número
  * 4. Rate limiting por tenant
  */
+// Resumo em português: funções de "esperar um pouco" e de variar o texto para o WhatsApp não bloquear o número.
+// Quem usa: zapi-send-item-added, zapi-send-paid-order, zapi-send-product-canceled, zapi-send-tracking,
+// zapi-send-message, zapi-webhook e sendflow-process. Os contadores ficam só na memória da função
+// (zeram quando ela reinicia). A pausa anti-bloqueio de 30 min do item adicionado fica em zapi-send-item-added.
+// ATENÇÃO: o cabeçalho acima está desatualizado: fala em 5-15s (os valores abaixo são 3-8s e 8-20s) e em saudações
+// removidas, mas a variação de mensagem em massa ainda põe uma saudação aleatória no começo.
 
+// ===== Seção: Tempos de espera =====
+// Faixas de espera: rápida (3-8s), mensagens automáticas de live (8-20s) e espera extra para o mesmo número (15-45s).
 // Delay ranges in milliseconds
 const FAST_MIN_DELAY_MS = 3000;   // 3 seconds
 const FAST_MAX_DELAY_MS = 8000;   // 8 seconds
@@ -18,10 +26,12 @@ const LIVE_MAX_DELAY_MS = 20000;  // 20 seconds
 const THROTTLE_MIN_MS = 15000;    // 15 seconds extra
 const THROTTLE_MAX_MS = 45000;    // 45 seconds extra
 
+// Guarda, por telefone, os horários das últimas mensagens (janela de 2 minutos).
 // In-memory cache for tracking recent messages (resets on function cold start)
 const recentMessages: Map<string, number[]> = new Map();
 const MESSAGE_WINDOW_MS = 120000; // 2 minute window for throttling
 
+// Sorteia um tempo em milissegundos entre o mínimo e o máximo.
 /**
  * Generates a random delay between min and max milliseconds
  */
@@ -32,6 +42,7 @@ export function getRandomDelay(
   return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
 }
 
+// Espera um tempo aleatório (padrão 3 a 8s) e devolve quanto esperou.
 /**
  * Standard anti-block delay (3-8 seconds)
  * Use for: batch operations, less critical messages
@@ -45,6 +56,7 @@ export async function antiBlockDelay(
   return delay;
 }
 
+// Espera um tempo aleatório maior (padrão 8 a 20s), para mensagens disparadas por ação na live/pedido.
 /**
  * Extended anti-block delay for live/automatic messages (8-20 seconds)
  * Use for: item_added, paid_order, tracking - messages triggered by user actions
@@ -58,6 +70,7 @@ export async function antiBlockDelayLive(
   return delay;
 }
 
+// Se o mesmo número recebeu mensagem nos últimos 2 minutos, espera mais 15 a 45s; devolve a espera feita (0 se nenhuma).
 /**
  * Check if phone has received messages recently and return extra throttle delay
  * This prevents sending multiple messages to the same phone in quick succession
@@ -87,6 +100,7 @@ export async function getThrottleDelay(phone: string): Promise<number> {
   return 0;
 }
 
+// Escreve no log quanto tempo esperou.
 /**
  * Logs the delay for debugging purposes
  */
@@ -94,6 +108,8 @@ export function logAntiBlockDelay(functionName: string, delayMs: number): void {
   console.log(`[${functionName}] 🛡️ Anti-block delay: ${(delayMs / 1000).toFixed(1)}s`);
 }
 
+// ===== Seção: Variação do texto (anti-spam) =====
+// Emojis que podem ser trocados por um parecido.
 // Emoji variations for different contexts
 const EMOJI_VARIATIONS: Record<string, string[]> = {
   '✅': ['☑️', '✔️', '👍', '💚'],
@@ -104,6 +120,7 @@ const EMOJI_VARIATIONS: Record<string, string[]> = {
   '📦': ['🎁', '📬', '📭', '🗳️'],
 };
 
+// Saudações sorteadas no começo das mensagens em massa.
 // Greeting variations for bulk/mass messages to avoid identical content
 const BULK_GREETINGS: string[] = [
   'Olá tudo bem ? ',
@@ -111,9 +128,11 @@ const BULK_GREETINGS: string[] = [
   'Olá como vai ? ',
 ];
 
+// Sufixos: desligados (todos vazios); não são usados no código abaixo.
 // Suffix variations (subtle, don't change message meaning)
 const SUFFIXES = ['', '', '', '', '']; // Disabled - use only registered template
 
+// Opções da variação de mensagem (o bloco de comentário abaixo descreve a função de variação, mais adiante).
 /**
  * Adds subtle variations to message to avoid identical messages
  * This helps prevent automated message detection by WhatsApp
@@ -141,6 +160,8 @@ function invisibleCharPosition(text: string): number {
   return options[Math.floor(Math.random() * options.length)];
 }
 
+// Varia a mensagem: em massa põe saudação aleatória e às vezes troca um emoji; em 60% das vezes põe um caractere
+// invisível num lugar seguro. Devolve o texto final.
 export function addMessageVariation(
   message: string,
   isBulk: boolean = true,
@@ -178,6 +199,8 @@ export function addMessageVariation(
   return result;
 }
 
+// ===== Seção: Limite por loja e tempo de "digitação" =====
+// Limite de 15 mensagens por minuto por loja (contagem só em memória). Devolve true se pode enviar.
 /**
  * Check rate limit for tenant (max messages per minute)
  * Returns true if should proceed, false if rate limited
@@ -204,6 +227,7 @@ export function checkTenantRateLimit(tenantId: string): boolean {
   return true;
 }
 
+// Tempo de "digitação" pelo tamanho do texto (cerca de 40 letras por segundo), entre 1 e 8 segundos.
 /**
  * Get a human-like typing delay based on message length
  * Longer messages = longer "typing" time
@@ -216,6 +240,8 @@ export function getTypingDelay(messageLength: number): number {
   return Math.min(Math.max(baseTime * multiplier, 1000), 8000); // 1-8 seconds
 }
 
+// Espera antes de enviar como se estivesse digitando. Não chama a Z-API (ela não tem "digitando").
+// Com o tamanho da mensagem: 0,06s por letra + 1s a cada 300 letras, mínimo 1,5s; sem ele, 3 a 6s.
 /**
  * NOTE: Z-API does NOT support sending typing indicators (COMPOSING status)
  * The /typing endpoint does not exist. Z-API only provides a webhook to RECEIVE

@@ -1,13 +1,19 @@
 // Insere uma cliente na fila de espera de um produto esgotado.
 // Pode ser chamado pelo storefront (anon), webhook do WhatsApp, ou admin.
+//
+// Edge function "waitlist-enqueue". Quem chama: storefront-add-to-cart (produto esgotado na vitrine) e zapi-webhook
+// (código pedido no WhatsApp sem estoque). Tabelas: tenants (fila ligada/desligada), products, customers, product_waitlist.
+// Devolve a posição da cliente na fila; se ela já estiver na fila, não duplica.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function jsonResp(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -15,16 +21,19 @@ function jsonResp(body: unknown, status = 200) {
   });
 }
 
+/** Telefone só com números e sem o 55 na frente. */
 function normalizePhone(p: string): string {
   let clean = (p || '').replace(/\D/g, '');
   if (clean.startsWith('55') && clean.length > 11) clean = clean.slice(2);
   return clean;
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
   try {
+    // Lê e valida os dados (loja por slug ou id, produto, quantidade, telefone, origem)
     const body = await req.json();
     const tenant_slug: string | undefined = body.tenant_slug;
     const tenant_id_input: string | undefined = body.tenant_id;
@@ -121,6 +130,8 @@ Deno.serve(async (req) => {
   }
 });
 
+// ===== Seção: Posição na fila =====
+/** Posição na fila: quantas clientes "esperando" desse produto entraram até a data informada (mínimo 1). */
 async function computePosition(supabase: any, tenant_id: string, product_id: number, created_at: string): Promise<number> {
   const { count } = await supabase
     .from('product_waitlist')

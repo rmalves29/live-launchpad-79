@@ -1,13 +1,16 @@
 // Utilitário central para exibição da forma de pagamento do pedido.
 // O valor cru salvo em orders.payment_method é normalizado por este módulo
 // para um rótulo amigável em PT-BR (PIX, Cartão de Crédito, Boleto, etc).
+// Quem usa: ViewOrderDialog, ThermalReceipt (recibo) e lista de pedidos (src/pages/pedidos/Index.tsx).
 
+/** Forma de pagamento: valor cru, rótulo amigável e parcelas. */
 export type PaymentMethodInfo = {
   raw: string | null | undefined;
   label: string;
   installments?: number | null;
 };
 
+/** Tradução do valor salvo no pedido para o nome em português. Valor desconhecido aparece como está. */
 const LABEL_MAP: Record<string, string> = {
   pix: 'PIX',
   pay_on_pickup: 'Pagar na retirada',
@@ -30,6 +33,7 @@ const LABEL_MAP: Record<string, string> = {
   infinitepay_debit: 'Cartão de Débito (InfinitePay)',
 };
 
+/** Converte o valor cru de orders.payment_method no rótulo amigável ("Não informado" se vazio). */
 export function formatPaymentMethod(
   raw: string | null | undefined,
   installments?: number | null
@@ -40,6 +44,7 @@ export function formatPaymentMethod(
   return { raw, label, installments };
 }
 
+/** Rótulo com parcelas, ex.: "Cartão de Crédito - 3x" (só mostra parcelas quando há mais de 1). */
 export function formatPaymentMethodWithInstallments(
   raw: string | null | undefined,
   installments?: number | null

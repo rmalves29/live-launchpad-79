@@ -1,3 +1,13 @@
+/**
+ * Indicacao — Landing pública de vendas do Cartzy usada pelo programa de afiliados ("/indicacao").
+ *
+ * Quem usa: rota pública "/indicacao" do App.tsx; o ReferralRedirect ("/i/:codigo") manda para cá com ?ref=CODIGO.
+ * O que faz: guarda o código do afiliado (lib affiliate-ref, o ref já salvo tem prioridade sobre o da URL),
+ * mostra vídeo e benefícios, o formulário de contratação direta (SelfSignupForm, preços vindos da edge
+ * function "self-signup" action "config") e, opcionalmente, o agendamento de uma reunião de apresentação
+ * pela edge function "affiliate-booking" (action "slots" lista horários livres, action "book" agenda).
+ * Horários sempre mostrados no fuso de Brasília.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { Zap, CreditCard, Truck, ClipboardCheck, MessageCircle, Loader2, ArrowRight, Sparkles, CalendarCheck } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -8,12 +18,15 @@ import { getActiveRef, rememberRef } from '@/lib/affiliate-ref';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 import { DEFAULT_PRICES, SelfSignupForm, type PlanPrices } from '@/components/affiliates/SelfSignupForm';
 
+// ===== Seção: Formatação de datas no fuso de Brasília =====
+// dayKey: chave do dia (AAAA-MM-DD) | dayLabel: "seg., 01/02" | timeLabel: "14:30" | fullLabel: data e hora por extenso
 const TZ = { timeZone: 'America/Sao_Paulo' } as const;
 const dayKey = (iso: string) => new Date(iso).toLocaleDateString('en-CA', TZ);
 const dayLabel = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { ...TZ, weekday: 'short', day: '2-digit', month: '2-digit' });
 const timeLabel = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { ...TZ, hour: '2-digit', minute: '2-digit' });
 const fullLabel = (iso: string) => new Date(iso).toLocaleString('pt-BR', { ...TZ, weekday: 'long', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
+/** Os 4 benefícios mostrados em cartões na landing. */
 const FEATURES = [
   { icon: Zap, title: 'Compra em até 3 toques', text: 'Sua cliente compra sem sair da live. Comentou o código, o pedido já está montado.' },
   { icon: CreditCard, title: 'Pagamento e frete pagos', text: 'Link de pagamento com frete calculado. O dinheiro entra antes de você separar a peça.' },
@@ -21,13 +34,16 @@ const FEATURES = [
   { icon: MessageCircle, title: 'WhatsApp no automático', text: 'Resumo do pedido, confirmação de pagamento e código de rastreio enviados sozinhos.' },
 ];
 
+/** Página da landing de indicação. */
 export default function Indicacao() {
+  // Código do afiliado: usa o já guardado; se não houver, guarda o que veio em ?ref=
   const ref = useMemo(() => {
     const q = new URLSearchParams(window.location.search).get('ref');
     const active = getActiveRef();
     if (active) return active;
     return q ? rememberRef(q.toUpperCase()) : null;
   }, []);
+  // ===== Seção: Estado (afiliado, formulário de reunião, horários, preços) =====
   const [affiliate, setAffiliate] = useState<{ nome: string; codigo: string } | null>(null);
   const [form, setForm] = useState({ nome: '', empresa: '', whatsapp: '', instagram: '', vende_live: '' as '' | 'sim' | 'nao' });
   const [slots, setSlots] = useState<string[]>([]);
@@ -40,23 +56,31 @@ export default function Indicacao() {
   const [prices, setPrices] = useState<PlanPrices>(DEFAULT_PRICES);
   const [showMeeting, setShowMeeting] = useState(false);
 
+  // ===== Seção: Horários, preços e envio do agendamento =====
+  /** Busca os horários livres para reunião e o nome do afiliado que indicou. */
   const loadSlots = () => {
     setLoadingSlots(true);
     supabase.functions.invoke('affiliate-booking', { body: { action: 'slots', ref } })
       .then(({ data }) => { setAffiliate(data?.affiliate ?? null); setSlots(data?.slots || []); })
       .finally(() => setLoadingSlots(false));
   };
+  // Ao abrir: título da aba, horários e preços dos planos
   useEffect(() => {
     document.title = 'Cartzy — venda em live sem bagunça'; loadSlots();
     supabase.functions.invoke('self-signup', { body: { action: 'config' } }).then(({ data }) => { if (data?.prices) setPrices({ ...DEFAULT_PRICES, ...data.prices }); });
   }, [ref]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Agrupa os horários livres por dia
   const byDay = useMemo(() => {
     const m = new Map<string, string[]>();
     slots.forEach((s) => { const k = dayKey(s); m.set(k, [...(m.get(k) || []), s]); });
     return m;
   }, [slots]);
 
+  /**
+   * Agenda a reunião. Exige resposta sobre live e um horário; se o horário já foi tomado,
+   * mostra o erro e recarrega os horários livres.
+   */
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -72,11 +96,14 @@ export default function Indicacao() {
     } catch { setError('Não foi possível agendar agora'); } finally { setSending(false); }
   };
 
+  // Rolagens suaves até o agendamento (abre a seção antes) ou até o formulário de contratação
   const scrollToForm = () => { setShowMeeting(true); setTimeout(() => document.getElementById('quero-conhecer')?.scrollIntoView({ behavior: 'smooth' }), 50); };
   const scrollToSignup = () => document.getElementById('contratar')?.scrollIntoView({ behavior: 'smooth' });
 
+  // ===== Seção: Tela =====
   return (
     <div className="min-h-screen bg-background text-foreground">
+      {/* Topo: logo, selo do afiliado, chamada, botões e vídeo de demonstração */}
       <header className="relative overflow-hidden bg-gradient-to-br from-primary/15 via-background to-accent/10">
         <div className="mx-auto max-w-5xl px-5 pt-6 pb-16 md:pb-24">
           <img src={cartzyLogo} alt="Cartzy" className="h-8 w-auto" />
@@ -117,6 +144,7 @@ export default function Indicacao() {
         </div>
       </header>
 
+      {/* Benefícios */}
       <section className="mx-auto max-w-5xl px-5 py-14 grid gap-4 sm:grid-cols-2">
         {FEATURES.map(({ icon: Icon, title, text }) => (
           <div key={title} className="rounded-2xl border bg-card p-6 shadow-sm">
@@ -127,12 +155,14 @@ export default function Indicacao() {
         ))}
       </section>
 
+      {/* Destaques rápidos */}
       <section className="mx-auto max-w-5xl px-5 pb-10 grid gap-3 sm:grid-cols-3 text-center">
         {[['Sem sair da live', 'a cliente compra no celular'], ['Frete na hora', 'calculado no checkout'], ['Rastreio', 'enviado no WhatsApp']].map(([a, b]) => (
           <div key={a} className="rounded-xl bg-muted/50 p-4"><Truck className="mx-auto mb-2 h-5 w-5 text-primary" /><div className="font-semibold">{a}</div><div className="text-sm text-muted-foreground">{b}</div></div>
         ))}
       </section>
 
+      {/* Contratação direta (com o código do afiliado) */}
       <section id="contratar" className="mx-auto max-w-md px-5 pb-10">
         <SelfSignupForm refCode={ref} prices={prices} />
         {!showMeeting && (
@@ -142,6 +172,7 @@ export default function Indicacao() {
         )}
       </section>
 
+      {/* Agendamento de reunião (aparece só depois de clicar em "Prefiro conversar antes") */}
       {showMeeting && <section id="quero-conhecer" className="mx-auto max-w-md px-5 pb-20">
         {done ? (
           <div className="rounded-2xl border bg-card p-6 shadow-lg space-y-3 text-center">

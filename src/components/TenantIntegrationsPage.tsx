@@ -1,3 +1,10 @@
+/**
+ * TenantIntegrationsPage — tela "Integrações" (rota /integracoes, liberada pelo FeatureGate "integracoes").
+ * Quem usa: src/App.tsx. Cada aba abre o componente de configuração de uma integração (pasta src/components/integrations/).
+ * Banco: só LÊ se cada integração está ativa (tabelas integration_* e shipping_integrations) para mostrar o ✓ na aba.
+ * Quais abas aparecem depende de tenants.enabled_integrations (ligado/desligado pelo super admin), via isIntegrationEnabled.
+ * Observação: o comentário antigo abaixo cita "App Max", que não existe nesta tela.
+ */
 import FreteBaratoIntegration from '@/components/integrations/FreteBaratoIntegration';
 import ShippingPackageDefaults from '@/components/integrations/ShippingPackageDefaults';
 /**
@@ -35,11 +42,13 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { isIntegrationEnabled } from '@/lib/integration-keys';
 
+/** Página de integrações da loja logada. */
 export default function TenantIntegrationsPage() {
   const { tenant, loading: tenantLoading, error: tenantError } = useTenantContext();
   const { profile, isLoading: authLoading } = useAuth();
   const tenantId = tenant?.id || '';
 
+  // Log de depuração no console a cada renderização.
   console.log('[TenantIntegrationsPage] Estado atual:', {
     tenantId,
     tenantName: tenant?.name,
@@ -51,6 +60,8 @@ export default function TenantIntegrationsPage() {
     previewTenantId: localStorage.getItem('previewTenantId')
   });
 
+  // ===== Seção: Status de cada integração (só para mostrar o ✓ na aba) =====
+  // Mercado Pago
   const { data: mpIntegration } = useQuery({
     queryKey: ['mp-status', tenantId],
     queryFn: async () => {
@@ -60,6 +71,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Fretes (tabela shipping_integrations, uma linha por transportadora): Melhor Envio
   const { data: melhorEnvioIntegration } = useQuery({
     queryKey: ['melhor-envio-status', tenantId],
     queryFn: async () => {
@@ -69,6 +81,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Mandaê
   const { data: mandaeIntegration } = useQuery({
     queryKey: ['mandae-status', tenantId],
     queryFn: async () => {
@@ -78,6 +91,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Manda Bem
   const { data: mandaBemIntegration } = useQuery({
     queryKey: ['mandabem-status', tenantId],
     queryFn: async () => {
@@ -87,6 +101,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // SuperFrete
   const { data: superfreteIntegration } = useQuery({
     queryKey: ['superfrete-status', tenantId],
     queryFn: async () => {
@@ -96,6 +111,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Bling ERP
   const { data: blingIntegration } = useQuery({
     queryKey: ['bling-status', tenantId],
     queryFn: async () => {
@@ -105,6 +121,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Pagar.me
   const { data: pagarmeIntegration } = useQuery({
     queryKey: ['pagarme-status', tenantId],
     queryFn: async () => {
@@ -114,6 +131,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Correios (contrato)
   const { data: correiosIntegration } = useQuery({
     queryKey: ['correios-status', tenantId],
     queryFn: async () => {
@@ -123,6 +141,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Meus Correios
   const { data: meusCorreiosIntegration } = useQuery({
     queryKey: ['meuscorreios-status', tenantId],
     queryFn: async () => {
@@ -132,6 +151,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Frenet
   const { data: frenetIntegration } = useQuery({
     queryKey: ['frenet-status', tenantId],
     queryFn: async () => {
@@ -153,6 +173,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId && isCartzy,
   });
 
+  // InfinitePay
   const { data: infinitepayIntegration } = useQuery({
     queryKey: ['infinitepay-status', tenantId],
     queryFn: async () => {
@@ -162,6 +183,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Instagram (lives)
   const { data: instagramIntegration } = useQuery({
     queryKey: ['instagram-status', tenantId],
     queryFn: async () => {
@@ -182,6 +204,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Omie ERP
   const { data: omieIntegration } = useQuery({
     queryKey: ['omie-status', tenantId],
     queryFn: async () => {
@@ -191,6 +214,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // Bagy
   const { data: bagyIntegration } = useQuery({
     queryKey: ['bagy-status', tenantId],
     queryFn: async () => {
@@ -200,6 +224,7 @@ export default function TenantIntegrationsPage() {
     enabled: !!tenantId,
   });
 
+  // ===== Seção: Estados de carregamento e erro =====
   if (authLoading || tenantLoading) {
     return (
       <div className="container mx-auto p-6 flex items-center justify-center h-64">
@@ -233,8 +258,11 @@ export default function TenantIntegrationsPage() {
     );
   }
 
+  // ===== Seção: Regras de quais abas aparecem =====
+  // Bagy só aparece para estas lojas (lista fixa por slug).
   const ALLOWED_ADVANCED_SLUGS = ['orderzap', 'app', 'franciscajoias'];
   const showAdvancedIntegrations = ALLOWED_ADVANCED_SLUGS.includes(tenant.slug || '');
+  // en(k) = a integração k está liberada para esta loja? (Olist usa a leitura direta feita acima.)
   const enabledMap = (tenant as any)?.enabled_integrations as Record<string, boolean> | null | undefined;
   const en = (k: string) => (k === 'olist' ? olistEnabled === true : isIntegrationEnabled(enabledMap, k));
 
@@ -246,7 +274,10 @@ export default function TenantIntegrationsPage() {
           Configure suas integrações de pagamento, envio e ERP para a empresa <strong>{tenant.name}</strong>
         </p>
 
+        {/* Aba inicial: Instagram se voltou do login do Instagram (instagram_success/erro na URL); senão Bling. */}
+        {/* ATENÇÃO: se a loja não tem o Bling liberado, a aba inicial "bling" não existe e a tela abre sem nenhuma aba selecionada. */}
         <Tabs defaultValue={new URLSearchParams(window.location.search).get('instagram_success') || new URLSearchParams(window.location.search).get('instagram_error') ? 'instagram' : 'bling'} className="w-full">
+          {/* Botões das abas (cada um só aparece se a integração está liberada) */}
           <TabsList className="flex flex-wrap h-auto gap-1 w-full bg-white border border-border">
           {en('instagram') && (
           <TabsTrigger value="instagram" className="flex items-center gap-2">
@@ -382,6 +413,7 @@ export default function TenantIntegrationsPage() {
           )}
         </TabsList>
 
+        {/* Conteúdo de cada aba */}
         {en('instagram') && (
         <TabsContent value="instagram" className="mt-6">
           <InstagramIntegration tenantId={tenantId} tenantSlug={tenant?.slug} />

@@ -1,6 +1,12 @@
+/**
+ * Arquivo: utils.ts
+ * Funções pequenas usadas no sistema inteiro: cn (junta classes do Tailwind), dinheiro, CPF e limpeza do slug da loja.
+ * Quem usa: praticamente todos os componentes (inclusive os de src/components/ui). Não acessa banco.
+ */
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
 
+/** Junta classes CSS (Tailwind) resolvendo conflitos, ex.: cn('p-2', cond && 'p-4'). */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }

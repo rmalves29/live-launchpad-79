@@ -1,3 +1,17 @@
+/**
+ * ReportsPanel — aba "Relatórios" do Fluxo de Envio (grupos VIP de WhatsApp).
+ *
+ * O que faz: para o período escolhido (24h, 7, 30, 90 dias ou tudo) mostra cliques nos links, entradas,
+ * saídas, saldo e taxa de conversão; gráficos (ReportsCharts); tabela por campanha; movimentação por grupo;
+ * últimos 50 eventos. Exporta um CSV-resumo na hora e abre a exportação de contatos/movimentação
+ * (ExportContactsDialog, feita no servidor).
+ *
+ * Quem usa: telas do Fluxo de Envio (src/pages/fluxo-envio/).
+ * Banco (só leitura): fe_campaigns, fe_groups, fe_campaign_groups, fe_group_events (entradas/saídas),
+ *   fe_link_clicks (cliques). Lê tudo paginado de 1000 em 1000.
+ * Regras: campanha "zerada" (stats_since) só conta eventos/cliques depois do zeramento; a conversão geral
+ *   desconta as entradas sem campanha (link direto do grupo).
+ */
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -17,8 +31,10 @@ import {
 import ExportContactsDialog from './ExportContactsDialog';
 import ReportsCharts, { type TimelinePoint } from './ReportsCharts';
 
+/** Períodos do filtro. */
 type PeriodKey = '24h' | '7d' | '30d' | '90d' | 'all';
 
+/** Linha da tabela "Desempenho por Campanha". */
 interface CampaignRow {
   id: string;
   name: string;
@@ -30,6 +46,7 @@ interface CampaignRow {
   conversion: number;
 }
 
+/** Linha da tabela "Movimentação por Grupo". shared = grupo ligado a mais de uma campanha. */
 interface GroupRow {
   id: string;
   jid: string;
@@ -41,6 +58,7 @@ interface GroupRow {
   net: number;
 }
 
+/** Um evento recente (entrada ou saída de alguém num grupo). */
 interface EventRow {
   id: string;
   event_type: string;
@@ -52,6 +70,7 @@ interface EventRow {
   created_at: string;
 }
 
+/** Opções do seletor de período. */
 const PERIOD_OPTIONS: { value: PeriodKey; label: string }[] = [
   { value: '24h', label: 'Últimas 24 horas' },
   { value: '7d', label: 'Últimos 7 dias' },
@@ -60,6 +79,8 @@ const PERIOD_OPTIONS: { value: PeriodKey; label: string }[] = [
   { value: 'all', label: 'Todo o histórico' },
 ];
 
+// ===== Seção: Funções auxiliares (período, data, paginação, linha do tempo) =====
+/** Devolve a data/hora de início do período (ISO) ou null para "todo o histórico". */
 function periodSince(p: PeriodKey): string | null {
   if (p === 'all') return null;
   const now = Date.now();
@@ -72,6 +93,7 @@ function periodSince(p: PeriodKey): string | null {
   return new Date(now - map[p]).toISOString();
 }
 
+/** Formata data/hora no padrão brasileiro, horário de Brasília. */
 function formatDateBR(iso: string): string {
   return new Date(iso).toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
@@ -80,6 +102,7 @@ function formatDateBR(iso: string): string {
   });
 }
 
+/** Busca TODAS as linhas de uma consulta em páginas (padrão 1000), driblando o limite de linhas do Supabase. */
 async function fetchAllRange<T>(builder: () => any, pageSize = 1000): Promise<T[]> {
   const rows: T[] = [];
   let from = 0;
@@ -94,6 +117,10 @@ async function fetchAllRange<T>(builder: () => any, pageSize = 1000): Promise<T[
   return rows;
 }
 
+/**
+ * Monta os pontos da linha do tempo: por hora (24h) ou por dia no horário de Brasília (demais períodos;
+ * "todo o histórico" vai do primeiro evento até hoje, no máximo 90 dias). Conta cliques, entradas e saídas em cada ponto.
+ */
 function buildTimeline(
   events: { event_type: string; created_at: string }[],
   clicks: { clicked_at: string }[],
@@ -135,6 +162,7 @@ function buildTimeline(
     return c.getTime() + 3 * 3_600_000;
   };
 
+    // Cria todos os pontos vazios (para o gráfico mostrar também os dias/horas sem movimento)
   const startBucket = bucketKey(new Date(now.getTime() - (bucketCount - 1) * stepMs));
   const buckets = new Map<number, TimelinePoint>();
   for (let i = 0; i < bucketCount; i++) {
@@ -146,6 +174,7 @@ function buildTimeline(
     buckets.set(ts, { bucket: date.toISOString(), label, clicks: 0, entries: 0, exits: 0 });
   }
 
+    // Soma cada entrada/saída e cada clique no seu ponto (o que cair fora do período é ignorado)
   for (const e of events) {
     const ts = bucketKey(new Date(e.created_at));
     const b = buckets.get(ts);
@@ -162,6 +191,8 @@ function buildTimeline(
   return Array.from(buckets.values());
 }
 
+// ===== Seção: Componente da tela =====
+/** Tela de relatórios. Não recebe props: usa a loja logada. */
 export default function ReportsPanel() {
   const { tenant } = useTenant();
   const [period, setPeriod] = useState<PeriodKey>('30d');
@@ -175,6 +206,7 @@ export default function ReportsPanel() {
   const [recentEvents, setRecentEvents] = useState<EventRow[]>([]);
   const [timeline, setTimeline] = useState<TimelinePoint[]>([]);
 
+    /** Carrega tudo do período e calcula os totais, rankings, eventos recentes e linha do tempo. */
   const fetchData = useCallback(async () => {
     if (!tenant) return;
     setLoading(true);
@@ -192,6 +224,7 @@ export default function ReportsPanel() {
           .from('fe_groups' as any)
           .select('id, group_jid, group_name, participant_count, is_admin')
           .eq('tenant_id', tenant.id),
+                // Vínculos campanha↔grupo sem filtro de loja aqui; depois só valem os das campanhas desta loja
         supabase
           .from('fe_campaign_groups' as any)
           .select('campaign_id, group_id'),
@@ -286,6 +319,7 @@ export default function ReportsPanel() {
       }
 
       // 5. Rankings
+            // Tabela de campanhas, ordenada por cliques + entradas
       const campaignRowsBuilt: CampaignRow[] = campaigns.map((c) => {
         const agg = perCampaign.get(c.id) || { entries: 0, exits: 0, clicks: 0 };
         return {
@@ -300,6 +334,7 @@ export default function ReportsPanel() {
         };
       }).sort((a, b) => (b.clicks + b.entries) - (a.clicks + a.entries));
 
+            // Tabela de grupos (só grupos ligados a campanha e com movimento), ordenada pelo saldo
       const groupRowsBuilt: GroupRow[] = Array.from(perGroup.entries())
         .map(([gid, agg]) => {
           const grp = groupById.get(gid);
@@ -317,6 +352,7 @@ export default function ReportsPanel() {
         .filter((r) => r.entries + r.exits > 0)
         .sort((a, b) => b.net - a.net);
 
+            // Últimos 50 eventos com nome do grupo e da campanha
       const recent: EventRow[] = events.slice(0, 50).map((e) => {
         const grp = (e.group_id && groupById.get(e.group_id))
           || (e.group_jid && groupByJid.get(e.group_jid));
@@ -346,12 +382,14 @@ export default function ReportsPanel() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+    /** Conversão geral: (entradas − entradas sem campanha) ÷ cliques × 100. */
   const conversion = useMemo(
     () => (totals.clicks > 0 ? ((totals.entries - unattributedEntries) / totals.clicks) * 100 : 0),
     [totals, unattributedEntries],
   );
   const net = totals.entries - totals.exits;
 
+    /** Baixa um CSV (separado por ";", com BOM para o Excel) com as tabelas de campanhas e grupos. */
   const exportCsv = () => {
     const rows = [
       ['Tipo', 'Nome', 'Clicks', 'Entradas', 'Saídas', 'Saldo', 'Taxa conversão (%)'],
@@ -371,6 +409,7 @@ export default function ReportsPanel() {
     URL.revokeObjectURL(url);
   };
 
+    /** Cartões de números do topo. */
   const kpiCards = [
     { icon: MousePointerClick, label: 'Clicks em links', value: totals.clicks, tone: 'primary' },
     { icon: UserPlus, label: 'Entradas em grupos', value: totals.entries, tone: 'primary' },
@@ -379,8 +418,10 @@ export default function ReportsPanel() {
     { icon: Percent, label: 'Taxa de conversão', value: `${conversion.toFixed(1)}%`, tone: 'primary' },
   ];
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-6">
+            {/* Cabeçalho: título, período e botões de exportação/atualizar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-lg font-semibold text-foreground">Relatórios</h3>
@@ -576,6 +617,7 @@ export default function ReportsPanel() {
           )}
         </CardContent>
       </Card>
+            {/* Janela de exportação (contatos ou movimentação) */}
       {tenant?.id && exportMode && (
         <ExportContactsDialog open={!!exportMode} onOpenChange={(o) => { if (!o) setExportMode(null); }} tenantId={tenant.id} mode={exportMode} />
       )}

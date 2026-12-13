@@ -1,13 +1,25 @@
+/**
+ * Edge Function cleanup-fe-group-events — arquiva no Google Drive e apaga os eventos antigos de grupos (tabela fe_group_events).
+ * Quem chama: tarefa automática do banco (pg_cron, job semanal "cleanup-fe-group-events-weekly"); dá para rodar à mão com dry_run.
+ * Regra: só apaga um bloco DEPOIS que a cópia dele (CSV compactado) subiu para o Drive. Guarda por padrão os últimos 30 dias.
+ * Usa: tabelas fe_group_events e fe_group_events_backups (registro de cada execução); Google Drive via gateway do Lovable.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+// ===== Seção: Configuração =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Endereço de envio de arquivos do Google Drive (via gateway do Lovable) e pasta padrão de destino. */
 const GATEWAY_UPLOAD = "https://connector-gateway.lovable.dev/google_drive/upload/drive/v3/files";
 const DEFAULT_FOLDER_ID = "1_VbPMQAci0g6knmx1fLbONwraB-m2hyo";
 
+// ===== Seção: Montagem do CSV =====
+// ATENÇÃO: estas duas funções de CSV estão copiadas igual em cleanup-cron-logs (poderiam ir para _shared).
+/** Converte um valor numa célula de CSV (objeto vira JSON; aspas, vírgula e quebra de linha ficam entre aspas). */
 function csvEscape(v: unknown): string {
   if (v === null || v === undefined) return "";
   const s = typeof v === "object" ? JSON.stringify(v) : String(v);
@@ -15,6 +27,7 @@ function csvEscape(v: unknown): string {
   return s;
 }
 
+/** Transforma a lista de linhas em texto CSV, com ou sem a linha de cabeçalho. */
 function rowsToCsv(rows: Record<string, unknown>[], headers: string[], includeHeader: boolean): string {
   const lines: string[] = [];
   if (includeHeader) lines.push(headers.map(csvEscape).join(","));
@@ -22,6 +35,8 @@ function rowsToCsv(rows: Record<string, unknown>[], headers: string[], includeHe
   return lines.join("\n") + "\n";
 }
 
+// ===== Seção: Rota principal =====
+/** Exporta para o Drive e apaga, em blocos, os eventos mais antigos que o prazo de retenção. Devolve um resumo. */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -32,6 +47,7 @@ Deno.serve(async (req) => {
   const driveApiKey = Deno.env.get("GOOGLE_DRIVE_API_KEY");
   const supabase = createClient(supabaseUrl, serviceKey);
 
+  // Parâmetros (corpo POST ou endereço): dias de retenção, pasta, simulação, tamanho e número de blocos, tempo máximo
   let body: any = {};
   try { if (req.method === "POST") body = await req.json(); } catch { /* */ }
   const url = new URL(req.url);
@@ -42,10 +58,12 @@ Deno.serve(async (req) => {
   const maxChunks = Number(body.max_chunks ?? url.searchParams.get("max_chunks") ?? 3);
   const maxRuntimeMs = Number(body.max_runtime_ms ?? 90000);
 
+  // Data de corte: tudo antes dela é exportado e apagado
   const cutoffISO = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
   const runId = crypto.randomUUID().slice(0, 8);
   console.log(`[${runId}] retention=${retentionDays}d cutoff=${cutoffISO} dry_run=${dryRun} chunk=${chunkSize} max=${maxChunks}`);
 
+  // Sem as chaves do Lovable/Drive não dá para fazer a cópia, então não apaga nada
   if (!lovableApiKey || !driveApiKey) {
     const msg = `Missing creds: LOVABLE=${!!lovableApiKey} DRIVE=${!!driveApiKey}`;
     return new Response(JSON.stringify({ success: false, error: msg }),
@@ -55,6 +73,7 @@ Deno.serve(async (req) => {
   const chunks: any[] = [];
   let totalExported = 0, totalDeleted = 0;
 
+  // ===== Seção: Laço de blocos (ler → compactar → enviar ao Drive → apagar) =====
   try {
     for (let i = 0; i < maxChunks; i++) {
       if (Date.now() - startedAt > maxRuntimeMs) {
@@ -141,6 +160,7 @@ Deno.serve(async (req) => {
         console.log(`[${runId}] chunk ${i} deleted=${deleted} range=[${minId}..${maxId}]`);
       }
 
+      // Registra o bloco em fe_group_events_backups e soma os totais
       await supabase.from("fe_group_events_backups").insert({
         retention_days: retentionDays, cutoff_at: cutoffISO,
         rows_exported: rows.length,
@@ -171,6 +191,7 @@ Deno.serve(async (req) => {
       dry_run: dryRun, duration_ms: Date.now() - startedAt, chunks,
     }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+  // Erro: registra a falha em fe_group_events_backups e responde com sucesso falso e o parcial já feito
   } catch (err: any) {
     const msg = err?.message ?? String(err);
     console.error(`[${runId}] ERROR:`, msg);

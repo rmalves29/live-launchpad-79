@@ -1,3 +1,10 @@
+/**
+ * TenantsManager — tela antiga "Gerenciar Empresas" (só super admin): criar, editar e excluir lojas (tenants).
+ * Quem usa: src/pages/config/Index.tsx.
+ * Banco: tabelas `tenants`, `tenant_credentials` e `profiles`. Edge Function `create-tenant-admin` cria o login do admin.
+ * Também define quais menus (enable_live / enable_loja_live / enable_sendflow / menu_flags) e quais integrações
+ * (enabled_integrations) cada loja enxerga.
+ */
 import { useState, useEffect } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -17,6 +24,7 @@ import { formatBrasiliaDate } from '@/lib/date-utils';
 import { MENU_ITEMS, MENU_GROUPS, isMenuEnabled, type MenuFlags } from '@/lib/menu-items';
 import { INTEGRATION_KEYS, DEFAULT_OFF_INTEGRATIONS, isIntegrationEnabled } from '@/lib/integration-keys';
 
+/** Uma loja (linha da tabela tenants) com as chaves de menus e integrações liberadas. */
 interface Tenant {
   id: string;
   name: string;
@@ -32,6 +40,7 @@ interface Tenant {
   menu_flags?: MenuFlags | null;
 }
 
+/** Credencial de login guardada em tenant_credentials (apesar do nome, password_hash guarda a senha como foi digitada). */
 interface TenantCredential {
   id: string;
   tenant_id: string;
@@ -40,12 +49,15 @@ interface TenantCredential {
   is_active: boolean;
 }
 
+/** Usuário (profile) que ainda não está ligado a nenhuma loja. */
 interface Profile {
   id: string;
   email: string;
   created_at: string;
 }
 
+// ===== Seção: Componente principal =====
+/** Tela de gerenciamento de empresas. */
 export default function TenantsManager() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [credentials, setCredentials] = useState<TenantCredential[]>([]);
@@ -58,6 +70,7 @@ export default function TenantsManager() {
   const { confirm, confirmDialogElement } = useConfirmDialog();
   const { user, profile } = useAuth();
 
+  // Dados do formulário de criar/editar empresa.
   const [formData, setFormData] = useState({
     name: "",
     slug: "",
@@ -71,6 +84,7 @@ export default function TenantsManager() {
     menu_flags: {} as MenuFlags,
   });
 
+  /** Integrações ligadas por padrão numa empresa nova (todas, menos as da lista DEFAULT_OFF_INTEGRATIONS). */
   const defaultEnabledIntegrations = () =>
     INTEGRATION_KEYS.reduce((acc, i) => {
       acc[i.key] = !DEFAULT_OFF_INTEGRATIONS.includes(i.key);
@@ -78,12 +92,14 @@ export default function TenantsManager() {
     }, {} as Record<string, boolean>);
 
 
+  // Só carrega os dados se o usuário logado for super admin.
   useEffect(() => {
     if (user && profile?.role === 'super_admin') {
       loadData();
     }
   }, [user, profile]);
 
+  /** Carrega lojas, credenciais e usuários sem loja. */
   const loadData = async () => {
     try {
       setLoading(true);
@@ -128,6 +144,7 @@ export default function TenantsManager() {
     }
   };
 
+  /** Gera o slug a partir do nome: minúsculo, sem acento, só letras/números, até 20 caracteres. */
   const generateSlug = (name: string) => {
     return name
       .toLowerCase()
@@ -137,10 +154,13 @@ export default function TenantsManager() {
       .substring(0, 20);
   };
 
+  /** Confere se nenhuma outra loja já usa este slug. */
   const isSlugUnique = (slug: string, excludeId?: string) => {
     return !tenants.some(t => t.slug === slug && t.id !== excludeId);
   };
 
+  // ===== Seção: Criar, editar e excluir empresa =====
+  /** Cria a empresa: valida campos, gera slug único, grava a loja, cria o admin e recarrega a página. */
   const handleCreateTenant = async () => {
     if (!formData.name.trim()) {
       toast({
@@ -172,6 +192,7 @@ export default function TenantsManager() {
     try {
       setLoading(true);
       
+      // Slug único: se já existe, acrescenta 1, 2, 3... no fim.
       const baseSlug = generateSlug(formData.name);
       let uniqueSlug = baseSlug;
       let counter = 1;
@@ -220,6 +241,7 @@ export default function TenantsManager() {
         });
       }
 
+      // ATENÇÃO: grava a senha do admin em texto puro em tenant_credentials.password_hash (AGENTS.md diz para nunca guardar a senha ali).
       // Também salvar na tabela tenant_credentials (backup)
       await supabase
         .from("tenant_credentials")
@@ -267,6 +289,7 @@ export default function TenantsManager() {
     }
   };
 
+  /** Salva a edição: nome, menus e integrações da loja; e e-mail/senha em tenant_credentials. */
   const handleUpdateTenant = async () => {
     if (!editingTenant) return;
 
@@ -288,6 +311,7 @@ export default function TenantsManager() {
 
       if (tenantError) throw tenantError;
 
+      // ATENÇÃO: também aqui a senha nova vai em texto puro para tenant_credentials (e não muda o login real do Supabase Auth).
       // Atualizar ou criar credencial
       const existingCredential = credentials.find(c => c.tenant_id === editingTenant.id);
       
@@ -360,6 +384,7 @@ export default function TenantsManager() {
     }
   };
 
+  /** Exclui a empresa (depois de confirmar): apaga credenciais, perfis e a loja, nessa ordem. */
   const handleDeleteTenant = async (tenant: Tenant) => {
     const confirmed = await confirm({
       description: `Deseja excluir a empresa "${tenant.name}"?`,
@@ -417,6 +442,8 @@ export default function TenantsManager() {
     }
   };
 
+  // ===== Seção: Funções auxiliares da tela =====
+  // Mostra/esconde a senha no cartão de uma loja.
   const togglePassword = (tenantId: string) => {
     setShowPasswords(prev => ({
       ...prev,
@@ -424,10 +451,12 @@ export default function TenantsManager() {
     }));
   };
 
+  // Acha a credencial de uma loja.
   const getTenantCredential = (tenantId: string) => {
     return credentials.find(c => c.tenant_id === tenantId);
   };
 
+  /** Limpa o formulário (com as integrações padrão) e sai do modo edição. */
   const resetForm = () => {
     setFormData({ 
       name: "", 
@@ -444,6 +473,7 @@ export default function TenantsManager() {
     setEditingTenant(null);
   };
 
+  // Telas de carregando e de acesso negado (não é super admin).
   if (loading) {
     return <div className="flex justify-center p-8">Carregando...</div>;
   }
@@ -455,6 +485,7 @@ export default function TenantsManager() {
   return (
     <>
     <div className="container mx-auto p-6 space-y-6">
+      {/* Título + janela "Nova Empresa" */}
       <div className="flex justify-between items-center">
         <h1 className="text-3xl font-bold">Gerenciar Empresas</h1>
         <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
@@ -505,6 +536,7 @@ export default function TenantsManager() {
 
               <Separator />
 
+              {/* Liga/desliga Live, Loja da Live e SendFlow e limite de grupos */}
               <div className="space-y-4">
                 <h3 className="font-semibold">Funcionalidades da Empresa</h3>
                 
@@ -616,6 +648,7 @@ export default function TenantsManager() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
+                {/* E-mail e senha guardados (a senha aparece cortada em 20 caracteres ao clicar no olho) */}
                 {credential ? (
                   <div className="space-y-2">
                     <div>
@@ -645,6 +678,7 @@ export default function TenantsManager() {
                   <p className="text-sm text-muted-foreground">Nenhuma credencial configurada</p>
                 )}
 
+                {/* Botões Editar (abre a janela de edição já preenchida) e Excluir */}
                 <div className="flex gap-2">
                   <Dialog>
                     <DialogTrigger asChild>
@@ -762,6 +796,7 @@ export default function TenantsManager() {
         </div>
       )}
 
+      {/* Lista de usuários que ainda não têm empresa */}
       {/* Usuários sem Tenant */}
       {profiles.length > 0 && (
         <Card>
@@ -790,6 +825,8 @@ export default function TenantsManager() {
   );
 }
 
+// ===== Seção: Blocos do formulário =====
+// Grupos de integrações mostrados na seção "Integrações Visíveis".
 const INTEGRATION_GROUPS: { title: string; keys: string[] }[] = [
   { title: 'WhatsApp', keys: ['zapi', 'uazapi', 'whatsapp_oficial'] },
   { title: 'Meios de Pagamento', keys: ['mercadopago', 'pagarme', 'infinitepay'] },
@@ -798,6 +835,7 @@ const INTEGRATION_GROUPS: { title: string; keys: string[] }[] = [
   { title: 'Outros', keys: ['instagram', 'bagy'] },
 ];
 
+/** Lista de caixinhas para escolher quais integrações a empresa pode ver e configurar. */
 function IntegrationsToggleSection({
   value,
   onChange,

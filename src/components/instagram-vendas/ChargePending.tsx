@@ -1,3 +1,12 @@
+/**
+ * ChargePending — cartão "Cobrar pagamentos pendentes" do painel Vendas pelo Instagram.
+ *
+ * O que faz: agrupa as sacolas ainda não pagas (abertas, sem WhatsApp ou com link enviado) por live/post/reels/story
+ * e tem um botão por grupo para mandar de novo o link de pagamento, com lembrete, a todas as clientes daquele grupo.
+ *
+ * Quem usa: painel src/pages/instagram/Index.tsx (dados vindos do useInstagramVendas).
+ * Edge Function: "instagram-sales-processor" com action 'charge_media' (manda por WhatsApp se tem número, senão Direct).
+ */
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,12 +18,16 @@ import { money as brl } from './data';
 // Cobrar de uma vez todas as clientes que ainda não pagaram numa live, post, reels ou story.
 // Manda de novo o link (WhatsApp se tem número, senão Direct) com um aviso de lembrete na frente.
 
+/** Status de sacola que ainda contam como "não pago". */
 const PENDING = ['open', 'pending_phone', 'link_sent'];
+/** Nome mostrado para cada tipo de publicação. */
 const KIND_LABEL: Record<string, string> = { live: 'Live', reels: 'Reels', posts: 'Post', stories: 'Stories' };
 
+/** Cartão de cobrança. Recebe os dados do painel (sacolas e posts) e o id da loja. */
 export function ChargePending({ data, tenantId }: { data: any; tenantId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
 
+    // Junta as sacolas pendentes por publicação (media_id): tipo, título, quantidade, total e último comentário
   const groups = useMemo(() => {
     const posts = new Map<string, any>((data.posts || []).map((p: any) => [p.media_id, p]));
     const map = new Map<string, { media_id: string; kind: string; title: string; count: number; total: number; last: string }>();
@@ -31,6 +44,7 @@ export function ChargePending({ data, tenantId }: { data: any; tenantId: string 
     return [...map.values()].sort((a, b) => b.last.localeCompare(a.last));
   }, [data.bags, data.posts]);
 
+    /** Confirma e pede ao servidor para cobrar todas as pendentes daquela publicação; mostra quantas foram enviadas. */
   const charge = async (g: (typeof groups)[number]) => {
     const what = `${KIND_LABEL[g.kind] || 'Post'} de ${new Date(g.last).toLocaleDateString('pt-BR')}`;
     if (!window.confirm(`Mandar a cobrança para ${g.count} cliente(s) que ainda não pagaram (${what})?`)) return;
@@ -43,6 +57,7 @@ export function ChargePending({ data, tenantId }: { data: any; tenantId: string 
     toast.success(`Cobrança enviada: ${r.sent} · sem contato: ${r.pending_phone} · falhas: ${r.failed}${r.paid ? ` · já pagas: ${r.paid}` : ''}`);
   };
 
+    // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader className="pb-2">

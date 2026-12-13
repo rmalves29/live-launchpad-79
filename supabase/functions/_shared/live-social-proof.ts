@@ -1,7 +1,10 @@
 // Loja da Live: prova social ("Ana comprou Brinco Gota"). Só vendas reais (pedidos da live pagos nas últimas 24 h),
 // só o primeiro nome da cliente. A vitrine mostra um aviso por vez, no intervalo que a loja escolher.
+// Quem usa: Edge Function live-shop (vitrine da Loja da Live). Não acessa banco: recebe os pedidos já buscados.
 
+/** Configuração da prova social: ligada ou não e de quantos em quantos segundos mostra um aviso. */
 export type SocialProofConfig = { enabled: boolean; interval_sec: number };
+/** Limites e padrão do intervalo entre avisos (em segundos). */
 export const PROOF_MIN_SEC = 8;
 export const PROOF_MAX_SEC = 600;
 export const PROOF_DEFAULT_SEC = 20;
@@ -24,6 +27,7 @@ export function firstName(full: unknown): string | null {
   return clean.split('-').map((part) => part.charAt(0).toLocaleUpperCase('pt-BR') + part.slice(1).toLocaleLowerCase('pt-BR')).join('-');
 }
 
+/** Pedido de entrada (nome da cliente, item comprado, data do pagamento) e aviso de saída (nome, item, há quantos minutos). */
 export type ProofOrder = { customer_name: unknown; item: unknown; paid_at: unknown };
 export type Proof = { name: string; item: string; ago_min: number };
 

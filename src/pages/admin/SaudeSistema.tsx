@@ -1,3 +1,13 @@
+/**
+ * SaudeSistema — Painel "Saúde do Sistema" do super admin (visão operacional em tempo quase real).
+ *
+ * Quem usa: rota "/admin/saude" do App.tsx (RequireAuth).
+ * O que faz: lê um retrato do sistema pela RPC "get_health_snapshot" (atualiza sozinho a cada 30 s):
+ * webhooks das últimas 24h por origem e % de erro, últimos webhooks com erro, filas travadas
+ * (jobs de envio, SendFlow, campanhas de push), sessões de WhatsApp por status, as 10 maiores tabelas
+ * e os alertas de saúde disparados. Botões: "Rodar checagem agora" (edge function "system-health-check")
+ * e "Reprocessar" um webhook com erro (edge function "webhook-retry", no máximo 3 tentativas).
+ */
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,6 +19,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 
+/** Formato do JSON devolvido pela RPC "get_health_snapshot". */
 interface Snapshot {
   webhooks_24h: Array<{ origem: string; total: number; erros: number; pct_erro: number | null }>;
   webhooks_recent_errors: Array<{
@@ -29,12 +40,15 @@ interface Snapshot {
   generated_at: string;
 }
 
+/** Página da Saúde do Sistema. */
 export default function SaudeSistema() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [retrying, setRetrying] = useState<number | null>(null);
 
+  // ===== Seção: Carregamento e ações =====
+  /** Busca o retrato de saúde no banco. */
   const load = useCallback(async () => {
     setLoading(true);
     const { data: snapData, error: snapErr } = await supabase.rpc("get_health_snapshot");
@@ -43,12 +57,14 @@ export default function SaudeSistema() {
     setLoading(false);
   }, []);
 
+  // Carrega ao abrir e repete a cada 30 segundos
   useEffect(() => {
     load();
     const iv = setInterval(load, 30_000);
     return () => clearInterval(iv);
   }, [load]);
 
+  /** Roda a checagem de saúde na hora e mostra quantos problemas estão abertos/novos/resolvidos. */
   const runHealthCheck = async () => {
     setRunning(true);
     const { data, error } = await supabase.functions.invoke("system-health-check", { body: {} });
@@ -61,6 +77,7 @@ export default function SaudeSistema() {
     load();
   };
 
+  /** Reenvia (reprocessa) um webhook que falhou, pelo id do registro em webhook_logs. */
   const retryWebhook = async (id: number) => {
     setRetrying(id);
     const { data, error } = await supabase.functions.invoke("webhook-retry", { body: { webhook_log_id: id } });
@@ -77,11 +94,13 @@ export default function SaudeSistema() {
     }
   };
 
+  // ===== Seção: Tela =====
   if (loading && !snap) {
     return <div className="p-8 text-muted-foreground">Carregando saúde do sistema...</div>;
   }
   if (!snap) return null;
 
+  // Total de filas travadas e se o painel deve ficar em "Atenção" (webhook com mais de 20% de erro ou fila travada)
   const totalStuck =
     snap.stuck_jobs.sending_jobs_running_gt_10min +
     snap.stuck_jobs.sendflow_pending_gt_30min +
@@ -91,6 +110,7 @@ export default function SaudeSistema() {
 
   return (
     <div className="p-6 space-y-6 max-w-[1600px] mx-auto">
+      {/* Título e botões de checagem/atualizar */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-2">
@@ -310,6 +330,7 @@ export default function SaudeSistema() {
   );
 }
 
+/** Linha da lista de filas travadas: nome + quantidade (vermelho se maior que zero). */
 function StuckRow({ label, value }: { label: string; value: number }) {
   return (
     <div className="flex justify-between items-center py-2 border-b last:border-0">

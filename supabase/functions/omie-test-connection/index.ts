@@ -1,10 +1,17 @@
+/**
+ * omie-test-connection — testa se a App Key e o App Secret do Omie funcionam, pedindo 1 empresa da conta.
+ * Quem chama: a tela de integração do Omie (botão de testar conexão). Devolve o nome da empresa encontrada.
+ * API externa: Omie (geral/empresas, ListarEmpresas). Não grava nada no banco; o tenant_id recebido não é usado.
+ */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -13,6 +20,7 @@ Deno.serve(async (req) => {
   try {
     const { tenant_id, app_key, app_secret } = await req.json();
 
+    // Chaves do Omie são obrigatórias
     if (!app_key || !app_secret) {
       return new Response(
         JSON.stringify({ success: false, error: 'App Key e App Secret são obrigatórios' }),
@@ -42,6 +50,7 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Nome da empresa: razão social, senão nome fantasia, senão um texto padrão
     const companyName = omieData.empresas_cadastro?.[0]?.razao_social || 
                         omieData.empresas_cadastro?.[0]?.nome_fantasia || 
                         'Empresa identificada';

@@ -1,14 +1,20 @@
 // Cancelamento automático de pedidos não pagos após o prazo configurado por empresa.
 // Executado via pg_cron (a cada 10 minutos) ou manualmente pelo painel.
+// Tabelas: tenants (prazos de cada empresa), orders (marca is_cancelled e o motivo), audit_logs (registro do cancelamento).
+// Banco: função restore_order_stock (devolve o estoque uma única vez). Se o pedido já foi para a Bagy, chama bagy-sync (restore_stock).
+// Regras: pedido "pagar na retirada" nunca é cancelado; pedido de live do Instagram pode ter prazo próprio.
+// Body opcional { tenant_id } para rodar só uma empresa.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+/** Monta resposta JSON com CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -16,6 +22,7 @@ function json(body: unknown, status = 200) {
   });
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   observeCaller(req, "orders-auto-cancel"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -29,6 +36,7 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
     );
 
+    // Empresas com o cancelamento automático ligado (ou só a empresa pedida)
     let tenantQuery = supabase
       .from('tenants')
       .select('id, name, auto_cancel_unpaid_enabled, auto_cancel_unpaid_hours, auto_cancel_unpaid_minutes, auto_cancel_live_minutes')
@@ -44,7 +52,9 @@ Deno.serve(async (req) => {
 
     const results: Array<{ tenant_id: string; tenant: string; cancelled: number; orders: number[] }> = [];
 
+    // ===== Seção: Cancelamento por empresa =====
     for (const t of tenants || []) {
+      // Prazo geral em minutos (campo em minutos; se vazio, horas x 60; padrão 24 h)
       const rawMinutes = Number((t as any).auto_cancel_unpaid_minutes);
       const minutes = Number.isFinite(rawMinutes) && rawMinutes > 0
         ? rawMinutes
@@ -56,6 +66,7 @@ Deno.serve(async (req) => {
       const cutoff = new Date(Date.now() - smallest * 60_000).toISOString();
       const labelFor = (m: number) => (m % 60 === 0 ? `${m / 60}h` : `${m} min`);
 
+      // Pedidos não pagos e não cancelados criados antes do menor prazo (até 200 por empresa)
       const { data: orders, error: ordersError } = await supabase
         .from('orders')
         .select('id, cart_id, tenant_id, tenant_order_number, total_amount, customer_phone, event_type, created_at, bagy_order_id, payment_method')
@@ -87,6 +98,7 @@ Deno.serve(async (req) => {
           continue;
         }
 
+        // Cancela só se continuar não pago (evita cancelar pedido pago no meio do caminho)
         const { error: updErr } = await supabase
           .from('orders')
           .update({
@@ -131,6 +143,7 @@ Deno.serve(async (req) => {
         });
       }
 
+      // Resumo por empresa
       results.push({
         tenant_id: t.id,
         tenant: (t as any).name,

@@ -1,10 +1,17 @@
+/**
+ * Layout das páginas legais públicas (Política de Privacidade e Termos de Uso).
+ * Usado por pages/PrivacyPolicy.tsx e pages/TermsOfUse.tsx: cabeçalho com logo, abas entre as duas páginas,
+ * caixa branca com o texto (children) e rodapé com links e contato por WhatsApp.
+ */
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import cartzyLogo from "@/assets/cartzy-logo.png";
 
+// Links fixos do rodapé/cabeçalho (contato por WhatsApp e site institucional)
 const WHATSAPP_URL = "http://api.whatsapp.com/send?l=pt&phone=5531992904210";
 const SITE_URL = "https://cartzy.com.br";
 
+/** Propriedades: qual aba está ativa e o texto da página. */
 interface Props {
   current: "privacy" | "terms";
   children: ReactNode;
@@ -12,6 +19,7 @@ interface Props {
 
 /** Moldura das páginas legais: mesmo visual claro do site cartzy.com.br (cabeçalho, rodapé e cores). */
 export default function LegalLayout({ current, children }: Props) {
+  // Monta as classes da aba (destacada quando ativa)
   const tab = (active: boolean) =>
     `text-sm font-semibold transition-colors border-b-2 pb-1 no-underline ${
       active ? "text-[#4338ca] border-[#4f46e5]" : "text-[#64748b] border-transparent hover:text-[#0f172a]"
@@ -32,6 +40,7 @@ export default function LegalLayout({ current, children }: Props) {
         </nav>
       </header>
 
+      {/* Abas Privacidade / Termos */}
       <nav className="flex justify-center gap-8 border-b border-[#e5e7eb] bg-[#f8f9fb] pt-4 pb-3">
         <Link to="/politica-de-privacidade" className={tab(current === "privacy")}>
           Política de Privacidade
@@ -41,6 +50,7 @@ export default function LegalLayout({ current, children }: Props) {
         </Link>
       </nav>
 
+      {/* Caixa com o texto legal (estiliza h1, h2, p, links do children) */}
       <main className="flex-1 bg-[#f8f9fb] px-3 sm:px-6 pb-12">
         <div
           className="mx-auto my-8 sm:my-12 max-w-[820px] rounded-2xl border border-[#e5e7eb] bg-white px-5 py-7 sm:px-12 sm:py-12
@@ -54,6 +64,7 @@ export default function LegalLayout({ current, children }: Props) {
         </div>
       </main>
 
+      {/* Rodapé */}
       <footer className="border-t border-[#e5e7eb] bg-white py-10 text-sm text-[#64748b]">
         <div className="mx-auto max-w-[1180px] px-4 sm:px-6 flex flex-col md:flex-row items-center justify-between gap-5">
           <img src={cartzyLogo} alt="Cartzy" className="h-7 w-auto" />

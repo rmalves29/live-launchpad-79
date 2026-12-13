@@ -1,3 +1,14 @@
+/**
+ * Tela "Automação de live TikTok" (menu Pedidos). Componente padrão exportado: TikTokAutomacao.
+ * O que faz: mostra, quase em tempo real (recarrega a cada 4 segundos), os comentários com código de produto que o
+ * programa leitor local (tiktok-live-reader, no computador da loja) enviou para a edge function tiktok-live-comment.
+ * - Durante a live: lista quem comentou e ainda não cadastrou o WhatsApp, para a apresentadora chamar pelo nome.
+ * - Depois que a live encerra: lista de repescagem, com a mensagem pronta para mandar por direct no TikTok.
+ * - Configuração: link de cadastro (vai na bio do TikTok), chave do leitor e prazo da reserva sem cadastro.
+ * Tabelas do banco: tiktok_live_settings, tiktok_live_sessions e tiktok_live_comments (leitura direta pelo Supabase).
+ * Regras: só o administrador da empresa lê a chave e altera o prazo (o banco recusa os demais); o prazo vai de 1 a 48 horas.
+ * O cadastro pela bio é a tela pública de cadastro do TikTok (edge function tiktok-register).
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,15 +25,22 @@ import { toast } from 'sonner';
 // tiktok-live-comment. Aqui a apresentadora vê, em tempo real, quem comentou e ainda não cadastrou o
 // WhatsApp (para chamar pelo nome na live) e, ao encerrar, a lista de repescagem.
 
+// ===== Seção: Tipos das linhas do banco =====
+/** Configuração da automação da loja (tiktok_live_settings): ligada ou não, chave do leitor e horas de reserva. */
 interface Settings { tenant_id: string; enabled: boolean; reader_key: string; reserve_hours: number }
+/** Uma live do TikTok (tiktok_live_sessions): conta que está ao vivo, situação ("ativa" ou "encerrada") e horários. */
 interface Session { id: string; tiktok_live_username: string; status: string; started_at: string; ended_at: string | null; last_comment_at: string | null }
+/** Um comentário com código de produto (tiktok_live_comments) e o que aconteceu com ele (campo status). */
 interface CommentRow {
   id: number; session_id: string; tiktok_username: string; comment_text: string | null; product_code: string | null;
   product_name: string | null; qty: number; status: string; order_id: number | null; expires_at: string | null; created_at: string;
 }
 
+// Cliente do Supabase sem tipagem: as tabelas do TikTok não estão no arquivo de tipos gerado.
 const db = supabase as any;
 
+// ===== Seção: Constantes e funções de apoio =====
+/** Texto e cor do selo para cada situação de comentário (usado na tabela "Comentários com código"). */
 const STATUS_LABEL: Record<string, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }> = {
   added: { label: 'Pedido + WhatsApp', variant: 'default' },
   pendente: { label: 'Sem cadastro', variant: 'destructive' },
@@ -34,6 +52,7 @@ const STATUS_LABEL: Record<string, { label: string; variant: 'default' | 'second
   blocked: { label: 'Cliente bloqueada', variant: 'outline' },
 };
 
+/** Recebe a data de vencimento da reserva e o horário atual; devolve quanto falta (ex.: "2h 05min"), "vencendo" ou um traço. */
 function timeLeft(expiresAt: string | null, now: number) {
   if (!expiresAt) return '—';
   const ms = new Date(expiresAt).getTime() - now;
@@ -43,15 +62,19 @@ function timeLeft(expiresAt: string | null, now: number) {
   return h > 0 ? `${h}h ${String(m).padStart(2, '0')}min` : `${m}min`;
 }
 
+/** Copia o texto para a área de transferência e mostra aviso de sucesso ou de erro. */
 function copy(text: string, label: string) {
   navigator.clipboard.writeText(text).then(() => toast.success(`${label} copiado`)).catch(() => toast.error('Não foi possível copiar'));
 }
 
+// ===== Seção: Componente da tela =====
+/** Tela da automação. Pega a empresa logada e monta o link público de cadastro pelo TikTok (vai na bio). */
 export default function TikTokAutomacao() {
   const { tenant } = useTenant();
   const tenantId = tenant?.id;
   const cadastroUrl = tenant?.slug ? `https://app.cartzy.com.br/t/${tenant.slug}/cadastro-tiktok` : '';
 
+  // Estados da tela: dados do banco, carregamento, mostrar/ocultar a chave, campo de horas, salvando/encerrando e relógio da contagem.
   const [settings, setSettings] = useState<Settings | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [comments, setComments] = useState<CommentRow[]>([]);
@@ -62,12 +85,15 @@ export default function TikTokAutomacao() {
   const [ending, setEnding] = useState(false);
   const [now, setNow] = useState(Date.now());
 
+  // ===== Seção: Carregar dados =====
+  /** Busca a configuração e a última live da empresa; se houver live, busca até 500 comentários dela (mais novos primeiro). */
   const load = useCallback(async () => {
     if (!tenantId) return;
     const [{ data: s }, { data: sess }] = await Promise.all([
       db.from('tiktok_live_settings').select('*').eq('tenant_id', tenantId).maybeSingle(),
       db.from('tiktok_live_sessions').select('*').eq('tenant_id', tenantId).order('started_at', { ascending: false }).limit(1).maybeSingle(),
     ]);
+    // Na primeira carga, preenche o campo de horas com o prazo salvo no banco.
     setSettings((prev) => {
       if (!prev && s) setHours(String(s.reserve_hours));
       return s ?? null;
@@ -84,6 +110,7 @@ export default function TikTokAutomacao() {
     setLoading(false);
   }, [tenantId]);
 
+  // Ao abrir: carrega na hora, recarrega a cada 4 segundos e atualiza o relógio da contagem a cada 30 segundos.
   useEffect(() => {
     load();
     const t = setInterval(load, 4000);
@@ -91,6 +118,7 @@ export default function TikTokAutomacao() {
     return () => { clearInterval(t); clearInterval(c); };
   }, [load]);
 
+  // Live em andamento = última sessão com situação "ativa".
   const isLive = session?.status === 'ativa';
 
   // Pendentes: uma linha por @ (soma os códigos que ela comentou sem cadastro).
@@ -106,6 +134,7 @@ export default function TikTokAutomacao() {
     return [...map.values()];
   }, [comments]);
 
+  // ===== Seção: Listas calculadas a partir dos comentários =====
   // Repescagem: quem pediu na live e não cadastrou (pendente ou reserva vencida).
   const repescagem = useMemo(() => {
     const confirmed = new Set(comments.filter((c) => c.status === 'confirmado' || c.status === 'added').map((c) => c.tiktok_username));
@@ -118,17 +147,21 @@ export default function TikTokAutomacao() {
     return [...map.entries()].map(([username, codes]) => ({ username, codes }));
   }, [comments]);
 
+  // Números dos três quadros do topo: pedidos lançados, sem cadastro e esgotados.
   const counts = useMemo(() => ({
     pedidos: comments.filter((c) => c.status === 'added' || c.status === 'confirmado').length,
     pendentes: comments.filter((c) => c.status === 'pendente').length,
     esgotados: comments.filter((c) => c.status === 'out_of_stock').length,
   }), [comments]);
 
+  // Frases prontas para copiar: chamada para falar na live e mensagem de direct da repescagem (com o link de cadastro).
   const callText = (u: string, codes: string[]) =>
     `@${u}, seu ${codes.join(', ')} está separado! Cadastra seu WhatsApp no link da bio pra garantir 💖`;
   const dmText = (u: string, codes: string[]) =>
     `Oi @${u}! Vi que você pediu ${codes.join(', ')} na nossa live 💖 Pra garantir, é só cadastrar seu WhatsApp aqui (leva 1 minuto): ${cadastroUrl}`;
 
+  // ===== Seção: Ações dos botões =====
+  /** Salva o prazo da reserva (entre 1 e 48 horas; valor vazio ou inválido vira 3) e recarrega a tela. */
   const saveHours = async () => {
     const n = Math.min(Math.max(parseInt(hours) || 3, 1), 48);
     setSavingHours(true);
@@ -138,6 +171,7 @@ export default function TikTokAutomacao() {
     else { toast.success(`Reserva de ${n}h salva`); setHours(String(n)); load(); }
   };
 
+  /** Encerra a live atual (situação "encerrada" e hora do fim); a partir daí a tela mostra a repescagem. */
   const endSession = async () => {
     if (!session) return;
     setEnding(true);
@@ -147,6 +181,8 @@ export default function TikTokAutomacao() {
     else { toast.success('Live encerrada. Veja a repescagem abaixo.'); load(); }
   };
 
+  // ===== Seção: Tela (JSX) =====
+  // Primeira carga: mostra só o ícone girando.
   if (loading) {
     return <div className="flex justify-center p-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
   }
@@ -162,6 +198,7 @@ export default function TikTokAutomacao() {
 
   return (
     <div className="p-4 md:p-6 space-y-4 max-w-6xl mx-auto">
+      {/* Cabeçalho: título, selo "ao vivo" ou "encerrada" e botão de encerrar a live */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Music2 className="h-6 w-6" />
@@ -181,12 +218,14 @@ export default function TikTokAutomacao() {
         )}
       </div>
 
+      {/* Nenhuma live ainda: instrução para abrir o leitor no computador */}
       {!session && (
         <Card><CardContent className="pt-6 text-sm text-muted-foreground">
           Nenhuma live ainda. No computador, abra o <b>iniciar.bat</b> da pasta <b>tiktok-live-reader</b> e digite o @ da conta que está ao vivo.
         </CardContent></Card>
       )}
 
+      {/* Quadros com os totais da live */}
       {session && (
         <div className="grid grid-cols-3 gap-3">
           <Card><CardContent className="pt-4"><div className="text-xs text-muted-foreground">Pedidos lançados</div><div className="text-2xl font-bold">{counts.pedidos}</div></CardContent></Card>
@@ -195,6 +234,7 @@ export default function TikTokAutomacao() {
         </div>
       )}
 
+      {/* Durante a live: quem comentou e não cadastrou, com botão para copiar a frase de chamada */}
       {session && isLive && (
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-lg">Chamar na live: comentou e não cadastrou</CardTitle></CardHeader>
@@ -222,6 +262,7 @@ export default function TikTokAutomacao() {
         </Card>
       )}
 
+      {/* Depois da live: repescagem, com botão para copiar a mensagem de direct */}
       {session && !isLive && (
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-lg">Repescagem: mandar direct no TikTok</CardTitle></CardHeader>
@@ -248,6 +289,7 @@ export default function TikTokAutomacao() {
         </Card>
       )}
 
+      {/* Últimos 100 comentários com código e a situação de cada um */}
       {session && (
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-lg">Comentários com código</CardTitle></CardHeader>
@@ -279,6 +321,7 @@ export default function TikTokAutomacao() {
         </Card>
       )}
 
+      {/* Configuração: só aparece se a configuração pôde ser lida (administrador) */}
       {settings && (
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-lg">Configuração</CardTitle></CardHeader>

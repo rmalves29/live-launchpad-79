@@ -1,3 +1,12 @@
+/**
+ * ArquivoHistorico — Tela do admin para ver e baixar o "arquivo morto" de registros antigos.
+ *
+ * Quem usa: rota "/admin/arquivo-historico" do App.tsx (RequireAuth).
+ * O que faz: lista os arquivos .jsonl.gz gerados pela limpeza (tabela "archive_files"), filtra por
+ * tabela de origem e por texto, baixa cada arquivo por link assinado de 5 minutos (bucket "archives")
+ * e permite rodar o arquivamento na mão chamando a edge function "archive-and-cleanup".
+ * Regras: webhook_logs guarda 30 dias e fe_group_events 90 dias; o resto vai para o Storage e é apagado do banco.
+ */
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "@/components/ui/use-toast";
 import { Loader2, Download, Search, Archive, PlayCircle } from "lucide-react";
 
+/** Um arquivo de histórico (linha da tabela "archive_files"). */
 type ArchiveFile = {
   id: string;
   source_table: string;
@@ -22,22 +32,26 @@ type ArchiveFile = {
   created_at: string;
 };
 
+/** Opções do filtro de tabela de origem ("all" = todas). */
 const TABLES = [
   { value: "all", label: "Todas" },
   { value: "webhook_logs", label: "webhook_logs (pagamentos)" },
   { value: "fe_group_events", label: "fe_group_events (grupos WhatsApp)" },
 ];
 
+/** Converte bytes em texto legível (B, KB ou MB). */
 function formatBytes(n: number) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
+/** Formata data/hora no fuso de São Paulo. */
 function formatDate(iso: string) {
   return new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
+/** Página do Arquivo Histórico. */
 export default function ArquivoHistorico() {
   const [files, setFiles] = useState<ArchiveFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,6 +60,7 @@ export default function ArquivoHistorico() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
 
+  /** Busca até 500 arquivos mais recentes, filtrando pela tabela escolhida. */
   async function load() {
     setLoading(true);
     let q = supabase
@@ -63,8 +78,10 @@ export default function ArquivoHistorico() {
     setLoading(false);
   }
 
+  // Recarrega sempre que o filtro de tabela muda
   useEffect(() => { load(); }, [table]);
 
+  // Filtro de texto (caminho do arquivo ou nome da tabela) aplicado na memória
   const filtered = useMemo(() => {
     if (!search.trim()) return files;
     const s = search.toLowerCase();
@@ -74,6 +91,7 @@ export default function ArquivoHistorico() {
     );
   }, [files, search]);
 
+  /** Gera um link assinado (válido por 300 s) e abre o download em nova aba. */
   async function handleDownload(f: ArchiveFile) {
     setDownloadingId(f.id);
     try {
@@ -89,6 +107,7 @@ export default function ArquivoHistorico() {
     }
   }
 
+  /** Dispara o arquivamento manual de uma tabela e mostra quantas linhas foram exportadas/apagadas. */
   async function runArchive(tableName: string) {
     setRunning(tableName);
     try {
@@ -109,6 +128,7 @@ export default function ArquivoHistorico() {
     }
   }
 
+  // Totais mostrados nos cartões do topo (considerando o filtro atual)
   const totals = useMemo(() => {
     const t = { files: filtered.length, rows: 0, compressed: 0, raw: 0 };
     for (const f of filtered) {
@@ -131,6 +151,7 @@ export default function ArquivoHistorico() {
         </div>
       </div>
 
+      {/* Cartões de resumo */}
       <div className="grid gap-4 md:grid-cols-4">
         <Card><CardHeader className="pb-2"><CardTitle className="text-sm">Arquivos</CardTitle></CardHeader>
           <CardContent><div className="text-2xl font-bold">{totals.files}</div></CardContent></Card>
@@ -142,6 +163,7 @@ export default function ArquivoHistorico() {
           <CardContent><div className="text-2xl font-bold">{formatBytes(totals.raw)}</div></CardContent></Card>
       </div>
 
+      {/* Botões de arquivamento manual */}
       <Card>
         <CardHeader>
           <CardTitle>Executar arquivamento manual</CardTitle>
@@ -158,6 +180,7 @@ export default function ArquivoHistorico() {
         </CardContent>
       </Card>
 
+      {/* Lista de arquivos com filtro, busca e download */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-4 flex-wrap">
           <CardTitle>Arquivos disponíveis</CardTitle>
@@ -235,6 +258,7 @@ export default function ArquivoHistorico() {
         </CardContent>
       </Card>
 
+      {/* Ajuda: como abrir o arquivo baixado */}
       <Card>
         <CardHeader><CardTitle className="text-sm">Como consultar o conteúdo</CardTitle></CardHeader>
         <CardContent className="text-sm text-muted-foreground space-y-2">

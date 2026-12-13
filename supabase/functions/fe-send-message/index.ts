@@ -1,3 +1,23 @@
+/**
+ * fe-send-message — Fluxo de Envio (grupos VIP): manda UMA mensagem para um ou vários grupos de WhatsApp da loja.
+ *
+ * Caminho da mensagem até o grupo:
+ *  1. A loja monta a mensagem na tela do Fluxo de Envio (MessageComposer, em src/components/fluxo-envio) ou o
+ *     agendador (função fe-process-scheduled, rodada pelo cron) pega uma mensagem agendada que venceu.
+ *     Antes de chamar aqui, quem chama já gravou uma linha por grupo na tabela fe_messages com status "sending".
+ *  2. Esta função recebe a loja (tenant_id), a lista de grupos (group_ids) e, opcionalmente, os ids dessas linhas
+ *     de fe_messages (message_ids, na mesma ordem dos grupos), além do tipo e do conteúdo.
+ *  3. Confere quem chama (só a própria loja, super admin ou o agendador com a chave de serviço), valida o conteúdo
+ *     (enquete, carrossel/botão, mídia obrigatória) e lê as credenciais do WhatsApp em integration_whatsapp.
+ *  4. Busca os grupos em fe_groups (só os da loja) para pegar o código do grupo no WhatsApp (group_jid).
+ *  5. Para cada grupo: espera um pouco (anti-bloqueio), ignora se a mesma mensagem já saiu para o grupo nos últimos
+ *     60 s, envia pelo provedor da loja (UazAPI ou Z-API) e atualiza a linha de fe_messages para "sent" ou "failed".
+ *  6. Envio assíncrono (async): responde 202 na hora e processa em lotes de 10 grupos; cada lote chama esta mesma
+ *     função de novo para os grupos restantes, com uma pausa antes de começar (limite de tempo de cada execução).
+ *
+ * Provedores: UazAPI (via _shared/uazapi-api.ts; aceita carrossel, botão e visualização única) e Z-API (chamadas diretas).
+ * Erros de validação voltam com status 200 e um campo de erro no JSON (a tela lê esse campo).
+ */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -16,16 +36,21 @@ import {
 import { observeCaller } from "../_shared/internal-auth.ts";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 
+// Cabeçalhos CORS para a tela do navegador poder chamar a função.
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// Endereço base da API da Z-API (o caminho da instância é montado depois com id e token).
 const ZAPI_BASE_URL = "https://api.z-api.io";
 
+/** Cartão de carrossel (ou o único cartão da mensagem com botão): título, descrição, texto do botão, imagem e link. */
 type Card = { title: string; description: string; button_text: string; image_url: string; product_url: string };
 
+/** Diz se o valor parece um link https válido. */
 const isHttps = (u: unknown) => /^https:\/\/[^\s]+\.[^\s]+/i.test(String(u || "").trim());
+/** Limpa a lista de cartões vinda da tela: descarta o que não é objeto e tira espaços de cada campo. */
 function cleanCards(raw: unknown): Card[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter((c) => c && typeof c === "object").map((c: any) => ({
@@ -56,6 +81,7 @@ function fallbackText(type: string, text: string | undefined, cards: Card[]): st
   return [(text || "").trim(), ...lines].filter(Boolean).join("\n");
 }
 
+/** Corpo que a função recebe (vindo da tela do Fluxo de Envio ou do agendador fe-process-scheduled). */
 interface SendRequest {
   tenant_id: string;
   group_ids: string[];
@@ -80,6 +106,10 @@ interface SendRequest {
 const BATCH_SIZE = 10;
 const BATCH_PAUSE_MS = 45_000;
 
+/**
+ * Lê a integração de WhatsApp ativa da loja (tabela integration_whatsapp).
+ * Devolve as credenciais da UazAPI ou da Z-API, conforme o provedor; null se não houver ou estiver incompleta.
+ */
 async function getCredentials(supabase: any, tenantId: string) {
   const { data, error } = await supabase
     .from("integration_whatsapp")
@@ -106,8 +136,10 @@ async function getCredentials(supabase: any, tenantId: string) {
   };
 }
 
+// ===== Seção: Envio pela Z-API =====
 // ─── Z-API ───────────────────────────────────────────────────────────────────
 
+/** Z-API: lista os telefones dos participantes do grupo (usado para "marcar todos"). Em erro, devolve lista vazia. */
 async function getZapiGroupParticipants(baseUrl: string, clientToken: string, groupJid: string): Promise<string[]> {
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -122,6 +154,10 @@ async function getZapiGroupParticipants(baseUrl: string, clientToken: string, gr
   } catch { return []; }
 }
 
+/**
+ * Z-API: envia um conteúdo para um grupo. Devolve a resposta HTTP crua da Z-API.
+ * Imagem e vídeo redondo mandam o texto numa segunda mensagem, depois de uma pequena pausa.
+ */
 async function sendToGroupZapi(
   baseUrl: string,
   clientToken: string,
@@ -137,12 +173,14 @@ async function sendToGroupZapi(
   if (clientToken) headers["Client-Token"] = clientToken;
   const phone = groupJid;
 
+  // "Marcar todos": busca os participantes para mencioná-los na mensagem
   let mentioned: string[] | undefined;
   if (mentionAll) {
     mentioned = await getZapiGroupParticipants(baseUrl, clientToken, groupJid);
     if (mentioned.length === 0) mentioned = undefined;
   }
 
+  // Escolhe a rota da Z-API conforme o tipo de conteúdo
   switch (contentType) {
     case "text": {
       const body: any = { phone, message: contentText };
@@ -193,8 +231,14 @@ async function sendToGroupZapi(
   }
 }
 
+// ===== Seção: Envio pela UazAPI =====
 // ─── UAZAPI ──────────────────────────────────────────────────────────────────
 
+/**
+ * UazAPI: envia um conteúdo para um grupo. Devolve sucesso/erro e o id da mensagem no WhatsApp.
+ * Reservas: imagem que falha vira texto; botão/carrossel que falha vira texto com os links; vídeo redondo vira vídeo comum.
+ * ATENÇÃO: aqui a opção "marcar todos" (mention_all) não é usada — ela só funciona no envio pela Z-API.
+ */
 async function sendToGroupUazapi(
   uaz: UazapiConfig,
   groupJid: string,
@@ -268,6 +312,7 @@ async function sendToGroupUazapi(
   }
 }
 
+// ===== Seção: Entrada da função (recebe o pedido e envia) =====
 // ─── SERVE ────────────────────────────────────────────────────────────────────
 
 serve(async (req) => {
@@ -275,15 +320,18 @@ serve(async (req) => {
   observeCaller(req, "fe-send-message"); // etapa 4.4: só registra quem chama (não bloqueia)
 
   try {
+    // Cliente do banco com a chave de serviço (acesso total; a checagem de quem chama é feita logo abaixo)
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Lê o pedido e limpa os cartões de carrossel/botão
     const body: SendRequest = await req.json();
     const { tenant_id, group_ids, message_ids, content_type, content_text, media_url, mention_all, poll_options, poll_selectable_count } = body;
     const cards = cleanCards(body.carousel_cards);
 
 
+    // Validação: loja e grupos são obrigatórios
     if (!tenant_id || !group_ids?.length) {
       return new Response(JSON.stringify({ error: "tenant_id e group_ids sao obrigatorios" }), {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -294,6 +342,7 @@ serve(async (req) => {
     const acesso = await authorizeTenantCaller(req, supabase, tenant_id);
     if (!acesso.ok) return guardResponse(acesso, corsHeaders);
 
+    // Validação do conteúdo conforme o tipo (enquete, carrossel/botão ou mídia)
     if (content_type === "poll") {
       const opts = (poll_options || []).map((o) => (o || "").trim()).filter(Boolean);
       if (!content_text?.trim() || opts.length < 2 || opts.length > 12) {
@@ -314,6 +363,7 @@ serve(async (req) => {
       });
     }
 
+    // Credenciais do WhatsApp da loja
     const creds = await getCredentials(supabase, tenant_id);
     if (!creds) {
       return new Response(JSON.stringify({ error: "WhatsApp nao configurado" }), {
@@ -321,16 +371,19 @@ serve(async (req) => {
       });
     }
 
+    // Carrossel e botão só existem na UazAPI
     if ((content_type === "carousel" || content_type === "button") && creds.provider !== "uazapi") {
       return new Response(JSON.stringify({ error: "Carrossel e mensagem com botão só funcionam com o WhatsApp conectado pela UazAPI" }), {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
+    // Monta o endereço da instância na Z-API (vazio quando o provedor é UazAPI)
     const zapiBaseUrl = creds.provider === "zapi"
       ? ZAPI_BASE_URL + "/instances/" + creds.instanceId + "/token/" + creds.token
       : "";
 
+    // Busca os grupos pedidos, só os que pertencem à loja
     const { data: groups } = await supabase
       .from("fe_groups")
       .select("id, group_jid, group_name")
@@ -343,6 +396,7 @@ serve(async (req) => {
       });
     }
 
+    // Liga cada grupo à sua linha de fe_messages (message_ids vem na mesma ordem de group_ids)
     const groupToMessageId = new Map<string, string>();
     if (Array.isArray(message_ids)) {
       group_ids.forEach((gid, idx) => { if (gid && message_ids[idx]) groupToMessageId.set(gid, message_ids[idx]); });
@@ -360,11 +414,13 @@ serve(async (req) => {
       for (const row of vo || []) viewOnceByMessage.set(row.id, row.view_once === true);
     }
 
+    /** Envia para cada grupo da lista, um por vez, e atualiza o status em fe_messages. Devolve o resultado por grupo. */
     const processGroups = async (list: typeof groups = groups) => {
       const results: Array<{ group_id: string; group_name: string; success: boolean; error?: string }> = [];
 
       for (const group of list) {
         try {
+          // Pausa curta e aleatória entre um grupo e outro (anti-bloqueio)
           if (results.length > 0) {
             await new Promise((r) => setTimeout(r, 500 + Math.random() * 1000));
           }
@@ -395,6 +451,7 @@ serve(async (req) => {
             continue;
           }
 
+          // Envio de fato, pelo provedor configurado na loja
           let sent = false;
           let errMsg: string | undefined;
           let waMessageId: string | undefined;
@@ -417,6 +474,7 @@ serve(async (req) => {
             console.log("[fe-send-message] ZAPI - Group " + group.group_name + ": status=" + res.status);
           }
 
+          // Grava o resultado na linha de fe_messages (só mexe em linhas que ainda estão "sending")
           results.push({ group_id: group.id, group_name: group.group_name, success: sent, error: errMsg });
 
           const messageId = groupToMessageId.get(group.id);
@@ -431,6 +489,7 @@ serve(async (req) => {
           }
           await statusUpdate;
         } catch (err: any) {
+          // Erro inesperado neste grupo: marca a linha como "failed" e segue para o próximo grupo
           console.error("[fe-send-message] Error sending to " + group.group_name + ":", err.message);
           results.push({ group_id: group.id, group_name: group.group_name, success: false, error: err.message });
 
@@ -448,6 +507,7 @@ serve(async (req) => {
       return results;
     };
 
+    // Envio assíncrono em lotes: processa até 10 grupos e chama esta mesma função para o restante
     if (body.async) {
       const batch = groups.slice(0, BATCH_SIZE);
       const rest = groups.slice(BATCH_SIZE);
@@ -458,6 +518,7 @@ serve(async (req) => {
         if (rest.length) {
           const restIds = rest.map((g) => g.id);
           console.log(`[fe-send-message] Lote de ${batch.length} concluído; próximo lote de ${Math.min(rest.length, BATCH_SIZE)} em ${BATCH_PAUSE_MS / 1000}s (restam ${rest.length}).`);
+          // Chama a própria função de novo para o próximo lote, com a chave de serviço e a pausa entre lotes
           const res = await fetch(`${supabaseUrl}/functions/v1/fe-send-message`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${supabaseKey}`, apikey: supabaseKey },
@@ -472,6 +533,7 @@ serve(async (req) => {
           if (res.status >= 300) console.error(`[fe-send-message] Falha ao chamar o próximo lote: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
         }
       };
+      // Mantém o processamento rodando depois da resposta 202
       EdgeRuntime.waitUntil(
         runBatch().catch((err) => console.error("[fe-send-message] Async processing error:", err?.message || err))
       );
@@ -481,6 +543,7 @@ serve(async (req) => {
       );
     }
 
+    // Envio síncrono: processa todos os grupos agora e devolve o resultado de cada um
     const results = await processGroups();
 
     return new Response(

@@ -1,12 +1,22 @@
+/**
+ * omie-sync-orders — envia ao Omie ERP os pedidos pagos (não cancelados) da loja que ainda não foram enviados (até 50 por vez).
+ * Quem chama: a tela de integração do Omie (botão de sincronizar pedidos), com { tenant_id }.
+ * Tabelas: integration_omie (chaves e empresa escolhida, last_sync_at), orders (omie_order_id e omie_sync_status), cart_items.
+ * API externa: Omie (geral/clientes UpsertCliente/ConsultarCliente e produtos/pedido IncluirPedido).
+ * ATENÇÃO: a função não confere se quem chama é usuário da loja; usa a chave service role com o tenant_id recebido.
+ */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Endereço base da API do Omie. */
 const OMIE_API_URL = 'https://app.omie.com.br/api/v1';
 
+/** Faz uma chamada à API do Omie (POST com call, chaves e parâmetros) e devolve o JSON da resposta. */
 async function omieCall(appKey: string, appSecret: string, endpoint: string, call: string, params: any) {
   const response = await fetch(`${OMIE_API_URL}/${endpoint}`, {
     method: 'POST',
@@ -21,6 +31,10 @@ async function omieCall(appKey: string, appSecret: string, endpoint: string, cal
   return await response.json();
 }
 
+/**
+ * Cria ou atualiza o cliente do pedido no Omie (código de integração montado com loja + telefone) e devolve o código do cliente.
+ * Se o Omie recusar, tenta achar o cliente já existente pelo mesmo código; se não achar, lança erro.
+ */
 async function findOrCreateOmieClient(appKey: string, appSecret: string, order: any) {
   const phone = order.customer_phone?.replace(/\D/g, '') || '';
   
@@ -55,6 +69,7 @@ async function findOrCreateOmieClient(appKey: string, appSecret: string, order: 
   return result.codigo_cliente_omie;
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -118,11 +133,13 @@ Deno.serve(async (req) => {
       );
     }
 
+    // ===== Seção: Envio de cada pedido =====
     let synced = 0;
     let errors = 0;
 
     for (const order of orders) {
       try {
+        // Marca o pedido como "sincronizando"
         await supabase
           .from('orders')
           .update({ omie_sync_status: 'syncing' })
@@ -130,6 +147,8 @@ Deno.serve(async (req) => {
 
         const omieClientId = await findOrCreateOmieClient(app_key, app_secret, order);
 
+        // ATENÇÃO: os itens já vêm na busca de pedidos acima, mas são lidos de novo aqui pelo cart_id (leitura duplicada).
+        // Monta as linhas do pedido (peso fixo 0,3 kg por item)
         const { data: cartItems } = await supabase
           .from('cart_items')
           .select('*')
@@ -148,6 +167,7 @@ Deno.serve(async (req) => {
           },
         }));
 
+        // Cabeçalho do pedido no Omie (etapa 10)
         const orderPayload: any = {
           cabecalho: {
             codigo_pedido_integracao: `orderzap_${order.id}`,
@@ -176,6 +196,8 @@ Deno.serve(async (req) => {
           orderPayload
         );
 
+        // Pedido já existente no Omie conta como sincronizado
+        // ATENÇÃO: nesse caso o omie_order_id fica vazio, então o pedido volta na próxima busca e é tentado de novo a cada sincronização.
         if (omieResult.faultstring) {
           if (omieResult.faultstring.includes('já cadastrado') || omieResult.faultstring.includes('duplicado')) {
             console.log(`[omie-sync-orders] Pedido #${order.id} já existe no Omie`);
@@ -189,6 +211,7 @@ Deno.serve(async (req) => {
           throw new Error(omieResult.faultstring);
         }
 
+        // Sucesso: guarda o número do pedido no Omie
         await supabase
           .from('orders')
           .update({
@@ -209,6 +232,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Registra a hora da última sincronização
     await supabase
       .from('integration_omie')
       .update({ last_sync_at: new Date().toISOString() })

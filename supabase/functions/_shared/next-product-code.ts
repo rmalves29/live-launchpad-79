@@ -2,9 +2,17 @@
 // Códigos com 6+ dígitos (ex.: C7634106, vindos de código de barras/Bling) não entram na contagem do maior,
 // mas nunca são repetidos: se o número já existir, pula para o próximo livre.
 // O código do Bling fica em sku_erp; o `code` do produto é sempre da sequência do sistema.
+//
+// Quem usa: Edge Functions olist-products, bagy-import-products, bling-import-products e _shared/bling-product-sync.ts.
+// Tabela: products (campo code).
 
+/** Formata o número como código: C001 ... C999 (3 dígitos com zeros), depois C1000, C1001... */
 export const formatProductCode = (n: number) => `C${n < 1000 ? String(n).padStart(3, "0") : String(n)}`;
 
+/**
+ * Lê todos os códigos começando com C da loja, de 1000 em 1000.
+ * Devolve o maior número de até 5 dígitos (max) e o conjunto de todos os códigos já usados (taken).
+ */
 export async function loadProductCodes(supabase: any, tenantId: string): Promise<{ max: number; taken: Set<string> }> {
   let max = 0;
   const taken = new Set<string>();
@@ -17,6 +25,7 @@ export async function loadProductCodes(supabase: any, tenantId: string): Promise
       .order("id", { ascending: true }) // sem ordem fixa a paginação pula/repete linhas e um código já usado parece livre
       .range(from, from + 999);
     if (error) throw error;
+    // Guarda todo código usado; só os de até 5 dígitos entram no cálculo do maior
     for (const r of data || []) {
       const c = String(r.code || "").trim();
       taken.add(c.toUpperCase());

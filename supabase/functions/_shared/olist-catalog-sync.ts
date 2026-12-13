@@ -5,15 +5,21 @@
 // -> details (itens novos que a lista não trouxe, um a um) -> done.
 // Modo "full" lê tudo e apaga do catálogo o que sumiu; "incremental" lê só o que mudou desde a última sincronização completa.
 // A Olist só é LIDA aqui.
+//
+// Quem usa: Edge Function olist-products (rodadas do agendamento e botão da tela de catálogo Olist).
+// Tabelas: integration_olist (estado da sincronização), olist_catalog (cópia do catálogo da Olist) e products (só leitura).
 // deno-lint-ignore-file no-explicit-any
 import { olistRequest, olistErrorMessage } from "./olist.ts";
 import { olistItemSaldo, stockDepositIds } from "./olist-map.ts";
 
+/** Itens por página pedidos à Olist e máximo de chamadas por rodada. */
 export const PAGE = 100;
 export const REQ_BUDGET = 45; // abaixo dos 60/min da Olist, deixando folga para a tela e para os pedidos
+/** Erros seguidos tolerados antes de parar, e quantos itens a fase "details" busca por vez. */
 const MAX_ERRORS = 5;
 const DETAILS_BATCH = 20;
 
+/** Estado salvo da sincronização: modo, fase, posição (offset), totais, erros e datas. */
 export type SyncState = {
   mode: "full" | "incremental";
   phase: "stock" | "products" | "details" | "done";
@@ -32,12 +38,17 @@ export type SyncState = {
   finished_at?: string | null;
 };
 
+// Ajudantes: número seguro (0 se inválido), texto limpo e preço promocional (só vale se menor que o preço normal)
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const norm = (v: unknown) => String(v ?? "").trim();
 const promoOf = (promo: unknown, preco: unknown) => { const pr = num(promo); return pr > 0 && pr < num(preco) ? pr : 0; };
 // dataAlteracao da Olist é no horário de Brasília (UTC-3); recua 1 h extra de folga
 const brt = (iso: string) => new Date(new Date(iso).getTime() - 4 * 3600_000).toISOString().slice(0, 19).replace("T", " ");
 
+/**
+ * Cria o estado inicial de uma nova sincronização. Usa o modo incremental só se a anterior terminou
+ * sem cancelar, no mesmo depósito, e existe data da última sincronização (e não foi pedido "completo").
+ */
 export function newSyncState(depositId: number, previous: SyncState | null, lastSyncAt: string | null, forceFull: boolean): SyncState {
   const canIncrement = !forceFull && !!lastSyncAt && previous?.phase === "done" && !previous?.cancelled && Number(previous?.deposit_id) === depositId;
   return {
@@ -50,12 +61,14 @@ export function newSyncState(depositId: number, previous: SyncState | null, last
 
 /** Roda uma rodada para UMA empresa. Devolve o estado depois da rodada (ou null se não há nada rodando). */
 export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs: number): Promise<SyncState | null> {
+  // Lê o estado salvo; se a sincronização não está ligada, não faz nada
   const { data: row } = await supabase.from("integration_olist")
     .select("catalog_sync, catalog_sync_running").eq("tenant_id", tenantId).maybeSingle();
   if (!row?.catalog_sync_running || !row.catalog_sync) return null;
   let st: SyncState = row.catalog_sync;
   let req = 0;
 
+  // Salva o estado no banco (mesclando as mudanças)
   const save = async (patch: Partial<SyncState>) => {
     st = { ...st, ...patch };
     // só DESLIGA o indicador (fim ou erro); quem religa é a tela. Assim um "parar" no meio da rodada não é desfeito.
@@ -71,6 +84,7 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
     await save(errors >= MAX_ERRORS ? { errors, error: olistErrorMessage(status, data, what) } : { errors });
     return true;
   };
+  // Ainda dá para chamar a Olist nesta rodada? (limite de chamadas e prazo)
   const budgetLeft = () => req < REQ_BUDGET && Date.now() < deadlineMs;
   const since = st.since ? `&dataAlteracao=${encodeURIComponent(brt(st.since))}` : "";
 
@@ -81,6 +95,7 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
       if (!again?.catalog_sync_running) break;
     }
 
+    // ===== Fase 1: estoque (saldo por depósito) =====
     if (st.phase === "stock") {
       const r = await olistRequest(supabase, tenantId, "GET", `/estoque?limit=${PAGE}&offset=${st.offset}${since}`, undefined, 2); req++;
       if (!r.ok) { await onFail(r.status, r.data, "o estoque"); break; }
@@ -90,6 +105,7 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
         const saldo = olistItemSaldo(i, stockDepositIds(st.deposit_id, st.extra_deposit_ids), !!st.use_multiempresa) ?? 0;
         return { olist_id: num(i.idProduto), sku: norm(i.sku), nome: norm(i.nome), saldo: Math.max(0, Math.floor(num(saldo))) };
       }).filter((x) => x.olist_id > 0);
+      // Decide quem entra no catálogo e grava (upsert) em olist_catalog
       const ids = stock.map((x) => x.olist_id);
       let keep: typeof stock = [];
       if (ids.length) {
@@ -108,12 +124,14 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
           if (error) { await onFail(500, { error: error.message }, "o catálogo"); break; }
         }
       }
+      // Avança a página; na última, passa para a fase "products"
       const next = st.offset + PAGE;
       const last = itens.length < PAGE || (total > 0 && next >= total);
       await save({ offset: last ? 0 : next, phase: last ? "products" : "stock", stock_total: total || st.stock_total, kept: st.kept + keep.length, errors: 0 });
       continue;
     }
 
+    // ===== Fase 2: produtos (preço, promoção, tipo, variação) — só atualiza quem já entrou pelo estoque =====
     if (st.phase === "products") {
       const r = await olistRequest(supabase, tenantId, "GET", `/produtos?limit=${PAGE}&offset=${st.offset}&situacao=A${since}`, undefined, 2); req++;
       if (!r.ok) { await onFail(r.status, r.data, "os produtos"); break; }
@@ -130,21 +148,25 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
           preco_promocional: promoOf(p.precos?.precoPromocional, p.precos?.preco),
           tipo: norm(p.tipo) || "S", variacao: norm(p.tipoVariacao) || "N",
         }));
+        // Grava; se falhar (coluna de promoção pode não existir), tenta de novo sem o preço promocional
         if (rows.length) {
           let { error } = await supabase.from("olist_catalog").upsert(rows, { onConflict: "tenant_id,olist_id" });
           if (error) ({ error } = await supabase.from("olist_catalog").upsert(rows.map(({ preco_promocional: _p, ...rest }: any) => rest), { onConflict: "tenant_id,olist_id" }));
           if (error) { await onFail(500, { error: error.message }, "o catálogo"); break; }
         }
       }
+      // Avança a página; na última, passa para a fase "details"
       const next = st.offset + PAGE;
       const last = itens.length < PAGE || (total > 0 && next >= total);
       await save({ offset: last ? 0 : next, phase: last ? "details" : "products", products_total: total || st.products_total, errors: 0 });
       continue;
     }
 
+    // ===== Fase 3: detalhes um a um e encerramento =====
     if (st.phase === "details") {
       // itens que entraram pelo estoque mas a lista de produtos não trouxe (tipo vazio): busca um a um
       const { data: pend } = await supabase.from("olist_catalog").select("olist_id").eq("tenant_id", tenantId).eq("tipo", "").limit(DETAILS_BATCH);
+      // Nada pendente: no modo completo apaga o que não foi visto nesta sincronização e marca como concluída
       if (!pend?.length) {
         if (st.mode === "full") await supabase.from("olist_catalog").delete().eq("tenant_id", tenantId).lt("synced_at", st.started_at);
         const now = new Date().toISOString();
@@ -176,6 +198,7 @@ export async function runCatalogSync(supabase: any, tenantId: string, deadlineMs
     }
   }
 
+  // Registra a hora da última rodada (mesmo que não tenha terminado)
   await supabase.from("integration_olist").update({ catalog_sync_last_at: new Date().toISOString() }).eq("tenant_id", tenantId);
   return st;
 }

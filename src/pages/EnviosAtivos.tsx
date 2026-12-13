@@ -1,3 +1,12 @@
+/**
+ * Tela "Envios Ativos" (rotas /envios-ativos e /whatsapp/envios-ativos) — painel com todos os envios
+ * em massa da loja (SendFlow, mensagem em massa, cobrança) da tabela sending_jobs: status, progresso,
+ * datas e erro, com botões Pausar/Retomar e Cancelar. Recarrega sozinha a cada 5 s.
+ *
+ * Quem usa: src/App.tsx (precisa de login da loja e do recurso "whatsapp").
+ * Tabela: sending_jobs (até 200 mais recentes, já filtrados pela loja via supabaseTenant).
+ * ATENÇÃO: "Retomar" aqui só muda o status para "running" e não chama o sendflow-runner; um SendFlow retomado por aqui só volta a andar quando o sendflow-watchdog reanimar (após ~10 min).
+ */
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenant } from '@/hooks/useTenant';
@@ -10,6 +19,7 @@ import { Activity, RefreshCw, X as XIcon, Loader2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
+/** Uma linha de sending_jobs. */
 interface Job {
   id: string;
   tenant_id: string;
@@ -24,6 +34,7 @@ interface Job {
   job_data: any;
 }
 
+/** Cor do selo de cada status. */
 const STATUS_COLORS: Record<string, string> = {
   running: 'bg-green-500 text-white',
   paused: 'bg-yellow-500 text-white',
@@ -34,12 +45,14 @@ const STATUS_COLORS: Record<string, string> = {
   failed: 'bg-destructive text-destructive-foreground',
 };
 
+/** Nome amigável de cada tipo de envio. */
 const TYPE_LABEL: Record<string, string> = {
   cobranca: 'Cobrança em Massa',
   mass_message: 'SendFlow / Massa',
   sendflow: 'SendFlow',
 };
 
+/** Tela do painel de envios. */
 export default function EnviosAtivos() {
   const { tenant } = useTenant();
   const { toast } = useToast();
@@ -48,6 +61,7 @@ export default function EnviosAtivos() {
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
 
+  /** Busca os 200 envios mais recentes da loja (ordenados pela última atualização). */
   const loadJobs = async () => {
     if (!tenant?.id) return;
     try {
@@ -65,6 +79,7 @@ export default function EnviosAtivos() {
     }
   };
 
+  // Carrega ao abrir e repete a cada 5 s.
   useEffect(() => {
     loadJobs();
     const id = setInterval(loadJobs, 5000);
@@ -72,6 +87,7 @@ export default function EnviosAtivos() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenant?.id]);
 
+  /** Cancela o envio (pede confirmação) gravando status "cancelled" e o motivo. */
   const cancelJob = async (job: Job) => {
     if (!confirm(`Cancelar envio "${TYPE_LABEL[job.job_type] || job.job_type}" (${job.processed_items}/${job.total_items})?`)) return;
     try {
@@ -87,6 +103,7 @@ export default function EnviosAtivos() {
     }
   };
 
+  /** Alterna entre pausado e rodando (só muda o status no banco). */
   const pauseResumeJob = async (job: Job) => {
     const newStatus = job.status === 'paused' ? 'running' : 'paused';
     try {
@@ -104,12 +121,14 @@ export default function EnviosAtivos() {
     }
   };
 
+  /** true se o envio está "running" mas sem atualização há mais de 2 min (selo "SEM RESPOSTA"). */
   const isStale = (j: Job) => {
     if (j.status !== 'running') return false;
     const last = new Date(j.updated_at).getTime();
     return Date.now() - last > 2 * 60 * 1000; // 2 min sem update
   };
 
+  // Aplica os filtros de tipo e status ("Apenas ativos" = rodando, pausado ou agendado).
   const filtered = jobs.filter((j) => {
     if (typeFilter !== 'all' && j.job_type !== typeFilter) return false;
     if (statusFilter === 'active') return ['running', 'paused', 'scheduled'].includes(j.status);
@@ -117,6 +136,7 @@ export default function EnviosAtivos() {
     return true;
   });
 
+  // Quantos estão rodando ou pausados (cartão "Envios ativos").
   const activeCount = jobs.filter((j) => ['running', 'paused'].includes(j.status)).length;
 
   return (
@@ -137,6 +157,7 @@ export default function EnviosAtivos() {
         </Button>
       </div>
 
+      {/* Cartões de resumo */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card>
           <CardHeader className="pb-2">
@@ -158,6 +179,7 @@ export default function EnviosAtivos() {
         </Card>
       </div>
 
+      {/* Lista de envios com filtros */}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between flex-wrap gap-3">
@@ -167,6 +189,7 @@ export default function EnviosAtivos() {
                 <SelectTrigger className="w-[180px]">
                   <SelectValue />
                 </SelectTrigger>
+                {/* ATENÇÃO: a opção "SendFlow" filtra o tipo mass_message; envios do tipo "sendflow" (os da tela SendFlow) só aparecem em "Todos os tipos". */}
                 <SelectContent>
                   <SelectItem value="all">Todos os tipos</SelectItem>
                   <SelectItem value="cobranca">Cobrança</SelectItem>

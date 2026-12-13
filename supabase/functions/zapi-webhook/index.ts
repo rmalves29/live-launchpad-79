@@ -1,3 +1,40 @@
+/**
+ * zapi-webhook — RECEBE tudo o que acontece no WhatsApp das lojas e transforma comentários em pedidos.
+ *
+ * Quem chama: a Z-API (webhook configurado na instância) e o uazapi-webhook, que repassa os eventos da
+ *   uazapi já com a loja resolvida (campo uazapi_tenant_id). Não é chamado pelas telas.
+ *
+ * CAMINHO DE UMA MENSAGEM RECEBIDA (de cima para baixo no código):
+ *
+ *   Evento chega
+ *     ├─ conexão/desconexão ............ registra e pausa envios em massa ............ (handleConnectionEvent)
+ *     ├─ status de entrega/leitura ...... atualiza whatsapp_messages e o pedido ....... (handleMessageStatusCallback)
+ *     ├─ alguém entrou/saiu de grupo .... grava em fe_group_events + boas-vindas ...... (handleGroupParticipantEvent)
+ *     └─ mensagem de texto
+ *          1. Filtros: ignora mensagens enviadas pela API; do próprio número só aceita em grupo e com código.
+ *          2. Anti-duplicidade: cache na memória → trava no banco (acquire_message_advisory_lock) → já registrada?
+ *          3. Privado (não é grupo):
+ *               - "OK 1234"/"NÃO 1234" → pré-cadastro de empresa (tenant-onboarding)
+ *               - "SIM/OK" → confirmação em duas etapas / consentimento (handleConfirmationResponse)
+ *               - resposta para a OrderZap → guardada para o agente de prospecção
+ *               - qualquer outra coisa → ignorada (pedido só nasce em grupo)
+ *          4. Grupo: ignora mensagem de divulgação do SendFlow; lê os códigos (ex.: C123, 2xC123).
+ *          5. Descobre a loja: instância (instanceId) → nome do grupo → telefone da cliente.
+ *          6. Dono do grupo: se o grupo pertence a outra loja (whatsapp_group_ownership), descarta.
+ *          7. Registra a mensagem recebida (também serve de trava anti-duplicidade).
+ *          8. Para cada código: acha o produto → cliente bloqueada? → estoque (esgotado = fila de espera)
+ *             → limite por cliente → carrinho/pedido do dia → soma ou cria o item → baixa o estoque
+ *             → recalcula o total. O WhatsApp de "item adicionado" sai pelo gatilho do banco ao criar o item
+ *             (ou por zapi-send-item-added quando só aumentou a quantidade).
+ *          9. Reage com um emoji na mensagem do grupo (só uazapi) e responde com o resultado de cada código.
+ *
+ * Tabelas principais: integration_whatsapp, whatsapp_messages, whatsapp_group_ownership, whatsapp_allowed_groups,
+ *   customer_whatsapp_groups, customers, products, carts, cart_items, orders, sending_jobs, fe_groups,
+ *   fe_group_events, fe_campaign_groups, fe_auto_messages, pending_message_confirmations, whatsapp_templates, tenants, app_settings.
+ * Funções do banco: acquire_message_advisory_lock, purchase_limit_check, fe_auto_message_inc.
+ * Outras funções chamadas: zapi-send-item-added, zapi-send-message, waitlist-enqueue, tenant-onboarding,
+ *   fe-return-automation-trigger. APIs externas: Z-API e uazapi.
+ */
 import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from "../_shared/purchase-limit.ts";
@@ -8,11 +45,15 @@ import { extractProductEntries, isProductBroadcastMessage } from "../_shared/liv
  import { antiBlockDelay, logAntiBlockDelay, antiBlockDelayLive, addMessageVariation, getTypingDelay, simulateTyping } from "../_shared/anti-block-delay.ts";
  import { activateConsentOnReply } from "../_shared/consent-v2.ts";
 
+// ===== Seção: Configuração, tipos e caches anti-duplicidade =====
+// Cabeçalhos CORS.
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// Formato do evento que chega da Z-API (ou repassado pelo uazapi-webhook). Os campos variam conforme o
+// tipo de evento: mensagem recebida, status de entrega, entrada/saída de grupo, conexão/desconexão.
 interface ZAPIWebhookPayload {
   phone?: string;
   chatId?: string;
@@ -55,6 +96,8 @@ interface ZAPIWebhookPayload {
   };
 }
 
+// Caches na memória da função (duram enquanto a instância está "quente") para não processar duas vezes:
+// mensagens (60 s), produto dentro da mesma mensagem (30 s) e eventos de grupo (5 min).
 const processedMessages = new Map<string, number>();
 const MESSAGE_CACHE_TTL_MS = 60000;
 const processedProductsInMessage = new Map<string, number>();
@@ -62,6 +105,7 @@ const PRODUCT_CACHE_TTL_MS = 30000;
 const processedGroupEvents = new Map<string, number>();
 const GROUP_EVENT_CACHE_TTL_MS = 5 * 60 * 1000;
 
+// Apaga dos caches os itens que já passaram do tempo de validade.
 function cleanMessageCache() {
   const now = Date.now();
   for (const [key, timestamp] of processedMessages.entries()) {
@@ -81,6 +125,10 @@ function cleanMessageCache() {
   }
 }
 
+// ===== Seção: Descobrir de qual loja é o evento =====
+// Descobre a integração (e a loja) dona do evento. Ordem: loja já resolvida pelo uazapi-webhook →
+// instanceId da Z-API (fonte da verdade) → número conectado (só se der uma única loja).
+// Devolve a linha de integration_whatsapp ou null. Duas lojas com o mesmo instanceId geram erro de conflito.
 async function resolveZapiIntegration(supabase: any, instanceId?: string, connectedPhone?: string | null, uazapiTenantId?: string | null) {
   // 🌉 BRIDGE uazapi → zapi-webhook: quando o uazapi-webhook reencaminha o evento,
   // ele passa o tenant_id já resolvido. Aqui só pegamos a integração ativa do tenant.
@@ -158,6 +206,9 @@ async function resolveZapiIntegration(supabase: any, instanceId?: string, connec
   return null;
 }
 
+// ===== Seção: Disparo da mensagem de "item adicionado" =====
+// Chama a função zapi-send-item-added (com a chave de serviço) para avisar a cliente que o item entrou no pedido.
+// Só registra o resultado no log; erro aqui não interrompe o webhook.
 async function triggerItemAddedMessage(
   tenantId: string,
   customerPhone: string,
@@ -198,6 +249,7 @@ async function triggerItemAddedMessage(
   }
 }
 
+// Dispara a mensagem de "item adicionado" em segundo plano (sem fazer o webhook esperar).
 function queueItemAddedMessage(
   tenantId: string,
   customerPhone: string,
@@ -218,6 +270,7 @@ function queueItemAddedMessage(
   }
 }
 
+// Diz se este evento de grupo já foi processado há pouco (e marca como processado).
 function isDuplicateGroupEvent(key: string): boolean {
   cleanMessageCache();
   if (processedGroupEvents.has(key)) {
@@ -228,6 +281,7 @@ function isDuplicateGroupEvent(key: string): boolean {
   return false;
 }
 
+// Diz se este produto já foi lançado para esta mesma mensagem (evita lançar o mesmo código duas vezes).
 function isProductAlreadyProcessedForMessage(
   messageId: string | undefined,
   phone: string,
@@ -246,6 +300,7 @@ function isProductAlreadyProcessedForMessage(
   return false;
 }
 
+// Diz se a mensagem é repetida: pelo id da mensagem ou, sem id, pelo mesmo telefone + texto em menos de 10 s.
 function isDuplicateMessage(messageId: string | undefined, phone: string, messageText: string): boolean {
   cleanMessageCache();
 
@@ -273,17 +328,20 @@ function isDuplicateMessage(messageId: string | undefined, phone: string, messag
   return false;
 }
 
+// ===== Seção: Entrada do webhook (ponto de partida de todo evento) =====
 serve(async (req) => {
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Cliente do banco com chave de serviço (ignora RLS).
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
   const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
   try {
+    // Lê o evento recebido e separa os campos principais só para o log.
     const payload: ZAPIWebhookPayload = await req.json();
     
     // ─── LOG RESUMIDO DE TODA MOVIMENTAÇÃO ───────────────────────────────
@@ -330,6 +388,7 @@ serve(async (req) => {
     }
     // ─── FIM LOG RESUMIDO ────────────────────────────────────────────────
 
+    // Status de entrega/leitura de mensagens enviadas: atualiza o histórico e encerra.
     // Check if this is a message status callback
     if (isStatusCb && payload.status && payload.ids) {
       return await handleMessageStatusCallback(supabase, payload);
@@ -361,6 +420,7 @@ serve(async (req) => {
     }
     // ─── FIM: Captura eventos de grupo ───────────────────────────────────
 
+    // ===== Seção: Mensagem comum — filtros iniciais =====
     // Extract message text
     const messageText = payload.text?.message || payload.message || '';
     const isGroup = payload.isGroup || (payload.phone && String(payload.phone).includes('-group')) || (payload.chatId && payload.chatId.includes('@g.us')) || false;
@@ -397,6 +457,7 @@ serve(async (req) => {
       console.log('[zapi-webhook] ✅ Accepting fromMe group message with product code (lançamento manual do atendimento)');
     }
 
+    // ===== Seção: Quem mandou e anti-duplicidade =====
     // Extract phone number (participantPhone for groups, phone for direct chat)
     // Em mensagens fromMe de grupo, participantPhone costuma vir vazio ou ser o
     // próprio número conectado. Nesses casos usamos o connectedPhone como autor
@@ -479,6 +540,7 @@ serve(async (req) => {
 
     console.log(`[zapi-webhook] Message: "${messageText}", From: ${senderPhone}, Group: ${groupName}, IsGroup: ${isGroup}, MessageId: ${messageId || 'N/A'}`);
 
+    // ===== Seção: Mensagens no privado (não criam pedido) =====
     // Pré-cadastro de empresas: "OK 1234" / "NÃO 1234" do número aprovador (validado na função).
     if (!isGroup && !fromMe && /^\s*(ok|n[aã]o)\s+\d{4}\s*$/i.test(messageText)) {
       try {
@@ -535,6 +597,7 @@ serve(async (req) => {
        });
     }
 
+    // ===== Seção: Leitura dos códigos de produto =====
     // GUARD: mensagens de DIVULGAÇÃO de produto (SendFlow) mencionam o código do
     // produto dentro do próprio texto informativo (ex: "📱 Para comprar, digite
     // apenas o código: C890"). Se essa mensagem for encaminhada/ecoada de volta
@@ -565,6 +628,7 @@ serve(async (req) => {
 
     console.log(`[zapi-webhook] Found product entries: ${productEntries.map(e => `${e.code}x${e.qty}`).join(', ')}`);
 
+    // ===== Seção: Descobrir a loja =====
     // Normalize phone number (remove country code if present)
     const normalizedPhone = normalizePhone(senderPhone);
     
@@ -635,6 +699,7 @@ serve(async (req) => {
       });
     }
 
+    // ===== Seção: Dono do grupo (evita uma loja lançar pedido no grupo de outra) =====
     // ==========================================
     // AUTO-VINCULAÇÃO DE GRUPO (GROUP OWNERSHIP)
     // Previne vazamento cross-tenant automaticamente.
@@ -783,6 +848,7 @@ serve(async (req) => {
     // ALLOWED GROUPS FILTER (complementar ao ownership)
     // Se o tenant configurou grupos permitidos, filtra adicionalmente.
     // ==========================================
+    // ATENÇÃO: apesar do título, este filtro não bloqueia nada — grupo fora da lista só gera um log e segue.
     if (isGroup && groupName && tenantId) {
       const { data: allowedGroups, error: agErr } = await supabase
         .from('whatsapp_allowed_groups')
@@ -801,6 +867,7 @@ serve(async (req) => {
       }
     }
 
+    // ===== Seção: Registro de entrada da mensagem (também serve de trava anti-duplicidade) =====
     // EARLY LOG: Insert webhook log BEFORE processing items
     // This ensures deduplication works across multiple Edge Function instances
     // ALWAYS insert - even without messageId - to enable DB-level dedup
@@ -850,6 +917,7 @@ serve(async (req) => {
       });
     }
 
+    // ===== Seção: Processamento de cada código de produto =====
     // Process each product code
     const results = [];
     let blockedNoticeSent = false; // aviso de bloqueio: no máximo 1 por mensagem recebida
@@ -871,12 +939,14 @@ serve(async (req) => {
         continue;
       }
       
+      // --- Busca do produto: código exato, código com espaço no fim, com/sem a letra C na frente ---
       // Try to find product by exact code first
       let product = null;
       let productError = null;
       
       // IMPROVED: Search using TRIM to handle codes with trailing spaces in DB
       // Uses raw SQL filter to trim whitespace from both sides
+      // ATENÇÃO: esta lista de padrões não é usada depois (código morto).
       const searchPatterns = [
         codeUpper,                    // Exact: C345
         `${codeUpper} `,              // With trailing space: "C345 "
@@ -979,6 +1049,7 @@ serve(async (req) => {
 
       console.log(`[zapi-webhook] Found product: ${product.name} (${product.code}) - R$ ${product.price} - Estoque: ${product.stock}`);
 
+      // --- Cliente bloqueada: avisa uma vez por mensagem e não lança o pedido ---
       // CLIENTE BLOQUEADO: checado ANTES do estoque (senão o bloqueado recebia 'esgotado'/fila de espera)
       // Find or create customer
       let customer = await findOrCreateCustomer(supabase, tenantId, normalizedPhone, payload.senderName || '');
@@ -1085,6 +1156,7 @@ serve(async (req) => {
         continue;
       }
 
+      // --- Estoque: relê o estoque direto do banco antes de decidir ---
       // Re-read stock fresh from DB to avoid stale data from race conditions
       const { data: freshProduct } = await supabase
         .from('products')
@@ -1097,6 +1169,7 @@ serve(async (req) => {
       }
 
       // STOCK VALIDATION: Block if no stock available
+      // --- Produto esgotado: tenta pôr a cliente na fila de espera e avisa pelo WhatsApp ---
       if (product.stock <= 0) {
         console.log(`[zapi-webhook] ❌ ESTOQUE ESGOTADO para ${product.code}: estoque atual = ${product.stock}`);
 
@@ -1120,6 +1193,7 @@ serve(async (req) => {
           console.error(`[zapi-webhook] erro enqueue waitlist:`, wlErr);
         }
 
+        // ATENÇÃO: este aviso de esgotado só sai pela Z-API; loja na uazapi não recebe o aviso, mas o resultado marca como enviado.
         // Send out of stock message to customer via Z-API
         try {
           const { data: whatsappConfig } = await supabase
@@ -1198,6 +1272,7 @@ serve(async (req) => {
         continue;
       }
 
+      // --- Limite de compra por cliente (Promoções) ---
       // Promoções > Limite por cliente: confere ANTES de criar carrinho/pedido (o banco também barra no cart_items).
       try {
         const { data: limitCheck } = await supabase.rpc('purchase_limit_check', {
@@ -1230,6 +1305,7 @@ serve(async (req) => {
         console.error('[zapi-webhook] purchase_limit_check falhou (segue; o banco ainda barra):', limitErr);
       }
 
+      // --- Carrinho e pedido da cliente ---
       // Determine event type based on product sale_type
       // BAZAR or AMBOS products → BAZAR event type (automatic orders are always BAZAR)
       // LIVE products → LIVE event type
@@ -1283,6 +1359,7 @@ serve(async (req) => {
       // Find or create order for this cart
       const order = await findOrCreateOrder(supabase, tenantId, normalizedPhone, cart.id, groupName, eventType, customer?.name || null);
 
+      // --- Item no carrinho: soma ao item existente ou cria um novo ---
       // ATOMIC UPSERT: Prevents race conditions when multiple messages arrive simultaneously
       // Uses PostgreSQL's ON CONFLICT to handle concurrent inserts safely
       
@@ -1367,6 +1444,7 @@ serve(async (req) => {
           continue;
         }
         
+        // Atualiza a quantidade do item (preço promocional, se houver) e depois baixa o estoque.
         // Product exists and was added more than 30 seconds ago - customer genuinely wants more
         const { data: updatedItem, error: updateError } = await supabase
           .from('cart_items')
@@ -1407,6 +1485,7 @@ serve(async (req) => {
         cartItem = updatedItem;
         shouldSendItemAddedMessage = true;
         
+        // Baixa o estoque só se ainda houver quantidade suficiente; se não der, desfaz a quantidade do item.
         // ATOMIC STOCK DECREMENT: Only decrement by requestedQty
         const { data: stockRows, error: stockError } = await supabase
           .from('products')
@@ -1430,6 +1509,7 @@ serve(async (req) => {
         // Try to insert new item - use a transaction-safe approach with retry
         // to handle race conditions where another request inserted just before us
         
+        // Item novo: confere o estoque de novo antes de inserir; sem estoque, vai para a fila de espera.
         // Pre-check: Re-read fresh stock before inserting
         const { data: preCheckStock } = await supabase
           .from('products')
@@ -1497,6 +1577,7 @@ serve(async (req) => {
           continue;
         }
         
+        // Insere o item novo no carrinho (preço promocional, se houver).
         // First attempt: try to insert
         const { data: newItem, error: cartItemError } = await supabase
           .from('cart_items')
@@ -1532,6 +1613,7 @@ serve(async (req) => {
             results.push({ code, success: false, error: 'purchase_limit', product_name: product.name, max: limitHit.max, remaining: limitHit.remaining });
             continue;
           }
+          // Erro de chave duplicada = outra chamada inseriu o mesmo item ao mesmo tempo; se foi há menos de 30 s, ignora.
           // Check if it's a duplicate key error (race condition)
           if (cartItemError.code === '23505' || cartItemError.message?.includes('duplicate') || cartItemError.message?.includes('unique')) {
             console.log(`[zapi-webhook] 🔄 Race condition detected for ${product.code} - checking existing item`);
@@ -1574,6 +1656,7 @@ serve(async (req) => {
         // Não enfileirar outro envio aqui, senão a primeira adição do produto envia duplicado.
         shouldSendItemAddedMessage = false;
         
+        // Baixa o estoque só se ainda houver quantidade suficiente; se não der, apaga o item recém-inserido.
         // ATOMIC STOCK DECREMENT: Re-read fresh stock then decrement only if stock > 0
         const { data: freshStockForNew } = await supabase
           .from('products')
@@ -1602,6 +1685,7 @@ serve(async (req) => {
         console.log(`[zapi-webhook] Added new item to cart: ${cartItem.id}`);
       }
 
+      // --- Depois de lançar o item: recalcula o total do pedido e, se foi soma em item existente, avisa a cliente ---
       // Update order total
       await updateOrderTotal(supabase, order.id);
 
@@ -1618,6 +1702,7 @@ serve(async (req) => {
         );
       }
 
+      // Item lançado com sucesso.
       results.push({ 
         code, 
         success: true, 
@@ -1634,6 +1719,7 @@ serve(async (req) => {
       }
     }
 
+    // ===== Seção: Fechamento — registros, reação no grupo e resposta =====
     // Registra o resultado quando algo falhou (o "[WEBHOOK] Processado" acima é gravado ANTES de processar os itens)
     try {
       const failedEntries = results.filter((r: any) => r && r.success === false);
@@ -1705,6 +1791,7 @@ serve(async (req) => {
       }
     }
 
+    // Resposta final com o resultado de cada código da mensagem.
     console.log(`[zapi-webhook] Processing complete. Results:`, results);
 
     return new Response(JSON.stringify({
@@ -1729,6 +1816,10 @@ serve(async (req) => {
 
 // Handle message status callbacks from Z-API
 // Conexão/desconexão do WhatsApp: registra, pausa envios em massa quando cai. (Saiu do atendimento principal na etapa 4.2.)
+// ===== Seção: Conexão e desconexão do WhatsApp =====
+// ATENÇÃO: o comentário "Handle message status callbacks" logo acima é antigo; esta função trata conexão/desconexão.
+// Registra o evento em whatsapp_messages (system_log) e, se o WhatsApp caiu, pausa os envios em massa
+// em andamento da loja (tabela sending_jobs: sendflow, mass_message e cobranca). Sempre responde 200.
 async function handleConnectionEvent(supabase: any, payload: ZAPIWebhookPayload, evtType: string): Promise<Response> {
     try {
       const integ = await resolveZapiIntegration(supabase, payload.instanceId, payload.connectedPhone, (payload as any).uazapi_tenant_id);
@@ -1793,6 +1884,10 @@ async function handleConnectionEvent(supabase: any, payload: ZAPIWebhookPayload,
   }
 
 // Entrada/saída de participantes em grupos (Fluxo de Envio / grupos VIP). (Saiu do atendimento principal na etapa 4.2.)
+// ===== Seção: Entrada e saída de participantes em grupos (Fluxo de Envio / grupos VIP) =====
+// Recebe o evento de alguém que entrou ou saiu de um grupo, descobre a loja, troca identificadores
+// internos do WhatsApp (LID) por telefones reais quando possível e grava em fe_group_events,
+// atualizando contadores do Fluxo de Envio e enviando a mensagem de boas-vindas quando configurada.
 async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPayload, eventType: string | undefined, notification: string, isReceivedCallbackGroupEvent: boolean): Promise<Response> {
     let normalizedAction: string;
     let groupJid: string;
@@ -1844,6 +1939,7 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
       normalizedAction = 'add';
     }
 
+    // Descobre a loja dona da instância que recebeu o evento.
     let eventTenantId: string | null = null;
     let zapiCreds: { zapi_instance_id: string | null; zapi_token: string | null; zapi_client_token: string | null } | null = null;
 
@@ -1853,6 +1949,7 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
       zapiCreds = { zapi_instance_id: integ.zapi_instance_id, zapi_token: integ.zapi_token, zapi_client_token: integ.zapi_client_token };
     }
 
+    // Traduz a ação para "entrou" ou "saiu".
     const actionCompact = normalizedAction.replace(/[\s_\-.]+/g, '');
     const isJoinEvent = ['add', 'join', 'joined', 'invite', 'introduced'].includes(actionCompact);
     const isLeaveEvent = ['remove', 'removed', 'leave', 'left', 'exit', 'exited', 'out', 'kick', 'kicked'].includes(actionCompact);
@@ -1860,6 +1957,8 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
     if (eventTenantId && groupJid && (isJoinEvent || isLeaveEvent)) {
       const feEventType = isJoinEvent ? 'join' : 'leave';
 
+      // LID = identificador interno do WhatsApp no lugar do telefone. Se só vierem LIDs (e a loja usa Z-API),
+      // compara a lista atual de membros do grupo com o histórico de fe_group_events para descobrir quem entrou/saiu.
       // ─── LID Resolution: detect if participants are LIDs (not real phones) ───
       // WhatsApp LIDs are internal identifiers (15+ digits), not phone numbers.
       // Brazilian phones max out at 13 digits (55 + 2 DDD + 9 number).
@@ -1967,6 +2066,7 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
       }
       // ─── FIM LID Resolution ───
 
+      // --- Registro do evento: grupo cadastrado no Fluxo de Envio (fe_groups) ---
       const { data: feGroup } = await supabase
         .from('fe_groups')
         .select('id, group_jid, group_name, participant_count')
@@ -2014,6 +2114,7 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
         });
       }
 
+      // --- Para cada participante: valida o telefone, evita duplicado, grava o evento e dispara automações ---
       for (const rawPhone of participants) {
         const normalizedPhone = normalizeParticipantPhone(rawPhone);
         if (!normalizedPhone || isLid(normalizedPhone)) continue;
@@ -2070,6 +2171,8 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
           }).catch((err) => console.error('[zapi-webhook] return-automation-trigger error:', err?.message));
         } catch (_) { /* ignore */ }
 
+        // Atualiza o contador de participantes do grupo e busca as mensagens automáticas (fe_auto_messages)
+        // que valem para este grupo, para a campanha dele ou para "todos os grupos".
         if (feGroup) {
           const newCount = Math.max(0, (feGroup.participant_count || 0) + (feEventType === 'join' ? 1 : -1));
           feGroup.participant_count = newCount;
@@ -2103,6 +2206,7 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
             // Use already-fetched creds or fetch if not available
             const creds = zapiCreds;
 
+            // Loja na Z-API: envia cada mensagem automática (texto ou imagem) direto no privado do participante.
             if (creds?.zapi_instance_id && creds?.zapi_token) {
               const baseUrl = `https://api.z-api.io/instances/${creds.zapi_instance_id}/token/${creds.zapi_token}`;
               const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2196,12 +2300,16 @@ async function handleGroupParticipantEvent(supabase: any, payload: ZAPIWebhookPa
       });
     }
 
+    // Evento sem loja, sem grupo ou com ação desconhecida: só registra e ignora.
     console.log(`[zapi-webhook] Group event ignored (tenant=${eventTenantId}, group=${groupJid}, action=${normalizedAction})`);
     return new Response(JSON.stringify({ success: true, skipped: 'group_event_no_tenant_or_action' }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
 
+// ===== Seção: Status de entrega das mensagens enviadas =====
+// Recebe da Z-API o status (enviada, entregue, lida) de uma ou mais mensagens, atualiza whatsapp_messages
+// e, quando entregue, marca no pedido que o "item adicionado" ou a confirmação de pagamento chegaram.
 async function handleMessageStatusCallback(supabase: any, payload: ZAPIWebhookPayload) {
   const { status, ids, phone } = payload;
   
@@ -2266,6 +2374,8 @@ async function handleMessageStatusCallback(supabase: any, payload: ZAPIWebhookPa
   });
 }
 
+// ===== Seção: Funções auxiliares — cliente, carrinho, pedido e total =====
+// Busca a cliente pelo telefone na loja; se não existir, cria (com o nome do WhatsApp, se houver).
 async function findOrCreateCustomer(
   supabase: any, 
   tenantId: string, 
@@ -2305,6 +2415,9 @@ async function findOrCreateCustomer(
   return newCustomer;
 }
 
+// Acha o carrinho aberto da cliente para hoje ou cria um novo (tabela carts).
+// Ordem: carrinho MANUAL aberto hoje (junta tudo nele) → carrinho aberto de hoje do mesmo tipo
+// (se não estiver ligado a pedido pago/cancelado) → cria um carrinho novo.
 async function findOrCreateCart(
   supabase: any, 
   tenantId: string, 
@@ -2445,6 +2558,9 @@ async function findOrCreateCart(
   return newCart;
 }
 
+// Acha o pedido em aberto da cliente ou cria um novo (tabela orders).
+// Ordem: pedido não pago/não cancelado do mesmo carrinho → pedido não pago de hoje do mesmo tipo
+// → cria um pedido novo, já com nome e endereço do cadastro da cliente.
 async function findOrCreateOrder(
   supabase: any,
   tenantId: string,
@@ -2600,6 +2716,7 @@ async function findOrCreateOrder(
   return newOrder;
 }
 
+// Recalcula o total do pedido: soma dos itens do carrinho + frete escrito na observação do pedido (ex.: "R$ 25,00").
 async function updateOrderTotal(supabase: any, orderId: number) {
   // Calculate total from cart items + freight from observation
   const { data: order } = await supabase
@@ -2636,6 +2753,10 @@ async function updateOrderTotal(supabase: any, orderId: number) {
   console.log(`[zapi-webhook] Updated order ${orderId} total to ${total} (products: ${productsTotal}, freight: ${freightValue})`);
 }
  
+ // ===== Seção: Resposta de confirmação no privado (SIM/OK) =====
+ // Trata a resposta da cliente no privado. Fluxos: ativa o consentimento V2 de quem respondeu e, nas lojas
+ // com o fluxo de confirmação em duas etapas, devolve o link do checkout quando a cliente confirma.
+ // Devolve se a mensagem foi tratada (handled) e qual ação foi feita.
  // Handle confirmation responses (SIM, OK, sim, ok) for the two-step message flow
  async function handleConfirmationResponse(
    supabase: any,
@@ -2653,6 +2774,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
 
     // IMPORTANT (BR): Z-API sometimes delivers private-message callbacks without the 9th digit
     // after DDD (e.g. stored: 5531999998888, received: 553199998888). We must match both.
+    // Gera as variações do telefone (com/sem 55 e com/sem o 9º dígito) para achar a cliente no banco.
     function buildPhoneVariantsForConfirmation(phone: string): string[] {
       const variants = new Set<string>();
       const p = (phone || '').replace(/\D/g, '');
@@ -2709,6 +2831,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
       return result;
     }
 
+    // Variações do telefone; as que começam com 55 são usadas na busca das confirmações pendentes.
     const phoneVariants = buildPhoneVariantsForConfirmation(normalizedPhone);
     const phoneVariants55 = phoneVariants.filter((v) => v.startsWith('55'));
 
@@ -2737,6 +2860,9 @@ async function updateOrderTotal(supabase: any, orderId: number) {
      console.error('[zapi-webhook] ⚠️ Consent v2 activation error:', e);
    }
 
+   // Só segue se a mensagem for exatamente uma palavra de "sim" ou de "não/pare".
+   // ATENÇÃO: respostas de "não/pare/cancelar" também seguem o mesmo caminho do "sim" abaixo (a cliente recebe o link
+   // do checkout e a confirmação é marcada como confirmada) — nada diferencia as duas respostas daqui em diante.
    // Check if message is a confirmation response (SIM) or decline (NÃO)
    const cleanMessage = messageText.trim().toLowerCase();
    const isConfirmation = ['sim', 'ok', 'yes', 's', 'simmm', 'simm', 'si', 'okay', 'pode'].includes(cleanMessage);
@@ -2753,6 +2879,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
    
    // Find pending confirmation for this phone
    // First, try to find by instanceId to get the correct tenant
+   // Descobre a loja pelo instanceId da Z-API (quando veio), para buscar só as confirmações dessa loja.
    let tenantId: string | null = null;
    
    if (instanceId) {
@@ -2768,6 +2895,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
      }
    }
    
+    // Busca a confirmação pendente e não vencida mais recente (tabela pending_message_confirmations) para esse telefone.
     // Build query for pending confirmations
     let query = supabase
       .from('pending_message_confirmations')
@@ -2796,6 +2924,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
    }
    
    if (!confirmations || confirmations.length === 0) {
+      // Não achou pelo telefone exato: tenta pelos últimos 10/11 dígitos.
       // Fallback: match by last digits (helps when provider changes formatting)
       const phoneWithoutCountry = normalizedPhone.replace(/^55/, '');
       const last10 = phoneWithoutCountry.slice(-10);
@@ -2828,6 +2957,10 @@ async function updateOrderTotal(supabase: any, orderId: number) {
  }
 
  // Processa a resposta de confirmação - ATUALIZADO para suportar modo de proteção por consentimento
+ // Processa a confirmação encontrada. Dois modos:
+ // - Proteção por consentimento ligada: grava o consentimento da cliente (cria a cliente se não existir), marca a
+ //   confirmação como confirmada e envia o link do checkout (só pela Z-API).
+ // - Modo antigo: envia a segunda mensagem com o link (função logo abaixo).
  async function processConfirmationResponse(
    supabase: any, 
    confirmation: any,
@@ -2904,6 +3037,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
        const phoneVariants = buildPhoneVariantsForDB(targetPhone);
        console.log(`[zapi-webhook] 📞 Variantes geradas (${phoneVariants.length}): ${phoneVariants.join(', ')}`);
       
+      // Ativa o consentimento na cliente encontrada por qualquer variação do telefone; se não existir, cria a cliente.
       // Primeiro, buscar o cliente existente com qualquer variante do telefone
       const { data: existingCustomer } = await supabase
         .from('customers')
@@ -2954,6 +3088,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
         }
       }
      
+     // Marca a confirmação como confirmada e grava um log de auditoria.
      // Marcar confirmação como confirmada
      await supabase
        .from('pending_message_confirmations')
@@ -2977,6 +3112,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
      // ============================================================
      // NOVO: Enviar link de checkout imediatamente após consentimento
      // ============================================================
+     // Envia o link do checkout pela Z-API (simula digitação, espera anti-bloqueio, envia e registra no histórico).
      try {
        // Buscar config Z-API do tenant
        const { data: whatsappConfig } = await supabase
@@ -3081,6 +3217,9 @@ async function updateOrderTotal(supabase: any, orderId: number) {
  }
  
  // Send the confirmation link (second message with checkout URL)
+ // Modo antigo da confirmação em duas etapas: monta a mensagem com o link do checkout (template da loja ou padrão,
+ // com dados do produto guardados na confirmação), simula digitação, espera a pausa anti-bloqueio, envia pela Z-API,
+ // marca a confirmação como confirmada e registra no histórico. Só funciona para lojas na Z-API.
  async function sendConfirmationLink(
    supabase: any, 
    confirmation: any,
@@ -3112,6 +3251,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
  
  Qualquer dúvida estou à disposição! ✨`;
    
+    // Dados do produto guardados na confirmação, para preencher as variáveis do template.
     // Extract product info from confirmation metadata to support {{produto}}, {{quantidade}}, {{valor}}, etc.
     const meta = (confirmation.metadata || {}) as Record<string, any>;
     const productName = meta.product_name || '';
@@ -3137,6 +3277,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
       .replace(/\{\{valor_original\}\}/g, originalPriceStr)
       .replace(/\{\{valor_promo\}\}/g, promoPriceStr);
 
+    // Apaga linhas de preço original/promocional quando não há promoção.
     // Remove lines containing unfilled promo placeholders when no promo data
     if (!originalPriceStr || !promoPriceStr) {
       message = message
@@ -3154,6 +3295,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
    
     const targetPhone = (targetPhoneOverride || confirmation.customer_phone || '').replace(/\D/g, '') || confirmation.customer_phone;
 
+    // Simula "digitando" por alguns segundos.
     // Simulate typing (3-5 seconds)
    try {
      const typingUrl = `https://api.z-api.io/instances/${whatsappConfig.zapi_instance_id}/token/${whatsappConfig.zapi_token}/typing`;
@@ -3172,6 +3314,7 @@ async function updateOrderTotal(supabase: any, orderId: number) {
      console.log('[zapi-webhook] Typing simulation failed, continuing...');
    }
    
+   // Pausa anti-bloqueio, envio, marcação da confirmação e registro no histórico.
    // Apply anti-block delay
    const delayMs = await antiBlockDelayLive();
    logAntiBlockDelay('zapi-webhook (confirmation link)', delayMs);

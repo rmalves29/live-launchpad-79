@@ -1,3 +1,10 @@
+/**
+ * InstagramLiveReport — relatório por transmissão das lives do Instagram (aba dentro de InstagramLiveComments).
+ * Para cada live mostra: início, duração, se está ao vivo, link, comentários, pessoas únicas, comentários com código,
+ * comentários que geraram pedido, conversão e valor gerado.
+ * Lê do banco: instagram_lives (últimas 30), instagram_live_comments (até 5000, só de live) e orders (total_amount).
+ * Não chama Edge Function; só atualiza ao abrir ou no botão "Atualizar".
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -6,6 +13,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { RefreshCw, ExternalLink, Radio } from 'lucide-react';
 import { formatBrasiliaDateTime } from '@/lib/date-utils';
 
+// ===== Seção: Tipos =====
+/** Uma live registrada (tabela instagram_lives). */
 interface LiveRow {
   media_id: string;
   started_at: string | null;
@@ -15,6 +24,7 @@ interface LiveRow {
   permalink: string | null;
 }
 
+/** Um comentário de live (tabela instagram_live_comments). */
 interface CommentRow {
   media_id: string | null;
   instagram_user_id: string | null;
@@ -24,6 +34,7 @@ interface CommentRow {
   created_at: string;
 }
 
+/** Linha já calculada do relatório (uma por live). */
 interface LiveStats {
   media_id: string;
   startedAt: string | null;
@@ -37,6 +48,8 @@ interface LiveStats {
   revenue: number;
 }
 
+// ===== Seção: Formatação =====
+/** Duração entre início e fim (ou até agora, se não terminou) em "Xh Ymin". Devolve '—' se não der para calcular. */
 const formatDuration = (startIso: string | null, endIso: string | null) => {
   if (!startIso) return '—';
   const end = endIso ? new Date(endIso) : new Date();
@@ -48,18 +61,23 @@ const formatDuration = (startIso: string | null, endIso: string | null) => {
   return hours > 0 ? `${hours}h ${minutes}min` : `${minutes}min`;
 };
 
+/** Formata número como dinheiro em reais (R$). */
 const formatCurrency = (value: number) =>
   value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+// ===== Seção: Componente principal =====
+/** Tela do relatório. Recebe o tenantId (loja). */
 export default function InstagramLiveReport({ tenantId }: { tenantId: string }) {
   const [loading, setLoading] = useState(true);
   const [lives, setLives] = useState<LiveRow[]>([]);
   const [comments, setComments] = useState<CommentRow[]>([]);
   const [orderTotals, setOrderTotals] = useState<Record<number, number>>({});
 
+  /** Busca lives, comentários e o total dos pedidos ligados aos comentários. */
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      // Últimas 30 lives da loja
       const { data: liveRows } = await supabase
         .from('instagram_lives')
         .select('media_id, started_at, ended_at, last_seen_at, status, permalink')
@@ -67,6 +85,7 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
         .order('started_at', { ascending: false })
         .limit(30);
 
+      // Até 5000 comentários feitos em live
       const { data: commentRows } = await supabase
         .from('instagram_live_comments')
         .select('media_id, instagram_user_id, product_code, comment_status, order_id, created_at')
@@ -75,11 +94,13 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
         .order('created_at', { ascending: false })
         .limit(5000);
 
+      // Total de cada pedido ligado a algum comentário
       const orderIds = Array.from(
         new Set((commentRows || []).map((c: any) => c.order_id).filter((id: any) => !!id)),
       ) as number[];
 
       let totals: Record<number, number> = {};
+      // ATENÇÃO: busca todos os ids de uma vez (sem lotes) e não filtra pedidos cancelados — a receita pode incluir cancelados e a URL pode ficar grande demais.
       if (orderIds.length > 0) {
         const { data: orders } = await supabase
           .from('orders')
@@ -99,11 +120,14 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
     }
   }, [tenantId]);
 
+  // Carrega ao abrir a tela
   useEffect(() => {
     load();
   }, [load]);
 
+  /** Monta as métricas por live, incluindo comentários de mídias que não estão em instagram_lives. */
   const stats = useMemo<LiveStats[]>(() => {
+    // Agrupa os comentários por media_id
     const byMedia = new Map<string, CommentRow[]>();
     for (const c of comments) {
       const key = c.media_id || 'sem-midia';
@@ -112,9 +136,11 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
       byMedia.set(key, list);
     }
 
+    // Mídias que têm comentário mas não estão na lista de lives
     const knownIds = new Set(lives.map((l) => l.media_id));
     const extraIds = Array.from(byMedia.keys()).filter((id) => !knownIds.has(id));
 
+    /** Calcula as métricas de uma mídia; sem registro de live, usa o 1º e o último comentário como início e fim. */
     const build = (mediaId: string, live?: LiveRow): LiveStats => {
       const list = byMedia.get(mediaId) || [];
       const sorted = [...list].sort(
@@ -151,6 +177,7 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
       };
     };
 
+    // Junta lives conhecidas + mídias extras, tira as vazias (exceto ao vivo) e ordena da mais recente
     const rows = [
       ...lives.map((l) => build(l.media_id, l)),
       ...extraIds.map((id) => build(id)),
@@ -164,8 +191,10 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
       );
   }, [lives, comments, orderTotals]);
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+      {/* Explicação + botão Atualizar */}
       <div className="flex items-center justify-between">
         <p className="text-xs text-muted-foreground">
           Métricas por transmissão. O Instagram não disponibiliza o número de espectadores da live
@@ -177,6 +206,7 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
         </Button>
       </div>
 
+      {/* Lista de lives (ou mensagem de vazio) */}
       <ScrollArea className="h-[420px] pr-3">
         {stats.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center text-muted-foreground">
@@ -244,6 +274,7 @@ export default function InstagramLiveReport({ tenantId }: { tenantId: string }) 
   );
 }
 
+/** Quadradinho de uma métrica (rótulo + valor). */
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-md border bg-muted/40 p-2">

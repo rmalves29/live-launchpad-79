@@ -1,3 +1,9 @@
+/**
+ * Edge Function cleanup-whatsapp-messages — arquiva no Google Drive e apaga as mensagens de WhatsApp antigas
+ * (tabela whatsapp_messages). Detalhes dos parâmetros logo abaixo do import.
+ * Quem chama: tarefa automática do banco (pg_cron, job semanal "cleanup-whatsapp-messages-weekly").
+ * Usa: tabelas whatsapp_messages e whatsapp_messages_backups; Google Drive via gateway do Lovable.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 // ─── Padrão idêntico ao cleanup-fe-group-events ───────────────────────────────
@@ -14,14 +20,19 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 //   max_runtime_ms  number   Limite de tempo em ms (default: 90000)
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ===== Seção: Configuração =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Endereço de envio de arquivos do Google Drive (via gateway do Lovable) e pasta padrão de destino. */
 const GATEWAY_UPLOAD = "https://connector-gateway.lovable.dev/google_drive/upload/drive/v3/files";
 const DEFAULT_FOLDER_ID = "1_VbPMQAci0g6knmx1fLbONwraB-m2hyo";
 
+// ===== Seção: Montagem do CSV =====
+/** Converte um valor numa célula de CSV (objeto vira JSON; aspas, vírgula e quebra de linha ficam entre aspas). */
 function csvEscape(v: unknown): string {
   if (v === null || v === undefined) return "";
   const s = typeof v === "object" ? JSON.stringify(v) : String(v);
@@ -29,6 +40,7 @@ function csvEscape(v: unknown): string {
   return s;
 }
 
+/** Transforma a lista de linhas em texto CSV, com ou sem a linha de cabeçalho. */
 function rowsToCsv(
   rows: Record<string, unknown>[],
   headers: string[],
@@ -40,6 +52,8 @@ function rowsToCsv(
   return lines.join("\n") + "\n";
 }
 
+// ===== Seção: Rota principal =====
+/** Exporta para o Drive e apaga, em blocos, as mensagens mais antigas que o prazo de retenção. Devolve um resumo. */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -50,6 +64,7 @@ Deno.serve(async (req) => {
   const driveApiKey = Deno.env.get("GOOGLE_DRIVE_API_KEY");
   const supabase = createClient(supabaseUrl, serviceKey);
 
+  // Lê os parâmetros (corpo POST ou endereço) com os valores padrão descritos no topo
   let body: Record<string, unknown> = {};
   try {
     if (req.method === "POST") body = await req.json();
@@ -63,6 +78,7 @@ Deno.serve(async (req) => {
   const maxChunks = Number(body.max_chunks ?? url.searchParams.get("max_chunks") ?? 3);
   const maxRuntimeMs = Number(body.max_runtime_ms ?? 90000);
 
+  // Data de corte: tudo antes dela é exportado e apagado
   const cutoffISO = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
   const runId = crypto.randomUUID().slice(0, 8);
 
@@ -70,6 +86,7 @@ Deno.serve(async (req) => {
     `[${runId}] cleanup-whatsapp-messages | retention=${retentionDays}d | cutoff=${cutoffISO} | dry_run=${dryRun} | chunk=${chunkSize} | max=${maxChunks}`,
   );
 
+  // Sem as chaves do Lovable/Drive não dá para fazer a cópia, então não apaga nada
   if (!lovableApiKey || !driveApiKey) {
     const msg = `Credenciais ausentes: LOVABLE=${!!lovableApiKey} DRIVE=${!!driveApiKey}`;
     console.error(`[${runId}] ${msg}`);
@@ -89,6 +106,7 @@ Deno.serve(async (req) => {
   let totalExported = 0;
   let totalDeleted = 0;
 
+  // ===== Seção: Laço de blocos (ler → compactar → enviar ao Drive → apagar) =====
   try {
     for (let i = 0; i < maxChunks; i++) {
       if (Date.now() - startedAt > maxRuntimeMs) {
@@ -250,6 +268,7 @@ Deno.serve(async (req) => {
       }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
+  // Erro: registra a falha em whatsapp_messages_backups e responde com sucesso falso e o parcial já feito
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[${runId}] ERRO:`, msg);

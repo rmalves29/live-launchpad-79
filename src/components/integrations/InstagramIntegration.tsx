@@ -2,6 +2,15 @@
  * Componente de Integração com Instagram Live
  * Conexão via OAuth (botão "Conectar Instagram")
  */
+/*
+ * Detalhes para quem for mexer:
+ * - Usado por: TenantIntegrationsPage.tsx (Integrações > Instagram).
+ * - Tabela: `integration_instagram` (uma linha por loja: tokens, conta conectada, validade do token, opções de DM e respostas).
+ * - Conectar: a Edge Function `instagram-oauth-url` devolve o link do Facebook; a volta (`instagram-auth-callback`)
+ *   chega a esta tela com ?instagram_success=true ou ?instagram_error=<código>.
+ * - O token é renovado sozinho por cron (`instagram-refresh-tokens`); aqui só se mostra aviso se venceu ou a renovação falhou.
+ * - Conectado: a tela vira duas abas — Configuração e LIVE (comentários ao vivo, InstagramLiveComments).
+ */
 
 import { useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,15 +29,19 @@ import InstagramLiveComments from './InstagramLiveComments';
 import { liveShopUrl } from '@/lib/live-shop';
 import InstagramProfileAvatar from './InstagramProfileAvatar';
 
+/** Propriedades: id da loja (tenantId) e o slug da loja (usado para montar os links públicos). */
 interface InstagramIntegrationProps {
   tenantId: string;
   tenantSlug?: string;
 }
 
+// ===== Seção: Componente, retorno do OAuth e dados =====
+/** Tela da integração com o Instagram: conexão, webhook, links, DM de cadastro, respostas automáticas e aba LIVE. */
 export default function InstagramIntegration({ tenantId, tenantSlug }: InstagramIntegrationProps) {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  // URL fixa do webhook que o Meta chama com os comentários (função `instagram-webhook`).
   const webhookUrl = 'https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/instagram-webhook';
 
   // Verificar parâmetros de sucesso/erro do OAuth
@@ -44,6 +57,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
     }
 
     if (instagramError) {
+      // Tradução dos códigos de erro devolvidos pelo callback do OAuth.
       const errorMessages: Record<string, string> = {
         'codigo_nao_fornecido': 'Código de autorização não fornecido',
         'tenant_nao_identificado': 'Tenant não identificado',
@@ -74,6 +88,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
     enabled: !!tenantId,
   });
 
+  // Conectado = integração ativa e com algum token (de usuário ou de página).
   const isConnected = !!(config?.is_active && (config?.access_token || config?.page_access_token));
 
   // Aviso de token: a renovação é automática (cron diário); só alerta se vencido, com erro ou perto de vencer.
@@ -95,6 +110,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
     return null;
   })();
 
+  // ===== Seção: Ações =====
   // Iniciar OAuth
   const handleConnectInstagram = async () => {
     try {
@@ -114,6 +130,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
     }
   };
 
+  // Apaga os tokens e marca is_active = false (os comentários param de virar pedidos).
   // Desconectar
   const disconnectMutation = useMutation({
     mutationFn: async () => {
@@ -138,6 +155,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
     },
   });
 
+  // Grava a opção send_cadastro_dm (DM pedindo cadastro para quem ainda não está cadastrado).
   // Toggle DM Cadastro
   const toggleCadastroDm = useMutation({
     mutationFn: async (enabled: boolean) => {
@@ -158,6 +176,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
   });
 
   // Respostas públicas automáticas (opcionais)
+  // Atualiza qualquer campo da integração (usado nas respostas automáticas: auto_reply_* e seus textos).
   const updateIntegrationField = useMutation({
     mutationFn: async (patch: Record<string, unknown>) => {
       const { error } = await supabase
@@ -173,11 +192,13 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
     onError: () => toast.error('Erro ao atualizar configuração'),
   });
 
+  /** Copia um texto para a área de transferência e avisa com o nome (label). */
   const copyToClipboard = (text: string, label: string) => {
     navigator.clipboard.writeText(text);
     toast.success(`${label} copiado!`);
   };
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -362,6 +383,7 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
               />
             </div>
 
+            {/* Respostas públicas automáticas: venda registrada e peça esgotada (textos salvos ao sair do campo) */}
             <div className="mt-4 space-y-3 border-t pt-4">
               <p className="text-sm font-medium">Respostas públicas automáticas no comentário</p>
               <p className="text-xs text-muted-foreground">

@@ -1,3 +1,11 @@
+/**
+ * Arquivo: pages/LandingFluxoEnvio.tsx (rota pública /fluxo-envio)
+ * Página de vendas (landing page) do produto "Fluxo de Envio" (disparos em grupos de WhatsApp).
+ * Só mostra textos e animações; os botões "Quero testar"/"Entrar" abrem a janela FluxoSignupDialog
+ * (cadastro/login do Fluxo de Envio). Não acessa banco diretamente.
+ * Seções na ordem: menu, topo (hero) + números, dores, tentativas que falharam, como funciona,
+ * funcionalidades, antes x depois, transformação, depoimentos, FAQ, chamada final e rodapé.
+ */
 import {
   Send,
   Users,
@@ -33,8 +41,10 @@ import cartzyLogo from "@/assets/cartzy-logo.png";
 import FuturisticFX from "@/components/landing/FuturisticFX";
 import FluxoSignupDialog from "@/components/landing/FluxoSignupDialog";
 
+// ATENÇÃO: WHATSAPP_URL é declarado mas não é usado em nenhum lugar desta página.
 const WHATSAPP_URL = "http://api.whatsapp.com/send?l=pt&phone=5531992904210";
 
+// CSS das animações (flutuar, brilho, borda girando, aparecer ao rolar) injetado na página via <style>
 // ─── Efeitos visuais reutilizados da landing Cartzy ───
 const FX_CSS = `
 @keyframes lpFloat { 0%,100% { transform: translate(0,0) scale(1); } 33% { transform: translate(40px,-30px) scale(1.08); } 66% { transform: translate(-30px,20px) scale(0.95); } }
@@ -73,6 +83,7 @@ const FX_CSS = `
 }
 `;
 
+/** Faz o conteúdo aparecer com animação quando entra na tela (IntersectionObserver). Aceita atraso em ms. */
 function Reveal({ children, delay = 0, className = "" }: { children: ReactNode; delay?: number; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -97,6 +108,7 @@ function Reveal({ children, delay = 0, className = "" }: { children: ReactNode; 
   );
 }
 
+/** Número que "conta" de 0 até o valor quando aparece na tela (ex.: 400+). Texto não numérico fica como está. */
 function CountUp({ value, suffix = "" }: { value: string; suffix?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [display, setDisplay] = useState(value);
@@ -124,19 +136,23 @@ function CountUp({ value, suffix = "" }: { value: string; suffix?: string }) {
   return <span ref={ref}>{display}{suffix}</span>;
 }
 
+/** Página de vendas do Fluxo de Envio. */
 export default function LandingFluxoEnvio() {
+  // Estado da tela: pergunta aberta do FAQ, menu do celular e janela de cadastro/login
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [signupOpen, setSignupOpen] = useState(false);
   const [signupMode, setSignupMode] = useState<'signup' | 'login'>('signup');
   const openSignup = (mode: 'signup' | 'login' = 'signup') => { setSignupMode(mode); setSignupOpen(true); };
 
+  // Título e descrição da aba (SEO)
   useEffect(() => {
     document.title = "Fluxo de Envio — Escale seus grupos de WhatsApp";
     const meta = document.querySelector('meta[name="description"]');
     if (meta) meta.setAttribute("content", "Dispare campanhas em todos os seus grupos de WhatsApp com ritmo humano, proteção anti-bloqueio e relatórios em tempo real. Sem custo por mensagem, sem API oficial.");
   }, []);
 
+  // ===== Seção: textos da página (listas que viram cards) =====
   const pains = [
     { icon: Clock, title: "passa horas e horas copiando e colando em grupos", description: "Você abre grupo por grupo, cola a mesma mensagem, espera carregar, roda o cursor. Enquanto isso, seu concorrente já disparou em 200 grupos e foi dormir." },
     { icon: UserX, title: "As pessoas saem do grupo e você nem fica sabendo", description: "Todo dia sua audiência encolhe silenciosamente. Você só percebe no dia da oferta — quando abre a live e vê metade da galera que sumiu." },
@@ -216,6 +232,7 @@ export default function LandingFluxoEnvio() {
     { value: "24/7", label: "Disparo agendado", description: "roda mesmo com você offline" },
   ];
 
+  // ===== Seção: tela =====
   return (
     <div className="min-h-screen bg-[#020c1b] text-white overflow-x-hidden font-sans">
       <style dangerouslySetInnerHTML={{ __html: FX_CSS }} />
@@ -235,6 +252,7 @@ export default function LandingFluxoEnvio() {
             <button onClick={() => openSignup('login')} className="hidden md:block">
               <Button variant="ghost" size="sm" className="text-slate-400 hover:text-white hover:bg-white/10">Entrar</Button>
             </button>
+            {/* ATENÇÃO: este botão (e os de "Criar conta"/"Quero testar" abaixo) não volta o modo para cadastro: se a pessoa clicou antes em "Entrar", a janela abre em login. */}
             <Button onClick={() => setSignupOpen(true)} size="sm" className="bg-sky-500 hover:bg-sky-400 text-white font-medium shadow-lg shadow-sky-500/30">
               Quero testar
             </Button>
@@ -572,6 +590,7 @@ export default function LandingFluxoEnvio() {
             <span>© {new Date().getFullYear()} Cartzy — Fluxo de Envio</span>
           </div>
           <div className="flex items-center gap-6">
+            {/* ATENÇÃO: /privacy-policy e /terms-of-use não existem nas rotas (src/App.tsx usa /politica-de-privacidade e /termos-de-uso): estes links caem na página 404. */}
             <Link to="/privacy-policy" className="hover:text-sky-300 transition-colors">Privacidade</Link>
             <Link to="/terms-of-use" className="hover:text-sky-300 transition-colors">Termos</Link>
             <Link to="/landing" className="hover:text-sky-300 transition-colors">Cartzy completo</Link>
@@ -579,6 +598,7 @@ export default function LandingFluxoEnvio() {
         </div>
       </footer>
 
+      {/* Janela de cadastro/login do Fluxo de Envio */}
       <FluxoSignupDialog open={signupOpen} onOpenChange={setSignupOpen} initialMode={signupMode} />
     </div>
   );

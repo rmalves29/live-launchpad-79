@@ -1,3 +1,8 @@
+/**
+ * Popup de opt-in de notificações push para o cliente final (usado no checkout público: pages/pedidos/PublicCheckout.tsx).
+ * Usa lib/push-client: detecta aparelho/navegador, e no "OK" inscreve o navegador e liga a inscrição ao telefone do cliente.
+ * Regra: no iPhone fora do app instalado (Safari comum) push não funciona — mostra como "Adicionar à Tela de Início".
+ */
 import { useEffect, useState } from 'react';
 import { BellRing } from 'lucide-react';
 import {
@@ -19,6 +24,7 @@ import {
   devicePlatformLabel,
 } from '@/lib/push-client';
 
+/** Propriedades: loja, telefone/nome/id do cliente e callback onDone(aceitou?) chamado ao fechar. */
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -45,10 +51,12 @@ export function PushOptInDialog({
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
 
+  // Situação do aparelho: iPhone no Safari comum (bloqueado), navegador sem suporte, e nome da plataforma
   const iosBlocked = isIosSafariNotStandalone();
   const unsupported = !isPushSupported() && !iosBlocked;
   const platform = detectDevicePlatform();
 
+  /** "OK": se não der para ativar, só fecha; senão inscreve no push (telefone só com dígitos) e avisa o resultado. */
   const handleAccept = async () => {
     if (iosBlocked) {
       onOpenChange(false);
@@ -86,6 +94,7 @@ export function PushOptInDialog({
     }
   };
 
+  /** "Agora não" ou fechar a janela: conta como não aceito. */
   const handleDismiss = () => {
     onOpenChange(false);
     onDone?.(false);
@@ -103,6 +112,7 @@ export function PushOptInDialog({
             Aparelho identificado: <b>{devicePlatformLabel(platform)}</b>
           </p>
           <DialogDescription className="text-center">
+            {/* Texto muda conforme o aparelho: iPhone (instruções), sem suporte ou confirmação */}
             {iosBlocked ? (
               <>Para receber notificações no iPhone, toque em <b>Compartilhar</b> no Safari e escolha <b>Adicionar à Tela de Início</b>.</>
             ) : unsupported ? (

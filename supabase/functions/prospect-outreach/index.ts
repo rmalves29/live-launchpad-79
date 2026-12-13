@@ -1,3 +1,10 @@
+/**
+ * prospect-outreach — envio de prospecção pelo WhatsApp da OrderZap (instância UazAPI da empresa técnica ORDERZAP_TENANT_ID).
+ * Quem chama: o painel de prospecção do super admin. Só super_admin.
+ * Ações: send (envia a mensagem simulando digitação, depois etiqueta "lead" e arquiva a conversa), tag_archive (etiqueta e
+ * arquiva até 200 números) e check (mostra se a conversa existe, está arquivada e as etiquetas).
+ * Tabelas: profiles (permissão), whatsapp_messages (registro do envio). WhatsApp: _shared/uazapi-api.ts.
+ */
 import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
@@ -5,23 +12,29 @@ import {
   ensureLabel, addChatLabel, archiveChat, findChat, type UazapiConfig,
 } from "../_shared/uazapi-api.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Nome da etiqueta colocada na conversa de cada loja abordada. */
 const LABEL_NAME = "lead";
 
+/** Monta resposta JSON com CORS. */
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+/** Pausa em milissegundos. */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Só dígitos e põe o DDI 55 quando vier só com DDD (10 ou 11 dígitos). */
 function normalizePhone(p: unknown): string {
   let d = String(p ?? "").replace(/\D/g, "");
   if (d && !d.startsWith("55") && (d.length === 10 || d.length === 11)) d = "55" + d;
   return d;
 }
 
+// ===== Seção: Entrada e permissão (só super admin) =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
@@ -43,6 +56,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const action = body?.action;
 
+    // Instância de WhatsApp da OrderZap
     const { cfg, error: cfgErr } = await getUazapiConfig(admin, ORDERZAP_TENANT_ID);
     if (!cfg) return json({ success: false, error: cfgErr || "Instância OrderZap indisponível" });
 
@@ -56,6 +70,10 @@ Deno.serve(async (req) => {
       return r;
     };
 
+    /**
+     * Coloca a etiqueta "lead" e arquiva a conversa do número (usando o id real da conversa, com ou sem o nono dígito).
+     * Confere se ficou arquivada e tenta de novo uma vez. Devolve o que deu certo e a lista de erros.
+     */
     const tagAndArchive = async (c: UazapiConfig, phone: string) => {
       const errors: string[] = [];
       // usa o chatid real se o /chat/find mostrar número diferente (com/sem 9)
@@ -85,6 +103,7 @@ Deno.serve(async (req) => {
       };
     };
 
+    // ===== Seção: Ações =====
     if (action === "send") {
       const phone = normalizePhone(body.phone);
       const message = typeof body.message === "string" ? body.message.trim() : "";
@@ -106,11 +125,13 @@ Deno.serve(async (req) => {
       } catch (e) { console.error("[prospect-outreach] log error", e); }
 
       if (!sent.success) return json({ success: false, sent: false, labeled: false, archived: false, errors: [`envio: ${sent.error}`] });
+      // Espera 8 s depois do envio antes de etiquetar e arquivar
       await sleep(8000);
       const t = await tagAndArchive(cfg, phone);
       return json({ success: true, sent: true, ...t });
     }
 
+    // Etiqueta e arquiva uma lista de números
     if (action === "tag_archive") {
       const phones: string[] = Array.isArray(body.phones) ? body.phones.map(normalizePhone).filter((p: string) => p.length >= 12) : [];
       if (!phones.length) return json({ success: false, error: "phones é obrigatório" }, 400);
@@ -120,6 +141,7 @@ Deno.serve(async (req) => {
       return json({ success: true, results });
     }
 
+    // Só consulta a situação das conversas
     if (action === "check") {
       const phones: string[] = Array.isArray(body.phones) ? body.phones.map(normalizePhone).filter((p: string) => p.length >= 12) : [];
       if (!phones.length) return json({ success: false, error: "phones é obrigatório" }, 400);

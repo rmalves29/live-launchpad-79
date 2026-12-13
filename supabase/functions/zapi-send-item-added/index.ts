@@ -1,3 +1,26 @@
+/**
+ * zapi-send-item-added — manda à cliente o WhatsApp de "item adicionado ao pedido" (com link/botão para pagar).
+ *
+ * Quem chama: o gatilho do banco send_whatsapp_on_item_added (quando entra item no carrinho, inclusive
+ *   pedidos vindos da live do Instagram/TikTok) e o tique item_added_flush_tick, que manda o acumulado da pausa.
+ *
+ * Caminho de uma chamada:
+ *   1. Confere quem chama (checkInternalCall; hoje em modo observação, só registra).
+ *   2. Valida o corpo e responde NA HORA 202 "aceito"; todo o resto roda em segundo plano.
+ *   3. Em segundo plano: confere a loja → credenciais (integration_whatsapp) → limite por minuto da loja
+ *      → acerta o telefone (na Z-API consulta se o número existe, com e sem o 9º dígito).
+ *   4. PAUSA ANTI-BLOQUEIO de 30 min por cliente (função do banco item_added_claim):
+ *      "send" = manda agora; "deferred" = guarda o item para sair junto depois. Se o banco não responder,
+ *      só manda se a cliente não recebeu "item adicionado" nos últimos 30 min.
+ *   5. Monta o resumo do pedido, confere consentimento V2, escolhe o template (Loja da Live, ITEM_ADDED, ou padrão),
+ *      põe link de checkout e saudação aleatória.
+ *   6. Push primeiro (se mandou push, não manda WhatsApp) → espaçamento mínimo entre mensagens (reserve_send_slot)
+ *      → envia pela uazapi ou Z-API (com botão "Pagar Agora" quando ligado) → registra em whatsapp_messages
+ *      → marca item_added_message_sent no pedido. Se falhar, libera a pausa (item_added_release).
+ *
+ * Tabelas: tenants, integration_whatsapp, orders, cart_items, whatsapp_templates, whatsapp_messages, app_settings.
+ * Funções do banco: item_added_claim, item_added_release, reserve_send_slot.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { liveTemplateOverride } from "../_shared/live-whatsapp.ts";
@@ -26,13 +49,17 @@ import {
 } from "../_shared/consent-v2.ts";
 
 
+// Cabeçalhos CORS (aceita também o cabeçalho x-webhook-secret).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-webhook-secret",
 };
 
+// Endereço base da API da Z-API.
 const ZAPI_BASE_URL = "https://api.z-api.io";
 
+// Formato do corpo recebido. source_instance_id / source_connected_phone indicam de qual instância
+// Z-API veio o comentário (só são aceitos em chamadas com a chave de serviço).
 interface ItemAddedRequest {
   tenant_id: string;
   customer_phone: string;
@@ -82,16 +109,19 @@ function consolidateItems(items: Array<{ product_name: string; product_code: str
   };
 }
 
+// Diz se a chamada veio com a chave de serviço do Supabase (chamada interna confiável).
 function hasServiceRoleAuthorization(req: Request): boolean {
   const authHeader = req.headers.get("authorization") || "";
   const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
   return Boolean(supabaseServiceKey && authHeader.includes(supabaseServiceKey.substring(0, 50)));
 }
 
+// Deixa só os dígitos.
 function normalizeDigits(value?: string | null): string {
   return (value || "").replace(/\D/g, "");
 }
 
+// Ajusta o telefone para envio: DDI 55 + DDD válido + 10 ou 11 dígitos. Se for inválido, devolve vazio.
 function normalizeBrazilianPhoneForSending(value?: string | null): string {
   let digits = normalizeDigits(value).replace(/^0+/, "");
   if (!digits) return "";
@@ -106,6 +136,7 @@ function normalizeBrazilianPhoneForSending(value?: string | null): string {
   return "55" + digits;
 }
 
+// Compara dois telefones aceitando com ou sem o 55 na frente.
 function phoneMatches(a?: string | null, b?: string | null): boolean {
   const buildVariants = (value?: string | null) => {
     const digits = normalizeDigits(value);
@@ -124,6 +155,9 @@ function phoneMatches(a?: string | null, b?: string | null): boolean {
   return [...aVariants].some((variant) => bVariants.has(variant));
 }
 
+// Lê a integração WhatsApp ativa da loja e devolve as credenciais + configurações da mensagem
+// (template, botão "Pagar Agora", tempo de confirmação). Devolve null se faltar credencial
+// ou um marcador "desligado" se a loja desativou esta mensagem.
 async function getCredentials(supabase: any, tenantId: string, sourceInstanceId?: string, sourceConnectedPhone?: string) {
   const { data: integration, error } = await supabase
     .from("integration_whatsapp")
@@ -145,6 +179,7 @@ async function getCredentials(supabase: any, tenantId: string, sourceInstanceId?
     buttonUrl: integration.item_added_button_url || null,
   };
 
+  // uazapi: usa as credenciais da própria loja.
   if (provider === "uazapi") {
     if (!integration.uazapi_url || !integration.uazapi_token) return null;
     return { provider: "uazapi" as const, uaz: { url: integration.uazapi_url, token: integration.uazapi_token } as UazapiConfig, ...commonFields };
@@ -152,6 +187,7 @@ async function getCredentials(supabase: any, tenantId: string, sourceInstanceId?
 
   if (!integration.zapi_instance_id || !integration.zapi_token) return null;
 
+  // Z-API: se o comentário chegou por outra instância ativa cujo número é o mesmo da loja, envia por ela.
   let selectedIntegration = integration;
   if (sourceInstanceId && sourceInstanceId !== integration.zapi_instance_id) {
     const { data: sourceIntegration, error: sourceError } = await supabase
@@ -177,10 +213,12 @@ async function getCredentials(supabase: any, tenantId: string, sourceInstanceId?
   };
 }
 
+// Formata número como dinheiro brasileiro (R$ 10,00).
 function formatBRL(value: number): string {
   return "R$ " + value.toFixed(2).replace(".", ",");
 }
 
+// Saudações sorteadas no começo da mensagem, para os textos não ficarem todos iguais (anti-bloqueio).
 const RANDOM_GREETINGS = [
   "Olá, tudo bem?",
   "Oi, tudo bem?",
@@ -195,14 +233,18 @@ const RANDOM_GREETINGS = [
   "Oi! Tenho uma informação que pode te interessar.",
 ];
 
+// Sorteia uma das saudações.
 function pickRandomGreeting(): string {
   return RANDOM_GREETINGS[Math.floor(Math.random() * RANDOM_GREETINGS.length)];
 }
 
+// Coloca a saudação sorteada antes do texto.
 function prependGreeting(message: string): string {
   return pickRandomGreeting() + "\n\n" + message;
 }
 
+// Monta o resumo do pedido para o template: lista de itens do carrinho (cart_items), total e número do pedido.
+// Acha o pedido pelo id ou pelo carrinho; se não houver carrinho, usa só o item atual.
 async function loadOrderContext(
   supabase: any,
   tenantId: string,
@@ -264,10 +306,13 @@ async function loadOrderContext(
   return { itensPedido, totalPedido, numeroPedido: String(order?.id || orderId || "") };
 }
 
+// Texto padrão de "item adicionado" quando a loja não tem template próprio.
 function getDefaultTemplateItemAdded(): string {
   return "Item adicionado ao pedido\n\n{{produto}}\nQtd: *{{quantidade}}*\nValor: *R$ {{valor}}*\n\nFinalize seu pedido: {{link_checkout}}\n\nQualquer duvida, estou a disposicao!";
 }
 
+// Escolhe o template: primeiro o da Loja da Live (pedido de live), depois o ITEM_ADDED da loja.
+// Devolve conteúdo vazio quando não houver nenhum (aí entra o template da integração ou o padrão).
 async function getTemplate(supabase: any, tenantId: string, orderId?: number | null) {
   // Pedido da Loja da Live: o lojista pode desligar a mensagem ou trocar o texto (Loja da Live > WhatsApp).
   const live = await liveTemplateOverride(supabase, tenantId, orderId, "ITEM_ADDED");
@@ -281,6 +326,7 @@ async function getTemplate(supabase: any, tenantId: string, orderId?: number | n
   return { disabled: false, content: null };
 }
 
+// Gera as formas possíveis do telefone (com e sem o 9º dígito) para testar qual existe no WhatsApp.
 function buildPhoneCandidates(phone: string): string[] {
   let cleaned = phone.replace(/\D/g, "").replace(/^0+/, "");
   if (cleaned.startsWith("55") && cleaned.length > 11) cleaned = cleaned.slice(2);
@@ -298,6 +344,8 @@ function buildPhoneCandidates(phone: string): string[] {
   return Array.from(candidates);
 }
 
+// Pergunta à Z-API qual das formas do telefone existe no WhatsApp e devolve a correta.
+// Se nenhuma responder, usa a primeira forma.
 async function resolveWhatsAppPhone(baseUrl: string, clientToken: string, phone: string): Promise<string> {
   const candidates = buildPhoneCandidates(phone);
   const headers: Record<string, string> = {};
@@ -309,6 +357,7 @@ async function resolveWhatsAppPhone(baseUrl: string, clientToken: string, phone:
       if (!response.ok) continue;
       const data = JSON.parse(text);
       const canonicalPhone = (data?.phone || "").replace(/\D/g, "");
+      // Se a Z-API "tirar" o 9º dígito de um celular, mantém o número com o 9 (o que a cliente cadastrou).
       if (data?.exists === true) {
         const isBRMobileCandidate = candidate.length === 13 && candidate.startsWith("55") && candidate[4] === "9";
         const canonicalStripsTheNine = isBRMobileCandidate && canonicalPhone.length === 12 && canonicalPhone[4] !== "9";
@@ -322,6 +371,9 @@ async function resolveWhatsAppPhone(baseUrl: string, clientToken: string, phone:
   return candidates[0];
 }
 
+// Troca as variáveis do template pelos dados do item (ou do conjunto de itens acumulados na pausa)
+// e apaga as linhas cujas variáveis ficaram vazias (ex.: preço original sem promoção).
+// Aceita a variável com chaves duplas ou simples.
 function formatMessage(template: string, data: ItemAddedRequest, extras?: { itensPedido?: string; totalPedido?: string; numeroPedido?: string; consolidated?: ReturnType<typeof consolidateItems> | null }): string {
   const cons = extras?.consolidated && extras.consolidated.list.length > 1 ? extras.consolidated : null;
   const unitPrice = cons ? cons.totalValue.toFixed(2) : data.unit_price.toFixed(2);
@@ -345,6 +397,7 @@ function formatMessage(template: string, data: ItemAddedRequest, extras?: { iten
     .replace(v("itens_pedido"), itensPedido)
     .replace(v("total_pedido"), totalPedido)
     .replace(v("numero_pedido"), numeroPedido);
+  // Remove linhas de variáveis opcionais que ficaram sem valor.
   const hasVar = (line: string, name: string) => new RegExp("\\{\\{\\s*" + name + "\\s*\\}\\}|\\{\\s*" + name + "\\s*\\}").test(line);
   result = result
     .split("\n")
@@ -360,6 +413,7 @@ function formatMessage(template: string, data: ItemAddedRequest, extras?: { iten
   return result;
 }
 
+// Monta o link do checkout da loja: endereço público (app_settings) + slug da loja.
 async function getCheckoutUrl(supabase: any, tenantId: string, phone: string): Promise<string> {
   const { data: tenant } = await supabase.from("tenants").select("slug").eq("id", tenantId).maybeSingle();
   const { data: settings } = await supabase.from("app_settings").select("public_base_url").limit(1).maybeSingle();
@@ -368,6 +422,7 @@ async function getCheckoutUrl(supabase: any, tenantId: string, phone: string): P
   return baseUrl + "/t/" + slug + "/checkout";
 }
 
+// Valida o corpo: loja, telefone, nome do produto (até 2000 caracteres) e telefone brasileiro válido.
 function validateRequest(body: any): body is ItemAddedRequest {
   if (!body || typeof body !== "object") return false;
   if (!body.tenant_id || typeof body.tenant_id !== "string") return false;
@@ -378,6 +433,7 @@ function validateRequest(body: any): body is ItemAddedRequest {
   return true;
 }
 
+// ===== Seção: Entrada da requisição =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -398,13 +454,17 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: "Nao autorizado" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // Lê e valida o corpo.
     const body = await req.json();
     if (!validateRequest(body)) {
       return new Response(JSON.stringify({ error: "Dados invalidos ou incompletos" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // ===== Seção: Processamento em segundo plano =====
+    // Tudo daqui até o fim roda depois de já ter respondido 202 para quem chamou.
     const processInBackground = async () => {
       const { tenant_id, customer_phone, product_name, product_code, quantity, unit_price, original_price, order_id, cart_id } = body;
+      // Instância de origem só vale em chamada com a chave de serviço (evita alguém forçar outra instância).
       const source_instance_id = hasServiceRoleAuthorization(req) ? body.source_instance_id : undefined;
       const source_connected_phone = hasServiceRoleAuthorization(req) ? body.source_connected_phone : undefined;
 
@@ -412,6 +472,7 @@ serve(async (req) => {
       const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
       const supabase = createClient(supabaseUrl, supabaseKey);
 
+      // Confere a loja, as credenciais e o limite de mensagens por minuto.
       const { data: tenant, error: tenantError } = await supabase.from("tenants").select("id").eq("id", tenant_id).maybeSingle();
       if (tenantError || !tenant) return;
 
@@ -421,6 +482,8 @@ serve(async (req) => {
 
       if (!checkTenantRateLimit(tenant_id)) return;
 
+      // Telefone final: na Z-API confere qual forma existe no WhatsApp; na uazapi só ajusta o formato.
+      // Telefone inválido na uazapi grava uma falha no histórico e para.
       const provider = credentials.provider;
       let formattedPhone: string;
 
@@ -437,6 +500,7 @@ serve(async (req) => {
       }
 
       // ===== PAUSA ANTI-BLOQUEIO (30 min por cliente) =====
+      // Envio acumulado (flush): monta um item só com tudo que foi pedido durante a pausa.
       const isFlush = body.flush === true && Array.isArray(body.consolidated_items) && body.consolidated_items.length > 0;
       const pKey = phoneKey(customer_phone);
       let consolidated: ReturnType<typeof consolidateItems> | null = null;
@@ -491,10 +555,12 @@ serve(async (req) => {
           }
         }
       }
+      // Libera a pausa da cliente quando a mensagem acabou não saindo (para não segurar a próxima à toa).
       const releasePause = async () => {
         if (!isFlush && pKey) { try { await supabase.rpc("item_added_release", { p_tenant_id: tenant_id, p_phone_key: pKey }); } catch (_) { /* ignora */ } }
       };
 
+      // ===== Seção: Montagem da mensagem =====
       const orderCtx = await loadOrderContext(supabase, tenant_id, order_id, cart_id, { product_name, product_code, quantity, unit_price });
 
       // CONSENT V2: template único; se protegido, bloqueia em waiting_reply/blocked
@@ -513,6 +579,7 @@ serve(async (req) => {
         markWaitingAfterSend = consent.state !== "active";
       }
 
+      // Template desligado: não envia e libera a pausa.
       const templateResult = await getTemplate(supabase, tenant_id, order_id);
       if (templateResult.disabled) {
         console.log("[zapi-send-item-added] SKIPPED: template ITEM_ADDED está desativado para o tenant", tenant_id);
@@ -520,10 +587,12 @@ serve(async (req) => {
         return;
       }
 
+      // Texto final: template + variáveis + link de checkout + pequena variação + saudação no começo.
       const checkoutUrl = await getCheckoutUrl(supabase, tenant_id, formattedPhone);
       const template = templateResult.content || (credentials as any).templateItemAdded || getDefaultTemplateItemAdded();
       const baseMessage = formatMessage(template, body, { ...orderCtx, consolidated }).replace(/\{\{\s*link_checkout\s*\}\}|\{\s*link_checkout\s*\}/g, checkoutUrl).replace(/\{\{\s*checkout_url\s*\}\}|\{\s*checkout_url\s*\}/g, checkoutUrl);
       const message = prependGreeting(addMessageVariation(baseMessage, false));
+      // Botão "Pagar Agora": usa o link configurado ou, se não houver, o do checkout.
       let useButton = false;
       let resolvedButtonUrl: string | null = null;
       if ((credentials as any).buttonEnabled) {
@@ -553,6 +622,8 @@ serve(async (req) => {
         return;
       }
 
+      // ===== Seção: Esperas anti-bloqueio =====
+      // Se o mesmo telefone recebeu mensagem há pouco, espera alguns segundos.
       const throttleDelay = await getThrottleDelay(formattedPhone);
       if (throttleDelay > 0) console.log("[zapi-send-item-added] Throttle delay: " + (throttleDelay / 1000).toFixed(1) + "s");
 
@@ -576,10 +647,12 @@ serve(async (req) => {
         console.warn("[zapi-send-item-added] reserve_send_slot falhou (enviando sem espaçamento):", slotError?.message);
       }
 
+      // ===== Seção: Envio pelo WhatsApp =====
       let sendOk = false;
       let zapiMessageId: string | null = null;
 
       if (provider === "uazapi") {
+        // uazapi: mostra "online" e "digitando", envia com botão; se o botão falhar, manda texto com o link.
         const uaz = (credentials as any).uaz as UazapiConfig;
         await sendPresenceAvailable(uaz, formattedPhone);
         await runTypingSegments(uaz, formattedPhone, message.length);
@@ -603,6 +676,7 @@ serve(async (req) => {
       } else {
 
 
+        // Z-API: simula digitação, aplica a pausa anti-bloqueio e envia com botão (send-button-actions) ou texto.
         const { instanceId, token, clientToken } = credentials as any;
         const baseUrl = ZAPI_BASE_URL + "/instances/" + instanceId + "/token/" + token;
 
@@ -628,11 +702,14 @@ serve(async (req) => {
         } catch (e) { console.warn("[zapi-send-item-added] erro ignorado:", (e as any)?.message ?? e); }
       }
 
+      // ===== Seção: Depois do envio =====
+      // Consentimento: se a cliente não estava "ativa", fica marcada aguardando resposta (20 min).
       if (sendOk && markWaitingAfterSend) {
         await markWaitingReply(supabase, tenant_id, formattedPhone);
         console.log("[zapi-send-item-added] Consent: waiting_reply (20min) marcado para", formattedPhone);
       }
 
+      // Registra no histórico, marca o pedido como avisado e, se falhou, libera a pausa.
       await supabase.from("whatsapp_messages").insert({ tenant_id, phone: formattedPhone, message: message.substring(0, 500), type: "item_added", product_name: product_name.substring(0, 100), sent_at: new Date().toISOString(), order_id: order_id || null, zapi_message_id: zapiMessageId, delivery_status: sendOk ? "SENT" : "FAILED" });
 
       if (order_id && sendOk) {
@@ -641,6 +718,7 @@ serve(async (req) => {
       if (!sendOk) await releasePause();
     };
 
+    // Mantém a função viva até terminar o segundo plano e já responde 202 (aceito) para quem chamou.
     const edgeRuntime = (globalThis as any).EdgeRuntime;
     const bgTask = processInBackground().catch((err: any) => {
       console.error("[zapi-send-item-added] Background task error:", err?.message || err);

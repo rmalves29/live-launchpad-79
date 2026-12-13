@@ -1,3 +1,10 @@
+/**
+ * Card "Últimos envios em massa" da tela de Cobrança em Massa (pages/whatsapp/Cobranca.tsx).
+ * Mostra os 5 disparos mais recentes com data, total de destinatários, entregues/pendentes/falhas e prévia do texto.
+ * Banco: lê as últimas 500 mensagens de `whatsapp_messages` com type = 'bulk' da loja (via supabaseTenant).
+ * Agrupa por batch_id; mensagens antigas sem batch_id são agrupadas por proximidade de horário (até 10 min).
+ * O pai força recarregar mudando `refreshKey` (ex.: depois de um novo disparo).
+ */
 import { useEffect, useState } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenant } from '@/hooks/useTenant';
@@ -8,6 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { History, RefreshCw, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
 import { formatBrasiliaDateTime } from '@/lib/date-utils';
 
+/** Uma mensagem de envio em massa como vem do banco. */
 interface MsgRow {
   id: number;
   batch_id: string | null;
@@ -18,6 +26,7 @@ interface MsgRow {
   sent_at: string | null;
 }
 
+/** Resumo de um disparo (lote) para mostrar no card. */
 interface BatchSummary {
   key: string;
   batch_id: string | null;
@@ -30,8 +39,11 @@ interface BatchSummary {
   fullMessage: string;
 }
 
+/** Tamanho máximo da prévia do texto antes do "ver completo". */
 const PREVIEW_LIMIT = 140;
 
+// ===== Seção: Agrupamento das mensagens em disparos =====
+/** Agrupa as mensagens em disparos e devolve os 5 mais recentes. */
 function summarize(rows: MsgRow[]): BatchSummary[] {
   // group by batch_id, fallback: 10-min window
   const withBatch = new Map<string, MsgRow[]>();
@@ -76,6 +88,10 @@ function summarize(rows: MsgRow[]): BatchSummary[] {
   return summaries.slice(0, 5);
 }
 
+/**
+ * Conta o resumo de um disparo. Entregue = status SENT/DELIVERED/READ/PLAYED ou já ter id da Z-API;
+ * falha = FAILED/ERROR; o resto é pendente. A data do disparo é a da mensagem mais antiga.
+ */
 function makeSummary(batchId: string | null, list: MsgRow[]): BatchSummary {
   const total = list.length;
   let delivered = 0, failed = 0, pending = 0;
@@ -106,6 +122,8 @@ function makeSummary(batchId: string | null, list: MsgRow[]): BatchSummary {
   };
 }
 
+// ===== Seção: Componente =====
+/** Card com o histórico dos últimos disparos e janela para ler a mensagem completa. */
 export default function BulkSendHistory({ refreshKey = 0 }: { refreshKey?: number }) {
   const { tenant } = useTenant();
   const [summaries, setSummaries] = useState<BatchSummary[]>([]);
@@ -134,8 +152,10 @@ export default function BulkSendHistory({ refreshKey = 0 }: { refreshKey?: numbe
     }
   };
 
+  // Recarrega ao trocar de loja ou quando o pai muda refreshKey
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [tenant?.id, refreshKey]);
 
+  /** Selo do disparo: Concluído (tudo entregue), Falhou (menos da metade entregue) ou Parcial. */
   const renderBadge = (s: BatchSummary) => {
     if (s.total === 0) return null;
     const deliveredRatio = s.delivered / s.total;
@@ -166,6 +186,7 @@ export default function BulkSendHistory({ refreshKey = 0 }: { refreshKey?: numbe
           </p>
         </CardHeader>
         <CardContent>
+          {/* Estados: carregando ou nenhum disparo */}
           {loading && summaries.length === 0 && (
             <div className="text-sm text-muted-foreground py-4 text-center">Carregando…</div>
           )}
@@ -174,6 +195,7 @@ export default function BulkSendHistory({ refreshKey = 0 }: { refreshKey?: numbe
               Nenhum disparo de cobrança em massa registrado ainda.
             </div>
           )}
+          {/* Lista dos disparos */}
           {summaries.length > 0 && (
             <div className="space-y-3">
               {summaries.map((s) => (
@@ -219,6 +241,7 @@ export default function BulkSendHistory({ refreshKey = 0 }: { refreshKey?: numbe
         </CardContent>
       </Card>
 
+      {/* Janela com a mensagem completa */}
       <Dialog open={!!modal} onOpenChange={(o) => { if (!o) setModal(null); }}>
         <DialogContent className="max-w-lg">
           <DialogHeader>

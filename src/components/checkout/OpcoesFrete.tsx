@@ -1,8 +1,11 @@
 // Parte da tela do Checkout do sistema (/t/:slug/checkout), separada do PublicCheckout.tsx sem mudar o layout.
 // O que a tela mostra é conferido pelo teste visual tests/visual/checkout.mjs.
+// Mostra as opções de frete como cartões clicáveis (rádio); a escolhida fica destacada.
+// Quem usa: src/pages/pedidos/PublicCheckout.tsx, que calcula as opções e trata a troca.
 import { Truck } from 'lucide-react';
 import { formatCurrency } from './tipos';
 
+/** Props: lista de opções de frete, id da escolhida, função de troca e função que formata o prazo. */
 export interface OpcoesFreteProps {
   shippingOptions: any[];
   selectedShipping: string;
@@ -10,6 +13,7 @@ export interface OpcoesFreteProps {
   formatDeliveryTime: (originalTime: string, companyName: string, optionId?: string) => string;
 }
 
+/** Lista de opções de frete do checkout público. */
 export function OpcoesFrete({ shippingOptions, selectedShipping, handleShippingChange, formatDeliveryTime }: OpcoesFreteProps) {
   return (
     <div>
@@ -22,6 +26,7 @@ export function OpcoesFrete({ shippingOptions, selectedShipping, handleShippingC
       )}
       <div className="space-y-2">
         {shippingOptions.map((option) => {
+          // Para cada opção: preço = custom_price (preço ajustado pela loja) ou price; preço zero = "Grátis".
           const isSelected = selectedShipping === option.id;
           const price = parseFloat(option.custom_price || option.price);
           const isFree = !price;
@@ -44,6 +49,7 @@ export function OpcoesFrete({ shippingOptions, selectedShipping, handleShippingC
                 onChange={(e) => handleShippingChange(e.target.value)}
                 className="w-4 h-4 mt-1 shrink-0 accent-indigo-600"
               />
+              {/* Nome da opção, transportadora (quando faz sentido) e prazo */}
               <label htmlFor={option.id} className="flex-1 min-w-0 cursor-pointer">
                 <span className="block font-medium leading-snug break-words">{option.name}</span>
                 <p className="mt-1 text-sm text-muted-foreground leading-relaxed break-words">
@@ -53,6 +59,7 @@ export function OpcoesFrete({ shippingOptions, selectedShipping, handleShippingC
                   {formatDeliveryTime(option.delivery_time, option.company, option.id)}
                 </p>
               </label>
+              {/* Preço ou "Grátis" */}
               <span className={`shrink-0 self-start font-bold whitespace-nowrap ${isFree ? 'text-emerald-600' : ''}`}>
                 {isFree ? 'Grátis' : formatCurrency(price)}
               </span>

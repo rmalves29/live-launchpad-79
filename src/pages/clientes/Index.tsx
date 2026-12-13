@@ -1,3 +1,11 @@
+/**
+ * Tela de Clientes da loja (rota /clientes, liberada pelo FeatureGate "clientes").
+ * Três visões: Dashboard (números e atalhos), Gerenciar (lista, busca, cadastro, edição, bloqueio, exclusão,
+ * importação/exportação em Excel) e Histórico de pedidos de todos os clientes.
+ * Tabelas (sempre da loja logada, via `supabaseTenant`): `customers`, `orders` (+ `cart_items`/`products` nos detalhes).
+ * API externa: ViaCEP (busca de endereço pelo CEP). Planilhas: biblioteca `xlsx`.
+ * Os totais de cada cliente (pedidos, gasto, último pedido) são calculados aqui juntando os pedidos pelo telefone.
+ */
 import { useState, useEffect } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { useNavigate } from 'react-router-dom';
@@ -25,6 +33,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { useTenantContext } from '@/contexts/TenantContext';
 import { normalizeForStorage, formatPhoneForDisplay } from '@/lib/phone-utils';
 import * as XLSX from 'xlsx';
+// ===== Seção: Tipos =====
+/** Cliente da loja (tabela `customers`) + números calculados na tela (total de pedidos, gasto, último pedido). */
 interface Customer {
   id: number;
   phone: string;
@@ -54,6 +64,7 @@ interface Customer {
   }>;
 }
 
+/** Pedido com seus itens, como mostrado no histórico e nos detalhes. */
 interface Order {
   id: number;
   tenant_order_number?: number;
@@ -82,10 +93,13 @@ interface Order {
   }>;
 }
 
+/** Pedido junto com os dados do cliente dono dele (usado no histórico geral). */
 interface OrderWithCustomer extends Order {
   customer: Customer;
 }
 
+// ===== Seção: Componente da tela =====
+/** Tela de clientes. Pega a loja atual pelo TenantContext. */
 const Clientes = () => {
   const { toast } = useToast();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -116,6 +130,7 @@ const Clientes = () => {
   const [importProgress, setImportProgress] = useState(0);
   const [importResults, setImportResults] = useState<{ success: number; errors: string[] } | null>(null);
 
+  /** Busca o endereço pelo CEP no ViaCEP e preenche rua, bairro, cidade e UF do cliente em edição. */
   const searchCep = async (cep: string) => {
     const cleanCep = cep.replace(/\D/g, '');
     if (cleanCep.length !== 8) {
@@ -165,6 +180,7 @@ const Clientes = () => {
     }
   };
 
+  // Atalhos para as regras de telefone do sistema: formato para gravar e formato para mostrar.
   const normalizePhone = (phone: string): string => {
     return normalizeForStorage(phone);
   };
@@ -173,6 +189,11 @@ const Clientes = () => {
     return formatPhoneForDisplay(phone);
   };
 
+  // ===== Seção: Carregar clientes =====
+  /**
+   * Carrega todos os clientes da loja (de 1000 em 1000) e todos os pedidos, e calcula para cada cliente:
+   * total de pedidos, total gasto (só pagos), quantidade de pagos e data do último pedido. Junta pelo telefone.
+   */
   const loadCustomers = async () => {
     setLoading(true);
     try {
@@ -195,6 +216,7 @@ const Clientes = () => {
       }
 
       // Batch: busca TODOS os pedidos de uma vez (evita N+1 queries por cliente)
+      // ATENÇÃO: esta busca de pedidos em páginas não tem ordenação fixa; sem ordem, o banco pode repetir ou pular pedidos entre uma página e outra.
       const PAGE_SIZE_ORDERS = 1000;
       let allOrdersData: Array<{ customer_phone: string; total_amount: number; is_paid: boolean; created_at: string }> = [];
       let ordFrom = 0;
@@ -223,6 +245,7 @@ const Clientes = () => {
         return acc;
       }, {});
 
+      // Monta a lista final: cada cliente com seus números (tags ficam vazias aqui).
       const customersWithStats = (customersData || []).map(customer => {
         const phone = customer.phone || '';
         const orders = phone ? (ordersByPhone[phone] || []) : [];
@@ -255,6 +278,11 @@ const Clientes = () => {
     }
   };
 
+  // ===== Seção: Cadastrar cliente =====
+  /**
+   * Cadastra um cliente pelo formulário "Novo cliente". Se o telefone já existe na loja, só atualiza
+   * nome, Instagram e TikTok; senão cria. Valida telefone entre 9 e 13 dígitos.
+   */
   const createCustomer = async () => {
     if (!newCustomer.phone) {
       toast({
@@ -277,6 +305,7 @@ const Clientes = () => {
 
     setSaving(true);
     try {
+      // Procura cliente com o mesmo telefone na loja.
       // Verificar se cliente já existe
       const { data: existingCustomer } = await supabaseTenant
         .from('customers')
@@ -346,6 +375,11 @@ const Clientes = () => {
     }
   };
 
+  // ===== Seção: Excluir, editar e listar =====
+  /**
+   * Exclui um cliente depois de confirmar. Bloqueia a exclusão se ele tiver pedidos não cancelados.
+   * A exclusão usa `supabase` direto (sem filtro de loja) e depende das regras de acesso (RLS) do banco.
+   */
   const deleteCustomer = async (id: number) => {
     console.log('[deleteCustomer] Called with ID:', id);
     // Find the customer to get their phone for order check
@@ -355,6 +389,7 @@ const Clientes = () => {
       return;
     }
 
+    // Conta pedidos não cancelados do cliente (pelo telefone).
     // Check if customer has non-cancelled orders
     const { count, error: countError } = await supabaseTenant
       .from('orders')
@@ -415,6 +450,10 @@ const Clientes = () => {
     }
   };
 
+  /**
+   * Salva a edição do cliente (dados e endereço). Valida e-mail, impede telefone repetido na mesma loja
+   * e traduz os erros de duplicidade (telefone ou @ do TikTok) em mensagens simples.
+   */
   const updateCustomer = async () => {
     if (!editingCustomer || !editingCustomer.name || !editingCustomer.phone) {
       toast({
@@ -462,6 +501,7 @@ const Clientes = () => {
         return;
       }
 
+      // Grava os dados do cliente.
       const { error } = await supabaseTenant
         .from('customers')
         .update({
@@ -507,6 +547,11 @@ const Clientes = () => {
     }
   };
 
+  /**
+   * Carrega o histórico de pedidos de todos os clientes, com os itens de cada pedido
+   * (busca os itens em lotes de 200 carrinhos) e o cliente dono de cada pedido.
+   * ATENÇÃO: a busca de pedidos não é paginada, então o banco devolve no máximo o limite padrão (1000 pedidos).
+   */
   const loadAllOrdersWithCustomers = async () => {
     setLoading(true);
     try {
@@ -624,18 +669,22 @@ const Clientes = () => {
     }
   };
 
+  // Carrega os clientes quando a loja (tenant) está definida.
   useEffect(() => {
     if (tenantId) {
       loadCustomers();
     }
   }, [tenantId]);
 
+  // Ao abrir a visão "Histórico de pedidos", carrega os pedidos de todos os clientes.
   useEffect(() => {
     if (activeView === 'orderHistory' && customers.length > 0) {
       loadAllOrdersWithCustomers();
     }
   }, [activeView, customers.length]);
 
+  // ===== Seção: Filtros e formatação =====
+  // Lista filtrada: situação (bloqueado/ativo) + busca por nome, telefone, CPF, Instagram ou TikTok.
   const filteredCustomers = customers.filter(customer => {
     // Filter by blocked status
     if (filterBlocked === 'blocked' && !customer.is_blocked) return false;
@@ -669,6 +718,7 @@ const Clientes = () => {
     }
   });
 
+  // Pedidos filtrados pela busca (nome, telefone ou número do pedido).
   const filteredOrders = allOrders.filter(order => {
     try {
       if (!orderSearchTerm) return true;
@@ -687,6 +737,7 @@ const Clientes = () => {
     }
   });
 
+  // Formatadores de data (horário de Brasília) e de dinheiro (R$).
   const formatDate = (dateString: string) => {
     return formatBrasiliaDate(dateString);
   };
@@ -702,6 +753,8 @@ const Clientes = () => {
     }).format(value);
   };
 
+  // ===== Seção: Exportar e importar planilhas =====
+  /** Baixa a lista de clientes filtrada em CSV (separado por ";", com BOM para o Excel abrir acentos certo). */
   const exportToCSV = () => {
     if (filteredCustomers.length === 0) {
       toast({
@@ -776,6 +829,7 @@ const Clientes = () => {
   };
 
   // Download template Excel para importação de clientes
+  /** Baixa uma planilha modelo (xlsx) com as colunas esperadas na importação e dois exemplos. */
   const downloadCustomerTemplate = () => {
     const templateData = [
       {
@@ -835,6 +889,11 @@ const Clientes = () => {
   };
 
   // Import customers from Excel
+  /**
+   * Importa clientes de uma planilha Excel (colunas: nome, telefone, email, instagram, cpf, cep, rua, numero,
+   * complemento, bairro, cidade, estado). Linha a linha: valida, atualiza se o telefone já existe, senão cria.
+   * Mostra barra de progresso e a lista de erros por linha no fim.
+   */
   const handleImportCustomers = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -863,6 +922,7 @@ const Clientes = () => {
       const errors: string[] = [];
       let successCount = 0;
 
+      // Processa uma linha por vez (o número da linha no erro soma 2: cabeçalho + começa em 1).
       for (let i = 0; i < jsonData.length; i++) {
         const row = jsonData[i];
         setImportProgress(Math.round(((i + 1) / jsonData.length) * 100));
@@ -881,6 +941,7 @@ const Clientes = () => {
           continue;
         }
 
+        // Monta os dados do cliente a partir das colunas da planilha (vazio vira null).
         const customerData: Record<string, any> = {
           name: nome,
           phone: normalizedPhone,
@@ -927,6 +988,7 @@ const Clientes = () => {
         }
       }
 
+      // Resultado final da importação.
       setImportResults({ success: successCount, errors });
 
       if (errors.length === 0) {
@@ -956,6 +1018,11 @@ const Clientes = () => {
     }
   };
 
+  // ===== Seção: Bloquear cliente e ver pedidos =====
+  /**
+   * Bloqueia/desbloqueia o cliente (customers.is_blocked). Cliente bloqueado não consegue fazer novas compras.
+   * Usa `supabase` direto e confere se alguma linha foi alterada (senão avisa que pode ser permissão/RLS).
+   */
   const toggleBlockCustomer = async (customer: Customer) => {
     const customerId = customer.id;
     const customerName = customer.name;
@@ -997,11 +1064,13 @@ const Clientes = () => {
     }
   };
 
+  /** Abre a janela com os detalhes de um pedido do histórico. */
   const openOrderDetails = (order: OrderWithCustomer) => {
     setSelectedOrderForDetails(order);
     setShowOrderDetailsDialog(true);
   };
 
+  /** Carrega os pedidos de um cliente (pelo telefone) com os itens de cada um, para a tela de detalhes do cliente. */
   const loadCustomerOrders = async (customer: Customer) => {
     setLoadingOrders(true);
     setSelectedCustomer(customer);
@@ -1090,6 +1159,7 @@ const Clientes = () => {
     }
   };
 
+  // ===== Seção: Visão "Gerenciar Clientes" (lista + cadastro) =====
   if (activeView === 'management') {
     return (
       <div className="min-h-screen bg-background">
@@ -1114,6 +1184,7 @@ const Clientes = () => {
           </div>
 
           <div className="space-y-6">
+            {/* Abas: Lista de Clientes e Cadastrar Cliente */}
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'list' | 'create')} className="space-y-6">
         <TabsList>
           <TabsTrigger value="list" className="flex items-center">
@@ -1126,6 +1197,7 @@ const Clientes = () => {
           </TabsTrigger>
         </TabsList>
 
+        {/* Aba de cadastro rápido de cliente */}
         <TabsContent value="create">
           <Card>
             <CardHeader>
@@ -1172,6 +1244,7 @@ const Clientes = () => {
           </Card>
         </TabsContent>
 
+        {/* Aba da lista: importar, exportar, atualizar, busca, filtro e tabela */}
         <TabsContent value="list">
           <Card>
             <CardHeader>
@@ -1181,6 +1254,7 @@ const Clientes = () => {
                   Lista de Clientes ({filteredCustomers.length})
                 </span>
                 <div className="flex items-center gap-2">
+                  {/* Janela de importação por planilha (modelo + upload + resultado) */}
                   <Dialog open={isImportDialogOpen} onOpenChange={(open) => { setIsImportDialogOpen(open); if (!open) setImportResults(null); }}>
                     <DialogTrigger asChild>
                       <Button variant="outline" size="sm">
@@ -1271,6 +1345,7 @@ const Clientes = () => {
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
+                {/* Busca e filtro de situação (todos / ativos / bloqueados) */}
                 <div className="flex items-center gap-4">
                   <div className="flex items-center space-x-2">
                     <Search className="h-4 w-4 text-muted-foreground" />
@@ -1295,6 +1370,7 @@ const Clientes = () => {
 
                 <Separator />
 
+                {/* Carregando / nenhum cliente / tabela */}
                 {loading ? (
                   <div className="flex items-center justify-center py-8">
                     <Loader2 className="h-6 w-6 animate-spin mr-2" />
@@ -1353,7 +1429,9 @@ const Clientes = () => {
                                   {customer.tiktok ? <span className="block text-xs text-muted-foreground">TikTok: @{customer.tiktok}</span> : null}
                                 </TableCell>
                                <TableCell className="text-right">
+                                {/* Ações da linha: ver dados, editar, bloquear e excluir */}
                                 <div className="flex justify-end space-x-2">
+                                  {/* Janela "Dados do cliente": informações pessoais, endereço e histórico de pedidos */}
                                   <Dialog>
                                     <DialogTrigger asChild>
                                       <Button
@@ -1461,6 +1539,7 @@ const Clientes = () => {
                                             ) : (
                                               <div className="space-y-4">
                                                 {customerOrders.map((order) => (
+                                                  // ATENÇÃO: a busca dos pedidos do cliente não traz tenant_order_number, então o título mostra sempre o id interno do pedido.
                                                   <Card key={order.id}>
                                                     <CardHeader className="pb-3">
                                                       <div className="flex justify-between items-start">
@@ -1513,6 +1592,7 @@ const Clientes = () => {
                                     </DialogContent>
                                   </Dialog>
                                   
+                                  {/* Janela "Editar cliente": dados, e-mail (com aviso de formato), CEP com busca automática e endereço */}
                                   <Dialog>
                                     <DialogTrigger asChild>
                                       <Button
@@ -1699,6 +1779,7 @@ const Clientes = () => {
                                     </DialogContent>
                                   </Dialog>
 
+                                  {/* Botão bloquear/desbloquear (abre a confirmação abaixo) e botão excluir */}
                                   <Button
                                     onClick={() => setBlockingCustomer(customer)}
                                     size="sm"
@@ -1762,6 +1843,7 @@ const Clientes = () => {
     );
   }
 
+  // ===== Seção: Visão "Histórico de pedidos" =====
   // Order History View
   if (activeView === 'orderHistory') {
     return (
@@ -1803,6 +1885,7 @@ const Clientes = () => {
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
+                {/* Busca por nome, telefone ou número do pedido */}
                 <div className="flex items-center space-x-2">
                   <Search className="h-4 w-4 text-muted-foreground" />
                   <Input
@@ -1839,6 +1922,7 @@ const Clientes = () => {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
+                        {/* Uma linha por pedido: número, cliente, telefone, data, total, situação e botão de detalhes */}
                         {filteredOrders.map((order) => (
                           <TableRow key={order.id}>
                             <TableCell className="font-medium">
@@ -1882,6 +1966,7 @@ const Clientes = () => {
           </Card>
         </div>
 
+        {/* ATENÇÃO: a busca do histórico não traz tenant_order_number, customer_cpf nem observation; por isso o número mostrado é o id interno, o CPF vem do último cliente aberto em "Ver dados" (pode ser de outra pessoa) e o frete aparece como "Retirada / Não informado". */}
         {/* Order Details Dialog */}
         <Dialog open={showOrderDetailsDialog} onOpenChange={setShowOrderDetailsDialog}>
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
@@ -2019,11 +2104,14 @@ const Clientes = () => {
     );
   }
 
+  // ===== Seção: Visão principal "Dashboard" =====
   // Calculate statistics from paid orders only
   const totalPaidRevenue = customers.reduce((sum, c) => sum + c.total_spent, 0);
   const totalPaidOrdersCount = customers.reduce((sum, c) => sum + c.paid_orders_count, 0);
   const averageTicket = totalPaidOrdersCount > 0 ? totalPaidRevenue / totalPaidOrdersCount : 0;
 
+  // Cartões de números do topo (total de clientes, ativos, receita paga e ticket médio).
+  // ATENÇÃO: o "Ticket Médio" é a receita dividida pelo número de pedidos pagos, mas a descrição diz "por cliente".
   const statisticsCards = [
     {
       title: 'Total de Clientes',
@@ -2055,6 +2143,7 @@ const Clientes = () => {
     }
   ];
 
+  // Cartões de atalho: gerenciar, cadastrar (abre direto na aba de cadastro), relatórios e histórico de pedidos.
   const dashboardItems = [
     {
       title: 'Gerenciar Clientes',

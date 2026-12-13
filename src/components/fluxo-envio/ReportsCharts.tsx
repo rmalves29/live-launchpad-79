@@ -1,5 +1,14 @@
+/**
+ * ReportsCharts — gráficos da aba de Relatórios do Fluxo de Envio (grupos VIP).
+ *
+ * O que faz: só desenha (não busca nada): linha do tempo de cliques/entradas/saídas, medidor de
+ * conversão (cliques → entradas) e barras dos 8 grupos com mais movimentação. Usa a biblioteca recharts.
+ *
+ * Quem usa: ReportsPanel, que calcula os números e passa por props.
+ */
 import { useMemo } from 'react';
 import {
+    // ATENÇÃO: "Cell" é importado mas não é usado.
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell,
   PolarAngleAxis, RadialBar, RadialBarChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -7,6 +16,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Activity, Radar, BarChart3 } from 'lucide-react';
 
+/** Um ponto da linha do tempo (um dia ou uma hora) com cliques, entradas e saídas. */
 export interface TimelinePoint {
   bucket: string;      // ISO bucket start
   label: string;       // display label (e.g. "12/07" or "14h")
@@ -15,6 +25,7 @@ export interface TimelinePoint {
   exits: number;
 }
 
+/** Movimentação de um grupo no período (entradas, saídas e saldo). */
 interface GroupSlice {
   name: string;
   entries: number;
@@ -22,6 +33,7 @@ interface GroupSlice {
   net: number;
 }
 
+/** Dados que o ReportsPanel entrega já calculados. conversion vai de 0 a 100. */
 interface Props {
   timeline: TimelinePoint[];
   topGroups: GroupSlice[];
@@ -31,6 +43,7 @@ interface Props {
   clicks: number;
 }
 
+/** Cores dos gráficos (cliques, entradas, saídas, grade e eixos). */
 const CHART_COLORS = {
   clicks: 'hsl(var(--primary))',
   entries: 'hsl(158 84% 52%)',
@@ -39,6 +52,7 @@ const CHART_COLORS = {
   axis: 'hsl(var(--muted-foreground))',
 };
 
+/** Caixinha que aparece ao passar o mouse no gráfico (rótulo + valor de cada série). */
 function FuturisticTooltip({ active, payload, label }: any) {
   if (!active || !payload?.length) return null;
   return (
@@ -55,16 +69,19 @@ function FuturisticTooltip({ active, payload, label }: any) {
   );
 }
 
+/** Monta os três gráficos a partir dos números recebidos. */
 export default function ReportsCharts({
   timeline, topGroups, conversion, entries, exits, clicks,
 }: Props) {
 
+    // Dados do medidor de conversão (limitado entre 0 e 100)
   const conversionData = useMemo(() => [{
     name: 'Conversão',
     value: Math.min(100, Math.max(0, conversion)),
     fill: 'url(#gradConversion)',
   }], [conversion]);
 
+    // Três quadradinhos abaixo do medidor: cliques, entradas e saídas
   const compositionData = useMemo(() => {
     const items = [
       { name: 'Clicks', value: clicks, color: CHART_COLORS.clicks },
@@ -74,12 +91,14 @@ export default function ReportsCharts({
     return items;
   }, [clicks, entries, exits]);
 
+    // Até 8 grupos, com nome cortado em 22 letras
   const topGroupsData = useMemo(() => topGroups.slice(0, 8).map((g) => ({
     name: g.name.length > 22 ? `${g.name.slice(0, 22)}…` : g.name,
     entries: g.entries,
     exits: g.exits,
   })), [topGroups]);
 
+    // Se não houve movimento, mostra mensagem em vez do gráfico vazio
   const hasTimeline = timeline.some((t) => t.clicks + t.entries + t.exits > 0);
   const hasTopGroups = topGroupsData.some((g) => g.entries + g.exits > 0);
 

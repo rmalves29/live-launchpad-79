@@ -1,3 +1,5 @@
+// Testes (Deno) da lógica pura da exportação de contatos do Fluxo de Envio (core.ts):
+// normalização de telefone, status "no grupo"/"saiu"/"não verificado", contagens e formato do CSV.
 import { assertEquals } from "jsr:@std/assert@1";
 import { consolidate, normPhone, toCsv, type ConsolidateInput, type Ev } from "./core.ts";
 
@@ -27,9 +29,11 @@ Deno.test("CSV usa BOM e ;", () => {
   assertEquals(toCsv(["a", "b"], [["x;y", 1]]), "\uFEFFa;b\r\n\"x;y\";1");
 });
 
+// Ajudante dos testes: cria um evento de entrada/saída para o mesmo telefone, num dia de outubro de 2026.
 const event = (event_type: string, day: string, group_jid = "failed", group_id: string | null = null): Ev => ({
   phone: "11999990000", event_type, created_at: `2026-10-${day}T10:00:00-03:00`, group_jid, group_id, campaign_id: null,
 });
+// Ajudante dos testes: monta a entrada da consolidação com um grupo "com falha" (lista de membros não lida).
 const input = (events: Ev[]): ConsolidateInput => ({
   members: new Map(), events, failedGroupJids: new Set(["failed"]),
   groupNameByJid: new Map([["failed", "Grupo com falha"]]), groupNameById: new Map(), campaignName: new Map(),

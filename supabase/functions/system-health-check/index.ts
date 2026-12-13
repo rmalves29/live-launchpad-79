@@ -2,6 +2,7 @@
 // Roda a cada 15 min via cron. Avalia as regras (_shared/health-rules.ts) e grava o estado em system_alerts:
 // abre/atualiza o que está acontecendo agora e marca como resolvido o que sumiu.
 // NÃO envia nada por WhatsApp (decisão do Rafael, 20/11/2026): o admin vê os alertas no sininho.
+// Telas que leem/acionam: src/pages/admin/SaudeSistema.tsx e src/pages/admin/Links.tsx. Tabela: system_alerts.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { evaluateHealth } from "../_shared/health-rules.ts";

@@ -1,3 +1,9 @@
+/**
+ * Fluxo de Envio (grupos VIP de WhatsApp) — tela principal com abas.
+ * Usada dentro do painel e pela moldura própria (AppLayout.tsx).
+ * Cada aba é um componente separado: Conexão (QR Code do WhatsApp, só uazapi), Grupos, Campanhas,
+ * Envios (compor mensagem), Automações e Relatórios. Esta tela só organiza as abas; a lógica fica nos componentes.
+ */
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Users, Megaphone, Send, BarChart3, Bot, Smartphone } from 'lucide-react';
 import ConexaoZAPI from '@/pages/whatsapp/ConexaoZAPI';
@@ -7,15 +13,18 @@ import MessageComposer from '@/components/fluxo-envio/MessageComposer';
 import ReportsPanel from '@/components/fluxo-envio/ReportsPanel';
 import AutoMessagesManager from '@/components/fluxo-envio/AutoMessagesManager';
 
+/** Tela do Fluxo de Envio: título + abas. Abre na aba "Conexão". */
 export default function FluxoEnvioIndex() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      {/* Título da página */}
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-foreground">Fluxo de Envio</h1>
         <p className="text-muted-foreground mt-1">Gerenciamento de grupos, campanhas e envio de mensagens no WhatsApp</p>
       </div>
 
       <Tabs defaultValue="conexao" className="w-full">
+        {/* Botões das abas */}
         <TabsList className="w-full sm:w-auto grid grid-cols-6 sm:inline-flex">
           <TabsTrigger value="conexao" className="gap-1">
             <Smartphone className="h-4 w-4" />
@@ -43,6 +52,7 @@ export default function FluxoEnvioIndex() {
           </TabsTrigger>
         </TabsList>
 
+        {/* Conteúdo de cada aba */}
         <TabsContent value="conexao"><ConexaoZAPI restrictToUazapi /></TabsContent>
         <TabsContent value="grupos"><GroupsManager /></TabsContent>
         <TabsContent value="campanhas"><CampaignsManager /></TabsContent>

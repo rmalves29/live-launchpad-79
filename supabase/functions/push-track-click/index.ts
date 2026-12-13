@@ -1,11 +1,18 @@
+/**
+ * push-track-click — registra o clique numa notificação push (marca o envio como "clicked" e soma 1 nos cliques da campanha).
+ * Quem chama: o service worker do navegador ao abrir a notificação, com ?log_id= do envio. Pública. Sempre responde 200.
+ * Tabelas: push_notifications_log, push_campaigns. Banco: push_increment_campaign_clicks.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
@@ -17,6 +24,7 @@ serve(async (req) => {
     if (log) {
       await supabase.from("push_notifications_log").update({ status: "clicked", clicked_at: new Date().toISOString() }).eq("id", (log as any).id);
       if ((log as any).campaign_id) {
+        // ATENÇÃO: soma o clique pela função do banco E de novo pela atualização direta logo abaixo; se a função existir, o clique conta 2 vezes.
         await supabase.rpc("push_increment_campaign_clicks", { p_campaign_id: (log as any).campaign_id }).then(()=>{}).catch((err) => console.warn("[push-track-click] erro ignorado:", err?.message ?? err));
         // fallback direct update if rpc missing
         const { data: c } = await supabase.from("push_campaigns").select("total_clicked").eq("id", (log as any).campaign_id).maybeSingle();

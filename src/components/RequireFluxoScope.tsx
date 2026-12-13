@@ -1,3 +1,11 @@
+/**
+ * RequireFluxoScope — porteiro da rota /fluxo-envio/app (app do "Fluxo de Envio" vendido pela landing).
+ * Usado no App.tsx. Regras:
+ *   - Sem login: volta para /fluxo-envio (landing).
+ *   - Contratação direta não paga (tenants.signup_status aguardando_pagamento/expirado): /contratacao/pagamento.
+ *   - Usuário com profiles.access_scope = 'fluxo_envio' com teste grátis vencido e sem assinatura: /fluxo-envio/pagamento.
+ * Também dispara uma vez por sessão a edge function `fluxo-ensure-whatsapp` (garante a instância de WhatsApp).
+ */
 import { ReactNode, useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
@@ -8,6 +16,7 @@ import { Loader2 } from 'lucide-react';
  * Guarda para usuários com access_scope='fluxo_envio'.
  * Se o trial de 3 dias expirou e não há assinatura ativa, redireciona para /fluxo-envio/pagamento.
  */
+// Recebe a página protegida (children). Devolve carregamento, redirecionamento ou a página.
 export default function RequireFluxoScope({ children }: { children: ReactNode }) {
   const { user, profile, isLoading } = useAuth();
   const [checking, setChecking] = useState(true);
@@ -49,8 +58,10 @@ export default function RequireFluxoScope({ children }: { children: ReactNode })
     };
   }, [user]);
 
+  // Perfil usado nas regras: o do contexto de login ou, se ainda não chegou, o lido direto do banco.
   const effectiveProfile = profile ?? directProfile;
 
+  // Confere assinatura/teste grátis da empresa (só para usuários do escopo fluxo_envio).
   useEffect(() => {
     (async () => {
       if (!effectiveProfile?.tenant_id) {
@@ -70,6 +81,7 @@ export default function RequireFluxoScope({ children }: { children: ReactNode })
         supabase.functions.invoke('fluxo-ensure-whatsapp', { body: {} }).catch(() => {});
       }
 
+      // Busca plano, fim da assinatura, fim do teste e status da contratação na tabela `tenants`.
       const { data } = await supabase
         .from('tenants')
         .select('plan_type, subscription_ends_at, trial_ends_at, signup_status')
@@ -78,6 +90,7 @@ export default function RequireFluxoScope({ children }: { children: ReactNode })
       if (data && ['aguardando_pagamento', 'expirado'].includes((data as any).signup_status)) {
         setSignupUnpaid(true); // contratação direta ainda não paga: tela própria de pagamento
       } else if (data) {
+        // Vencido = data de fim (assinatura ou teste) já passou, ou não existe data; só bloqueia se o plano for teste.
         const ends = data.subscription_ends_at || data.trial_ends_at;
         const expired = ends ? new Date(ends).getTime() < Date.now() : true;
         const isTrial = !data.plan_type || data.plan_type === 'trial';
@@ -98,6 +111,7 @@ export default function RequireFluxoScope({ children }: { children: ReactNode })
       </div>
     );
   }
+  // Ordem dos redirecionamentos: sem login -> sem empresa -> contratação não paga -> teste vencido.
   if (!hasUser) return <Navigate to="/fluxo-envio" replace />;
   // super_admin não tem tenant_id fixo (usa "preview tenant" dinâmico) — não exigir aqui.
   if (!isSuperAdmin && !effectiveProfile?.tenant_id) return <Navigate to="/fluxo-envio" replace />;

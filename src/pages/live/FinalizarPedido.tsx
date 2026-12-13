@@ -6,12 +6,14 @@
 import type { ReactNode } from 'react';
 import { brl, formatCep, formatPhone } from '@/lib/live-shop';
 
+/** Ícone de seta "voltar" do cabeçalho. */
 const BackIcon = () => (
   <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M15 5l-7 7 7 7" />
   </svg>
 );
 
+/** Endereço de entrega da cliente mostrado no topo da tela. */
 export interface EnderecoCliente {
   name: string;
   phone: string;
@@ -24,6 +26,7 @@ export interface EnderecoCliente {
   cep: string;
 }
 
+/** Uma opção de frete já cotada (id, serviço, transportadora, prazo e preço). */
 export interface OpcaoFrete {
   id: string;
   name: string;
@@ -41,8 +44,10 @@ export interface LinhaResumo {
   sb?: boolean;
 }
 
+/** Forma escolhida ao tocar no botão de pagamento: Pix, cartão ou pagar na retirada. */
 export type MetodoFinalizar = 'pix' | 'card' | 'pay_on_pickup';
 
+/** Tudo o que a tela precisa receber pronto (valores já calculados por quem a usa) e os avisos de clique (on...). */
 export interface FinalizarPedidoProps {
   onVoltar: () => void;
   /** aviso acima do endereço (ex.: peças reservadas por mm:ss) */
@@ -75,10 +80,12 @@ export interface FinalizarPedidoProps {
   onPagar: (metodo: MetodoFinalizar) => void;
 }
 
+/** Desenha a tela de finalizar pedido. Não calcula nada: só mostra os valores recebidos e chama os on... ao clicar. */
 export default function FinalizarPedido(p: FinalizarPedidoProps) {
   const { endereco: c } = p;
   return (
     <>
+      {/* Cabeçalho com botão Voltar */}
       <div className="hdr">
         <button onClick={p.onVoltar} aria-label="Voltar" type="button"><BackIcon /></button>
         <div className="c">Finalizar pedido</div>
@@ -86,6 +93,7 @@ export default function FinalizarPedido(p: FinalizarPedidoProps) {
       </div>
       <div className="full nofix">
         {p.aviso}
+        {/* Endereço de entrega (Atualizar / Não sou eu) */}
         <div className="sec">
           <div className="addr-top">
             <div>
@@ -103,6 +111,7 @@ export default function FinalizarPedido(p: FinalizarPedidoProps) {
           </div>
         </div>
 
+        {/* Loja, nota do pedido e itens */}
         <div className="sec">
           <div className="addr-top">
             <div className="store">{p.nomeLoja}</div>
@@ -112,6 +121,7 @@ export default function FinalizarPedido(p: FinalizarPedidoProps) {
           {p.itens}
         </div>
 
+        {/* Opções de frete */}
         <div className="sec">
           <h3>Frete</h3>
           {p.freteCarregando && <p className="note">Calculando frete…</p>}
@@ -126,10 +136,12 @@ export default function FinalizarPedido(p: FinalizarPedidoProps) {
           ))}
         </div>
 
+        {/* Cupom (componente vindo de quem usa a tela) */}
         <div className="sec">
           {p.cupom}
         </div>
 
+        {/* Resumo: subtotal, descontos, frete, total e valor no Pix */}
         <div className="sec">
           <h3>Resumo do pedido</h3>
           <div className="sum">
@@ -146,6 +158,7 @@ export default function FinalizarPedido(p: FinalizarPedidoProps) {
       {/* No checkout a barra de pagamento fica no FINAL da página (não fixa), para não cobrir frete e resumo */}
       <div className="foot flow"><div className="in">
         {p.economia > 0 && <div className="save">Você está economizando {brl(p.economia)} neste pedido</div>}
+        {/* Opção "Pagar na Retirada" (quando a loja permite) */}
         {p.retirada.disponivel && (
           <label
             style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', marginBottom: 8, borderRadius: 12, cursor: 'pointer', background: '#fef9c3', border: `2px solid ${p.retirada.ativa ? '#eab308' : '#fde68a'}` }}

@@ -1,3 +1,11 @@
+/**
+ * InstagramLiveInsights — painel de resultados das lives do Instagram (aba dentro de InstagramLiveComments).
+ * Mostra: painel da live (vendas, receita, compradores, conversão, comentários por minuto, mais pedidos, DMs),
+ * produto em destaque, DMs que falharam (com reenvio), modo ensaio, ranking de compradores e "quase vendas".
+ * Lê do banco: instagram_lives, instagram_live_comments, instagram_dm_log, orders, products (sempre filtrando tenant_id).
+ * Chama as Edge Functions: instagram-simulate-comment (modo ensaio) e instagram-resend-dm (reenviar DM).
+ * Atualiza sozinho a cada 15 s. O código do produto em destaque fica salvo no localStorage ('ig-featured-code').
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -25,6 +33,8 @@ import {
   Wallet,
 } from 'lucide-react';
 
+// ===== Seção: Tipos das linhas lidas do banco =====
+/** Uma live do Instagram (tabela instagram_lives). status 'LIVE' sem ended_at = ao vivo agora. */
 interface LiveRow {
   media_id: string;
   started_at: string | null;
@@ -32,6 +42,7 @@ interface LiveRow {
   status: string | null;
 }
 
+/** Um comentário da live (tabela instagram_live_comments) com o resultado do reconhecimento do código. */
 interface CommentRow {
   media_id: string | null;
   instagram_user_id: string | null;
@@ -44,12 +55,14 @@ interface CommentRow {
   created_at: string;
 }
 
+/** Pedido ligado ao comentário — só o necessário para somar a receita. */
 interface OrderRow {
   id: number;
   total_amount: number | null;
   is_cancelled: boolean | null;
 }
 
+/** Registro de DM enviada pelo robô (tabela instagram_dm_log). */
 interface DmRow {
   id: string;
   comment_id: string | null;
@@ -60,6 +73,7 @@ interface DmRow {
   created_at: string;
 }
 
+/** Produto mostrado no quadro "Produto em destaque". */
 interface FeaturedProduct {
   code: string;
   name: string;
@@ -69,15 +83,20 @@ interface FeaturedProduct {
   image_url: string | null;
 }
 
+// ===== Seção: Constantes e ajudantes visuais =====
+/** Status de comentário que contam como venda. */
 const SOLD = new Set(['added', 'repeat_added']);
+/** Status de comentário com código que NÃO virou venda (aba "Quase vendas") e o texto mostrado. */
 const MISSED_LABEL: Record<string, string> = {
   out_of_stock: 'Estoque esgotado',
   not_found: 'Código não encontrado',
   not_for_live: 'Não cadastrado p/ Live',
 };
 
+/** Formata número como dinheiro em reais (R$). */
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+/** Cartão de indicador (ícone, rótulo, valor grande e dica opcional). */
 function Kpi({
   icon: Icon,
   label,
@@ -101,6 +120,7 @@ function Kpi({
   );
 }
 
+/** Mensagem de "vazio" com ícone, título e texto. */
 function Empty({ icon: Icon, title, text }: { icon: any; title: string; text: string }) {
   return (
     <div className="flex flex-col items-center justify-center py-14 text-center text-muted-foreground">
@@ -111,7 +131,10 @@ function Empty({ icon: Icon, title, text }: { icon: any; title: string; text: st
   );
 }
 
+// ===== Seção: Componente principal =====
+/** Componente da tela. Recebe o tenantId (loja) e monta tudo a partir dos dados dela. */
 export default function InstagramLiveInsights({ tenantId }: { tenantId: string }) {
+  // Estado: dados carregados, filtro de live, busca, produto em destaque e modo ensaio
   const [loading, setLoading] = useState(true);
   const [lives, setLives] = useState<LiveRow[]>([]);
   const [comments, setComments] = useState<CommentRow[]>([]);
@@ -136,10 +159,13 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
   const [simulating, setSimulating] = useState(false);
   const [resendingId, setResendingId] = useState<string | null>(null);
 
+  // ===== Seção: Carregamento dos dados =====
+  /** Busca lives, comentários, DMs, pedidos, nomes de produtos e o produto em destaque. silent=true não mostra o "carregando". */
   const load = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
+        // Busca em paralelo: últimas 30 lives, até 5000 comentários de live e até 5000 DMs
         const [{ data: liveRows }, { data: commentRows }, { data: dmRows }] = await Promise.all([
           supabase
             .from('instagram_lives')
@@ -164,6 +190,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
             .limit(5000),
         ]);
 
+        // Pedidos ligados aos comentários, buscados em lotes de 200 ids
         const cRows = (commentRows || []) as CommentRow[];
         const orderIds = Array.from(
           new Set(cRows.map((c) => c.order_id).filter((id): id is number => !!id)),
@@ -179,6 +206,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
           for (const o of (ords || []) as OrderRow[]) orderMap[o.id] = o;
         }
 
+        // Nomes dos produtos citados (até 200 códigos) para mostrar ao lado do código
         const codes = Array.from(
           new Set(cRows.map((c) => c.product_code).filter((c): c is string => !!c)),
         ).slice(0, 200);
@@ -192,6 +220,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
           for (const p of prods || []) names[String(p.code).toUpperCase()] = p.name as string;
         }
 
+        // Produto em destaque: lê o código salvo no navegador e busca o produto (ilike com escape de % e _)
         let wanted = '';
         try {
           wanted = (localStorage.getItem('ig-featured-code') || '').trim();
@@ -227,12 +256,14 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
     [tenantId],
   );
 
+  // Carrega ao abrir e repete a cada 15 s em modo silencioso
   useEffect(() => {
     load();
     const timer = setInterval(() => load(true), 15000);
     return () => clearInterval(timer);
   }, [load]);
 
+  // Live escolhida: em "auto" usa a que está ao vivo ou, se não houver, a mais recente
   const activeLive = useMemo(
     () => lives.find((l) => l.status === 'LIVE' && !l.ended_at) || lives[0] || null,
     [lives],
@@ -240,11 +271,13 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
   const liveId = selectedLive === 'auto' ? activeLive?.media_id || 'all' : selectedLive;
   const isOngoing = !!activeLive && liveId === activeLive.media_id && activeLive.status === 'LIVE' && !activeLive.ended_at;
 
+  // Comentários só da live escolhida ('all' = todas)
   const liveComments = useMemo(
     () => (liveId === 'all' ? comments : comments.filter((c) => c.media_id === liveId)),
     [comments, liveId],
   );
 
+  /** Soma o total dos pedidos (não cancelados) de um conjunto de ids. */
   const orderRevenue = useCallback(
     (ids: Set<number>) => {
       let total = 0;
@@ -258,13 +291,16 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
   );
 
   // ---------------------------- Painel da live ----------------------------
+  /** Números do painel: vendas, peças, compradores, receita, conversão, DMs, gráfico por minuto e top 5 produtos. */
   const panel = useMemo(() => {
+    // Vendas, comentários com código, compradores únicos, pedidos e peças
     const sold = liveComments.filter((c) => SOLD.has(c.comment_status || ''));
     const withCode = liveComments.filter((c) => !!c.product_code);
     const buyers = new Set(sold.map((c) => c.instagram_user_id || c.username || ''));
     const orderIds = new Set(sold.map((c) => c.order_id).filter((id): id is number => !!id));
     const pieces = sold.reduce((sum, c) => sum + (c.matched_qty || 1), 0);
 
+    // DMs ligadas aos comentários desta live (enviadas e com falha)
     const commentIds = new Set(liveComments.map((c) => c.comment_id).filter(Boolean));
     const dmRelevant = dms.filter((d) => d.comment_id && commentIds.has(d.comment_id));
     const dmSent = dmRelevant.filter((d) => d.status === 'sent').length;
@@ -278,6 +314,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
     }
     const peak = Math.max(1, ...buckets);
 
+    // Top 5 produtos mais pedidos (peças e pessoas)
     const byProduct = new Map<string, { code: string; qty: number; people: Set<string> }>();
     for (const c of sold) {
       if (!c.product_code) continue;
@@ -307,6 +344,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
   }, [liveComments, dms, now, orderRevenue]);
 
   // ---------------------------- Ranking de compradores ----------------------------
+  /** Ranking de compradores de todas as lives: peças, pedidos, lives em que comprou e receita; filtra pela busca. */
   const buyers = useMemo(() => {
     const map = new Map<
       string,
@@ -345,9 +383,11 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
       .sort((a, b) => b.revenue - a.revenue || b.pieces - a.pieces);
   }, [comments, search, orderRevenue]);
 
+  // Quem comprou em 2 ou mais lives (recompra)
   const repeatBuyers = buyers.filter((b) => b.lives.size >= 2).length;
 
   // ---------------------------- Quase vendas ----------------------------
+  /** Agrupa os comentários que não viraram venda por código + motivo (esgotado, não encontrado, não cadastrado p/ live). */
   const missed = useMemo(() => {
     const map = new Map<
       string,
@@ -376,10 +416,13 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
     });
   }, [comments]);
 
+  // Quantas pessoas diferentes tentaram comprar peça esgotada
   const lostPeople = new Set(
     missed.filter((m) => m.status === 'out_of_stock').flatMap((m) => Array.from(m.people.keys())),
   ).size;
 
+  // ===== Seção: Ações do usuário =====
+  /** Salva o código digitado como produto em destaque (no navegador) e recarrega. */
   const applyFeatured = () => {
     const code = featuredCode.trim().toUpperCase();
     try {
@@ -391,6 +434,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
     load(true);
   };
 
+  /** Quantas peças do produto em destaque já foram vendidas na live escolhida. */
   const featuredSold = useMemo(() => {
     if (!featured) return 0;
     return liveComments
@@ -398,8 +442,10 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
       .reduce((sum, c) => sum + (c.matched_qty || 1), 0);
   }, [featured, liveComments]);
 
+  // Últimas 20 DMs com falha (de qualquer live)
   const failedDms = useMemo(() => dms.filter((d) => d.status === 'failed').slice(0, 20), [dms]);
 
+  /** Modo ensaio: simula um comentário pela Edge Function instagram-simulate-comment e mostra o resultado em aviso. */
   const runSimulation = async () => {
     const code = simCode.trim();
     if (!code) {
@@ -430,6 +476,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
     }
   };
 
+  /** Reenvia uma DM que falhou pela Edge Function instagram-resend-dm. */
   const resendDm = async (id: string) => {
     setResendingId(id);
     try {
@@ -447,8 +494,10 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+      {/* Aviso de atualização automática + botão Atualizar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
           Atualiza sozinho a cada 15 segundos. O Instagram não informa espectadores da live pela API;
@@ -461,6 +510,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
       </div>
 
       <Tabs defaultValue="panel">
+        {/* Abas: Painel / Compradores / Quase vendas */}
         <TabsList>
           <TabsTrigger value="panel" className="flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5" />
@@ -478,6 +528,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
 
         {/* ------------------------------ PAINEL ------------------------------ */}
         <TabsContent value="panel" className="mt-4 space-y-4">
+          {/* Seletor de live + selo AO VIVO / Encerrada */}
           <div className="flex flex-wrap items-center gap-3">
             <select
               value={selectedLive}
@@ -558,6 +609,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
             )}
           </div>
 
+          {/* Indicadores, gráfico por minuto, mais pedidos e resumo de DMs (ou mensagem de vazio) */}
           {panel.total === 0 ? (
             <Empty
               icon={Radio}
@@ -637,8 +689,10 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
           )}
         </TabsContent>
 
+        {/* Segundo conteúdo da aba "panel": aparece junto com o primeiro quando a aba Painel está aberta */}
         {/* ------------------- extras do painel: falhas de DM e ensaio ------------------- */}
         <TabsContent value="panel" className="mt-4 space-y-4">
+          {/* Lista de DMs com falha e botão Reenviar */}
           {failedDms.length > 0 && (
             <div className="rounded-lg border border-red-200 bg-red-50/50 p-3">
               <div className="mb-2 flex items-center gap-2 text-sm font-medium text-red-700">
@@ -668,6 +722,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
             </div>
           )}
 
+          {/* Modo ensaio: simula comentário (cria pedido e baixa estoque de verdade) */}
           <div className="rounded-lg border border-dashed bg-card p-3">
             <div className="mb-2 flex items-center gap-2 text-sm font-medium">
               <FlaskConical className="h-4 w-4 text-muted-foreground" />
@@ -691,6 +746,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
 
         {/* ---------------------------- COMPRADORES ---------------------------- */}
         <TabsContent value="buyers" className="mt-4 space-y-3">
+          {/* Contadores de compradores e busca por @usuário */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-sm">
               <Badge variant="secondary">{buyers.length} compradores</Badge>
@@ -710,6 +766,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
             </div>
           </div>
 
+          {/* Lista ordenada por valor comprado */}
           {buyers.length === 0 ? (
             <Empty
               icon={Crown}
@@ -751,6 +808,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
 
         {/* ---------------------------- QUASE VENDAS ---------------------------- */}
         <TabsContent value="missed" className="mt-4 space-y-3">
+          {/* Aviso explicando o que são as quase vendas */}
           <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
@@ -759,6 +817,7 @@ export default function InstagramLiveInsights({ tenantId }: { tenantId: string }
             </span>
           </div>
 
+          {/* Lista de códigos que não viraram venda */}
           {missed.length === 0 ? (
             <Empty
               icon={PackageX}

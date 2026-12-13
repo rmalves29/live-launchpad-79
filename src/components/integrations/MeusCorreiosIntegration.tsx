@@ -1,3 +1,11 @@
+/**
+ * MeusCorreiosIntegration — cartão de configuração do MeusCorreios (pré-postagem e etiquetas dos Correios),
+ * mostrado na tela de Integrações (TenantIntegrationsPage).
+ * Salva na tabela shipping_integrations (provider 'meuscorreios'): token do MeusCorreios, cartão de postagem,
+ * código do remetente e, opcional, Client ID/Secret do CWS Correios (preço de contrato no checkout).
+ * Com a integração ativa, mostra também o dicionário de serviços (MeusCorreiosServiceCodes) e a geração de
+ * etiquetas em massa (CorreiosBulkLabels).
+ */
 import { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,10 +20,12 @@ import { Loader2, Printer, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import CorreiosBulkLabels from './CorreiosBulkLabels';
 import MeusCorreiosServiceCodes from './MeusCorreiosServiceCodes';
 
+/** Props: loja (tenantId). */
 interface MeusCorreiosIntegrationProps {
   tenantId: string;
 }
 
+/** Dados do formulário (nomes "de tela"; ver abaixo em qual coluna do banco cada um é salvo). */
 interface MeusCorreiosData {
   id?: string;
   token_meuscorreios: string;
@@ -26,6 +36,8 @@ interface MeusCorreiosData {
   is_active: boolean;
 }
 
+// ===== Seção: Componente principal =====
+/** Cartão da integração MeusCorreios. */
 export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegrationProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -39,6 +51,9 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
   });
   const [showSecrets, setShowSecrets] = useState(false);
 
+  // ===== Seção: Carregamento =====
+  // Busca a configuração salva e já preenche o formulário
+  // ATENÇÃO: colunas reaproveitadas — token fica em token_type, cartão de postagem em refresh_token, remetente em scope e o dicionário de serviços em webhook_secret.
   const { data: integration, isLoading } = useQuery({
     queryKey: ['meuscorreios-integration', tenantId],
     queryFn: async () => {
@@ -68,6 +83,8 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
     enabled: !!tenantId,
   });
 
+  // ===== Seção: Salvar =====
+  /** Salva a configuração: atualiza a linha existente ou cria uma nova. access_token recebe um valor fixo de marcação. */
   const saveMutation = useMutation({
     mutationFn: async (data: MeusCorreiosData) => {
       const payload = {
@@ -106,8 +123,10 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
     },
   });
 
+  // Formulário válido = token e cartão de postagem preenchidos
   const isFormValid = formData.token_meuscorreios && formData.cartao_postagem;
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -122,6 +141,7 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
     <div className="space-y-4">
       <Card>
         <CardHeader>
+          {/* Título + chave Ativo/Inativo (só muda o formulário; grava ao clicar em Salvar) */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Printer className="h-6 w-6 text-blue-600" />
@@ -144,6 +164,7 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
+          {/* Credenciais do MeusCorreios (token, cartão, remetente) com botão Mostrar/Ocultar */}
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-medium">Credenciais MeusCorreios</h3>
@@ -196,6 +217,7 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
             </div>
           </div>
 
+          {/* Credenciais opcionais do CWS Correios (preço de contrato) */}
           <div className="space-y-4 border-t pt-4">
             <h3 className="text-sm font-medium">Credenciais CWS Correios (opcional - para preços reais de contrato)</h3>
             <p className="text-xs text-muted-foreground">
@@ -225,6 +247,7 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
             </div>
           </div>
 
+          {/* Botão Salvar */}
           <div className="flex gap-2">
             <Button onClick={() => saveMutation.mutate(formData)} disabled={saveMutation.isPending || !isFormValid}>
               {saveMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -243,6 +266,7 @@ export default function MeusCorreiosIntegration({ tenantId }: MeusCorreiosIntegr
         </CardContent>
       </Card>
 
+      {/* Com integração ativa e salva: dicionário de serviços (lido de webhook_secret) e etiquetas em massa */}
       {formData.is_active && isFormValid && integration && (
         <>
           <MeusCorreiosServiceCodes

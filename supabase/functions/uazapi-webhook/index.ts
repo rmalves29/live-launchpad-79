@@ -5,15 +5,24 @@
 //     re-invoca `zapi-webhook` passando `uazapi_tenant_id` para reaproveitar
 //     TODA a lógica já existente (consentimento, SIM/NÃO, grupos, códigos
 //     de produto C123x2, sorteio, criação de pedidos etc.).
+//
+// Edge function "uazapi-webhook" — endereço configurado como webhook em cada conexão UAZAPI (feito pela função
+// uazapi-instance-manager). Chamada pela própria UAZAPI, sem login: a loja é descoberta pelo token da instância.
+// Tabelas: integration_whatsapp, whatsapp_connection_logs, whatsapp_group_ownership, whatsapp_messages,
+// fe_messages / fe_message_replies (respostas aos disparos do Fluxo de Envio), whatsapp_webhook_orphans (eventos sem loja
+// ou não entendidos). Mensagens e eventos de grupo são repassados à função zapi-webhook no formato da Z-API.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// ===== Seção: Utilitários (telefone, texto, tipo de evento) =====
+/** Cabeçalhos CORS (aceita também o cabeçalho "token" da UAZAPI). */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, token",
 };
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -21,10 +30,15 @@ function json(body: unknown, status = 200) {
   });
 }
 
+/** Deixa só os números. */
 function digitsOnly(value: unknown): string {
   return String(value || "").replace(/\D/g, "");
 }
 
+/**
+ * Tenta transformar um valor (JID, número...) em telefone brasileiro: devolve DDD + número (10 ou 11 dígitos, sem 55)
+ * ou vazio se não parecer telefone (ex.: id de grupo ou LID).
+ */
 function normalizeBrazilianPhoneCandidate(value: unknown): string {
   let digits = digitsOnly(String(value || "").split("@")[0]);
   if (!digits) return "";
@@ -45,10 +59,12 @@ function normalizeBrazilianPhoneCandidate(value: unknown): string {
   return digits;
 }
 
+/** Telefone a partir do JID do WhatsApp (vazio se não for telefone). */
 function phoneFromJid(jid: string): string {
   return normalizeBrazilianPhoneCandidate(jid);
 }
 
+/** Devolve o primeiro valor da lista que for um telefone válido. */
 function pickFirstPhone(...values: unknown[]): string {
   for (const value of values) {
     const phone = normalizeBrazilianPhoneCandidate(value);
@@ -57,14 +73,17 @@ function pickFirstPhone(...values: unknown[]): string {
   return "";
 }
 
+/** Diz se o valor tem mais de 13 dígitos (provável LID ou id interno, não telefone). */
 function isLikelyNonPhoneIdentifier(value: unknown): boolean {
   return digitsOnly(value).length > 13;
 }
 
+/** Diz se o JID é de grupo (termina com o domínio de grupos do WhatsApp). */
 function isGroupJid(jid: string): boolean {
   return String(jid || "").includes("@g.us");
 }
 
+/** Converte as várias formas de "entrou"/"saiu" em "add" ou "remove"; o resto volta como veio (minúsculo). */
 function normalizeGroupAction(value: unknown): string {
   const raw = String(value || "").trim().toLowerCase();
   if (!raw) return "";
@@ -93,6 +112,7 @@ function normalizeGroupAction(value: unknown): string {
   return raw;
 }
 
+/** Texto da mensagem, procurando nos vários campos possíveis do evento. */
 function extractText(data: any): string {
   if (!data) return "";
   return (
@@ -133,6 +153,7 @@ function extractQuotedMessageId(data: any): string {
   return "";
 }
 
+/** Descobre o tipo do evento (messages, messages_update, connection, grupos...) ou "unknown". */
 function pickEventKind(payload: any): string {
   // uazapi emite eventos como `messages`, `messages_update`, `connection`, `presence`, `groups`
   // mas também pode mandar payload com `event` (string OU objeto), `type`, ou só `data` puro.
@@ -149,6 +170,7 @@ function pickEventKind(payload: any): string {
 }
 
 
+/** Converte o código/texto de confirmação de entrega da UAZAPI no status salvo (SENT, RECEIVED, READ, PLAYED). */
 const ACK_MAP: Record<string, string> = {
   "0": "SENT",
   "1": "SENT",
@@ -162,6 +184,7 @@ const ACK_MAP: Record<string, string> = {
   "played": "PLAYED",
 };
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -211,6 +234,9 @@ Deno.serve(async (req) => {
     }
 
 
+    // Sem loja identificada: guarda o evento como órfão e responde ok (para a UAZAPI não reenviar)
+    // ATENÇÃO: este registro de órfão usa a coluna "payload", que não aparece na tabela (ela tem raw_payload);
+    // a gravação provavelmente falha sem aviso. O mesmo acontece no registro de evento desconhecido no fim do arquivo.
     if (!tenantId) {
       console.warn("[uazapi-webhook] tenant não identificado pelo token. Salvando como órfão.");
       try {
@@ -227,6 +253,7 @@ Deno.serve(async (req) => {
 
 
     // ─── 1) Eventos de conexão ──────────────────────────────────────────────
+    // Atualiza o telefone conectado e registra o evento no histórico de conexão
     if (event === "connection" || event === "connection_update" || (!["messages", "messages.upsert", "message"].includes(event) && (payload?.instance?.status || payload?.connection))) {
       const status = data?.status || payload?.status;
       const phone = data?.owner || data?.wid || data?.phoneconnected;
@@ -297,6 +324,8 @@ Deno.serve(async (req) => {
 
     // ─── 2) Status de mensagem (ack / delivery) ─────────────────────────────
     if (event === "messages_update" || event === "messages.update" || event === "message_update" || event === "ack" || (payload?.ids && payload?.status)) {
+      // Atualiza o status de entrega das mensagens enviadas pelos ids recebidos (com e sem o prefixo antes de ":")
+      // ATENÇÃO: grava o primeiro id da lista como zapi_zaap_id em TODAS as mensagens atualizadas de uma vez.
       const ids: string[] = payload?.ids || (data?.id ? [data.id] : []);
       const rawStatus = String(payload?.status ?? data?.status ?? data?.ack ?? "").toLowerCase();
       const mapped = ACK_MAP[rawStatus] || rawStatus.toUpperCase() || "SENT";
@@ -323,6 +352,7 @@ Deno.serve(async (req) => {
 
     // ─── 3) Mensagens (incoming/outgoing) ───────────────────────────────────
     if (event === "messages" || event === "messages.upsert" || event === "message" || data?.text || data?.message || data?.messageText) {
+      // Descobre o telefone de quem mandou (em grupo vem do participante, em conversa direta vem do chat)
       const remoteJid: string = data?.chatid || data?.chatId || data?.key?.remoteJid || data?.from || data?.remoteJid || "";
       const fromMe: boolean = !!(data?.fromMe ?? data?.fromme ?? data?.key?.fromMe);
       const text = extractText(data);
@@ -510,6 +540,7 @@ Deno.serve(async (req) => {
     // Detecta ações. Formato novo uazapi: `JoinReason` presente → participante entrou;
     // campos de saída/remoção variam conforme a versão (`LeaveReason`, `RemoveReason`, etc.).
     // presença de `PrevParticipantVersionID`/`ParticipantVersionID` também indica update de participantes.
+    // Lê os sinais de entrada/saída/promoção dos vários formatos da UAZAPI
     const hasJoinReason = !!(data?.JoinReason || data?.joinReason || data?.join_reason);
     const hasLeaveReason = !!(data?.LeaveReason || data?.leaveReason || data?.leave_reason || data?.RemoveReason || data?.removeReason || data?.remove_reason);
     const hasParticipantVersion = !!(data?.ParticipantVersionID || data?.participantVersionID);
@@ -556,6 +587,7 @@ Deno.serve(async (req) => {
       (hasParticipantVersion && !!(data?.JID || data?.Sender))
     );
     if (looksLikeGroupEvent) {
+      // Grupo e participantes afetados
       const groupJid: string = data?.chatid || data?.chatId || data?.group_id || data?.groupId || data?.GroupJID || data?.GroupJid || data?.groupJid || data?.jid || data?.JID || data?.remoteJid || data?.id || "";
       const action: string = rawAction || "group_event";
 
@@ -600,6 +632,7 @@ Deno.serve(async (req) => {
         }
       }
 
+      // Repassa o evento de grupo para a zapi-webhook (formato GroupParticipantsCallback da Z-API)
       const zapiPayload: Record<string, unknown> = {
         uazapi_tenant_id: tenantId,
         instanceId: `uazapi:${tenantId}`,

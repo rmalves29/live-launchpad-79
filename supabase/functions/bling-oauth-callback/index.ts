@@ -1,10 +1,21 @@
+/**
+ * Edge Function: bling-oauth-callback
+ * Endereço para onde o Bling devolve a loja depois que ela aprova a conexão (OAuth2).
+ * Troca o "code" recebido por access_token/refresh_token, grava na integration_bling e redireciona
+ * o navegador de volta para a página /integracoes do sistema (com bling=success ou bling=error).
+ * Dois caminhos: app único do Cartzy (state é um código gravado em provider_oauth_states)
+ * e app próprio da loja (state é um JSON com o tenant_id, gerado pela função bling-oauth).
+ * Quem chama: o próprio Bling (redirecionamento do navegador). API externa: Bling v3 (token e dados da empresa).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { cartzyBlingApp } from "../_shared/bling-app.ts";
 
+/** Endereço do Bling para trocar o código de autorização por tokens. */
 // Bling OAuth2 Token URL
 const BLING_TOKEN_URL = "https://api.bling.com.br/Api/v3/oauth/token";
 
+/** Devolve o endereço público do sistema (para onde o navegador volta), garantindo o https no começo. */
 // URL base para redirecionamentos
 const getPublicBaseUrl = () => {
   let baseUrl = Deno.env.get("PUBLIC_BASE_URL") || "https://hxtbsieodbtzgcvvkeqx.lovableproject.com";
@@ -17,6 +28,7 @@ const getPublicBaseUrl = () => {
   return baseUrl;
 };
 
+// ===== Seção: Ponto de entrada HTTP (retorno do Bling) =====
 serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -24,6 +36,7 @@ serve(async (req) => {
     const publicBaseUrl = getPublicBaseUrl();
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Lê os parâmetros que o Bling mandou no endereço
     const url = new URL(req.url);
     const code = url.searchParams.get("code");
     const state = url.searchParams.get("state");
@@ -52,6 +65,7 @@ serve(async (req) => {
       return Response.redirect(redirectUrl.toString(), 302);
     }
 
+    // ===== Seção: Caminho do app próprio da loja =====
     // Conexão com um clique (aplicativo do Cartzy): o state é um código de uso único gravado em provider_oauth_states.
     if (!state.startsWith('{') && !state.startsWith('%7B')) {
       const { data: st } = await supabase.from("provider_oauth_states").select("*")
@@ -172,10 +186,12 @@ serve(async (req) => {
 
     console.log("[bling-oauth-callback] Tokens obtidos com sucesso");
 
+    // Validade do token: usa o expires_in do Bling ou 6 horas
     // Calcular data de expiração
     const expiresAt = new Date();
     expiresAt.setSeconds(expiresAt.getSeconds() + (tokenData.expires_in || 21600)); // 6 horas default
 
+    // Grava os tokens e já liga os módulos padrão (o controle de estoque fica desligado)
     // Salvar tokens no banco
     const { error: updateError } = await supabase
       .from("integration_bling")
@@ -211,6 +227,7 @@ serve(async (req) => {
     redirectUrl.searchParams.set("bling", "success");
     return Response.redirect(redirectUrl.toString(), 302);
 
+  // Qualquer erro inesperado: volta para /integracoes com o motivo
   } catch (error) {
     console.error("[bling-oauth-callback] Erro geral:", error);
     
@@ -222,6 +239,8 @@ serve(async (req) => {
   }
 });
 
+// ===== Seção: Funções auxiliares =====
+/** Redireciona o navegador para /integracoes com sucesso ou erro (e o motivo, se houver). */
 const back = (publicBaseUrl: string, ok: boolean, reason?: string) => {
   const u = new URL("/integracoes", publicBaseUrl);
   u.searchParams.set("bling", ok ? "success" : "error");
@@ -244,8 +263,11 @@ async function readCompanyId(accessToken: string): Promise<string | null> {
   }
 }
 
+// ===== Seção: Conclusão da conexão pelo app único do Cartzy =====
+/** Valida o state (não usado e não vencido), troca o code por tokens com as credenciais do Cartzy e grava a integração. */
 // deno-lint-ignore no-explicit-any
 async function finishCartzyApp(supabase: any, supabaseUrl: string, publicBaseUrl: string, st: any, code: string): Promise<Response> {
+  // Recusa link já usado ou vencido; senão marca o state como usado (uso único)
   if (st.used_at || new Date(st.expires_at).getTime() < Date.now()) {
     return back(publicBaseUrl, false, "Link de conexão vencido. Clique em Conectar com Bling de novo.");
   }
@@ -253,6 +275,7 @@ async function finishCartzyApp(supabase: any, supabaseUrl: string, publicBaseUrl
   const app = cartzyBlingApp();
   if (!app) return back(publicBaseUrl, false, "Conexão com um clique não configurada.");
 
+  // Troca o código por tokens usando o app do Cartzy
   const tokenResponse = await fetch(BLING_TOKEN_URL, {
     method: "POST",
     headers: {
@@ -269,6 +292,7 @@ async function finishCartzyApp(supabase: any, supabaseUrl: string, publicBaseUrl
     return back(publicBaseUrl, false, "O Bling recusou a autorização. Tente de novo.");
   }
 
+  // Impede que a mesma conta do Bling fique ligada a duas lojas do Cartzy
   const tenantId = st.tenant_id;
   const companyId = await readCompanyId(t.access_token);
   if (companyId) {
@@ -279,6 +303,7 @@ async function finishCartzyApp(supabase: any, supabaseUrl: string, publicBaseUrl
     }
   }
 
+  // Monta os dados a gravar: modo "cartzy", sem credenciais próprias, com os tokens e a empresa do Bling
   const expiresAt = new Date(Date.now() + (Number(t.expires_in) || 21600) * 1000).toISOString();
   const patch: Record<string, unknown> = {
     app_mode: "cartzy",
@@ -292,6 +317,7 @@ async function finishCartzyApp(supabase: any, supabaseUrl: string, publicBaseUrl
     updated_at: new Date().toISOString(),
   };
   if (!companyId) delete patch.bling_company_id; // não apaga uma empresa já conhecida
+  // Atualiza a integração existente ou cria uma nova já com os módulos padrão ligados
   const { data: existing } = await supabase.from("integration_bling").select("id").eq("tenant_id", tenantId).maybeSingle();
   const { error } = existing
     ? await supabase.from("integration_bling").update(patch).eq("id", existing.id)

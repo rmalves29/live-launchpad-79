@@ -1,6 +1,13 @@
 // Provisiona um usuário "fluxo_envio" a partir da landing /fluxo-envio:
 // cria auth user, tenant trial, profile com access_scope='fluxo_envio'
 // e já configura a integração WhatsApp/uazapi (mesma base dos tenants Cartzy).
+//
+// Quem chama: a página pública da landing /fluxo-envio (formulário de cadastro), sem login.
+// Tabelas usadas: auth.users (via admin do Supabase), tenants, profiles e integration_whatsapp.
+// APIs externas: uazapi (cria a instância de WhatsApp e aponta o webhook para a função uazapi-webhook)
+// e notificação push para os admins da Cartzy.
+// Regras: limite de 10 cadastros por hora por IP; empresa nasce em trial de 3 dias, com Sendflow ligado e Live desligada;
+// se o tenant ou o profile falharem, desfaz o que já foi criado. Sempre responde HTTP 200 com success true/false.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
 import { createInstance, setWebhook } from '../_shared/uazapi-api.ts';
@@ -8,6 +15,7 @@ import { notifyCartzyAdmins } from '../_shared/admin-push-notify.ts';
 
 
 
+/** Cabeçalhos CORS da resposta (só POST e OPTIONS). */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers':
@@ -15,6 +23,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+/** Transforma o nome da empresa num pedaço de endereço (sem acento, minúsculo, com hífen, até 40 letras). */
 function slugify(input: string) {
   return (input || 'fluxo')
     .toLowerCase()
@@ -25,10 +34,12 @@ function slugify(input: string) {
     .slice(0, 40) || 'fluxo';
 }
 
+// ===== Seção: Cadastro (entrada principal) =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
   try {
+        // Lê e valida os dados do formulário (e-mail válido e senha com 6+ caracteres).
     const body = await req.json().catch(() => ({}));
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
@@ -44,12 +55,14 @@ Deno.serve(async (req) => {
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
+        // Cliente do Supabase com a chave de serviço (pode criar usuário e gravar sem RLS).
     const admin = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
       { auth: { autoRefreshToken: false, persistSession: false } },
     );
 
+        // Limite anti-abuso: no máximo 10 cadastros por hora (chave "landing-signup").
     const rlBlocked = await enforceRateLimit(req, admin, "landing-signup", 10, 3600);
     if (rlBlocked) return rlBlocked;
 
@@ -67,6 +80,7 @@ Deno.serve(async (req) => {
     const userId = created.user.id;
 
     // 2) Criar tenant (slug único)
+        // O slug leva os 6 primeiros caracteres do id do usuário para não repetir; trial de 3 dias.
     const baseSlug = slugify(company);
     let slug = `${baseSlug}-${userId.slice(0, 6)}`;
     const trialEnds = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
@@ -116,6 +130,7 @@ Deno.serve(async (req) => {
     // 4) Provisionar integração WhatsApp/uazapi (mesma base dos tenants Cartzy)
     //    Reaproveita a URL e o admin token compartilhado por qualquer tenant já
     //    configurado. Cria uma nova instância uazapi automaticamente.
+        // Pega URL e token admin da uazapi de qualquer loja já configurada e cria uma instância nova.
     let whatsappProvisioned = false;
     try {
       const { data: sample } = await admin
@@ -142,6 +157,7 @@ Deno.serve(async (req) => {
           is_active: true,
         });
 
+                // Cria a instância na uazapi; se der certo, salva o token e registra o webhook.
         const created = await createInstance(
           { url: sample.uazapi_url, adminToken: sample.uazapi_admin_token },
           instName,
@@ -171,9 +187,11 @@ Deno.serve(async (req) => {
       tag: `fluxo-signup-${tenant.id}`,
     }).catch((err) => console.error('[landing-fluxo-signup] notify admin failed:', err));
 
+        // Resposta final: id da empresa criada e se o WhatsApp foi provisionado.
     return new Response(JSON.stringify({ success: true, tenantId: tenant.id, whatsappProvisioned }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
+    // Qualquer erro inesperado volta como success false (sempre HTTP 200).
   } catch (e) {
     return new Response(JSON.stringify({ success: false, error: (e as Error).message }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });

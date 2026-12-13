@@ -4,12 +4,14 @@
 import { useState } from 'react';
 import { formatPhone, liveApi, normalizeLocalPhone, onlyDigits } from '@/lib/live-shop';
 
+/** slug = loja; storeName = nome mostrado; onDone = chamado com os dados da cliente quando a vitrine pode abrir. */
 type Props = {
   slug: string;
   storeName: string;
   onDone: (lead: { name: string; phone: string; email: string; lucky_number?: number | null }) => void;
 };
 
+/** Tela de pré-cadastro (nome, celular, e-mail, aceite LGPD). Pode mostrar o "número da sorte" antes de liberar. */
 export default function LeadGate({ slug, storeName, onDone }: Props) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -19,7 +21,9 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
   const [error, setError] = useState('');
   const [lucky, setLucky] = useState<number | null>(null);
 
+  /** Valida os campos, envia para a API da live (lead_register) e libera a vitrine ou mostra o erro. */
   async function submit() {
+    // Validação dos campos na tela (o servidor confere de novo).
     const p = normalizeLocalPhone(phone);
     if (name.trim().length < 2) { setError('Digite seu nome.'); return; }
     if (p.length < 10) { setError('Informe o celular com DDD.'); return; }
@@ -45,6 +49,7 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
     }
   }
 
+  // Tela do número da sorte (aparece quando o servidor devolveu um número).
   if (lucky != null) {
     return (
       <>
@@ -63,6 +68,7 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
     );
   }
 
+  // Formulário de pré-cadastro.
   return (
     <>
       <div className="scrim" />
@@ -73,6 +79,7 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
             <p className="note">Faça seu cadastro rápido para ver as ofertas da live.</p>
           </div>
         </div>
+        {/* Campos: nome, celular e e-mail */}
         <div className="field">
           <label htmlFor="ls-lead-name">Nome</label>
           <input id="ls-lead-name" autoComplete="name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -87,6 +94,7 @@ export default function LeadGate({ slug, storeName, onDone }: Props) {
           <input id="ls-lead-email" type="email" autoComplete="email" value={email} maxLength={200}
             onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
         </div>
+        {/* Aceite LGPD (obrigatório) */}
         <label htmlFor="ls-lead-consent" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, margin: '4px 0 12px', lineHeight: 1.35 }}>
           <input id="ls-lead-consent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} style={{ marginTop: 2 }} />
           <span>Concordo que a {storeName} use meus dados para falar comigo sobre a live e ofertas, conforme a LGPD. Posso pedir a exclusão quando quiser.</span>

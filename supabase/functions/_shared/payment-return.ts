@@ -4,8 +4,12 @@
 //   tenant  slug da loja (para voltar à vitrine certa)
 //   live=1  pedido da Loja da Live (a volta leva à vitrine da live / roleta)
 //   order   id do pedido do Cartzy (só o número; a consulta da roleta ainda exige o celular da compra)
+// Quem usa: Edge Functions create-payment e create-infinitepay-payment (montam a URL de volta enviada ao gateway).
+
+/** Situação do pagamento mostrada na página de retorno. */
 export type ReturnStatus = "success" | "failure" | "pending";
 
+/** Monta a URL de volta: endereço do app + /pagamento/retorno + parâmetros (situação, loja, live, pedido e extras). */
 export function paymentReturnUrl(
   appBaseUrl: string,
   opts: { status: ReturnStatus; tenantSlug?: string | null; live?: boolean; orderId?: number | string | null; extra?: Record<string, string> },

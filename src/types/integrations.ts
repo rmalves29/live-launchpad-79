@@ -1,4 +1,9 @@
+/**
+ * Tipos (formatos de dados) das integrações de pagamento (Mercado Pago) e de envio (Melhor Envio),
+ * usados pelas telas de configuração de integrações. Também tem dois auxiliares de exibição.
+ */
 // Tipos para integrações de pagamento (Mercado Pago)
+/** Linha salva da integração de pagamento da loja (credenciais do Mercado Pago). */
 export interface PaymentIntegration {
   id: string;
   tenant_id: string;
@@ -13,6 +18,7 @@ export interface PaymentIntegration {
   updated_at: string;
 }
 
+/** Campos do formulário de integração de pagamento. */
 export interface PaymentIntegrationFormData {
   access_token: string;
   public_key: string;
@@ -23,6 +29,7 @@ export interface PaymentIntegrationFormData {
 }
 
 // Tipos para integrações de envio (Melhor Envio)
+/** Linha salva da integração de envio da loja (token do Melhor Envio, CEP de origem, webhook). */
 export interface ShippingIntegration {
   id: string;
   tenant_id: string | null;
@@ -45,6 +52,7 @@ export interface ShippingIntegration {
   updated_at: string | null;
 }
 
+/** Campos do formulário de integração de envio. */
 export interface ShippingIntegrationFormData {
   access_token: string;
   from_cep: string;
@@ -54,6 +62,7 @@ export interface ShippingIntegrationFormData {
 }
 
 // Helpers
+/** Nome amigável do provedor (ex.: mercado_pago vira "Mercado Pago"); se não conhecer, devolve o próprio código. */
 export function getProviderLabel(provider: string): string {
   const labels: Record<string, string> = {
     mercado_pago: 'Mercado Pago',
@@ -62,6 +71,7 @@ export function getProviderLabel(provider: string): string {
   return labels[provider] || provider;
 }
 
+/** Formata um valor em centavos como reais (R$). */
 export function formatCurrency(cents: number): string {
   return new Intl.NumberFormat('pt-BR', {
     style: 'currency',
@@ -73,6 +83,7 @@ export function formatCurrency(cents: number): string {
 export type TenantPaymentIntegration = PaymentIntegration;
 export type TenantShippingIntegration = ShippingIntegration;
 
+/** Dados enviados ao salvar uma integração de pagamento. */
 export interface SavePaymentIntegrationRequest {
   provider?: string;
   access_token?: string;
@@ -80,6 +91,7 @@ export interface SavePaymentIntegrationRequest {
   is_sandbox?: boolean;
 }
 
+/** Dados enviados ao salvar uma integração de envio (inclui dados do remetente). */
 export interface SaveShippingIntegrationRequest {
   provider?: string;
   api_token?: string;
@@ -91,6 +103,7 @@ export interface SaveShippingIntegrationRequest {
   };
 }
 
+/** Dados do remetente usados nas etiquetas de envio. */
 export interface SenderConfig {
   name: string;
   phone: string;

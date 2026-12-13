@@ -1,3 +1,14 @@
+/**
+ * OrdersTab — aba "Pedidos" do painel Vendas pelo Instagram.
+ *
+ * O que faz: lista os pedidos do Instagram dos últimos 90 dias (até 1000, sem cancelados), com filtro
+ * Todos/Pagos/Não pagos, busca por nº do pedido, nome ou @, totais e a origem de cada pedido
+ * (Live, Reels, Post, Stories ou "Instagram" quando não dá para saber).
+ *
+ * Quem usa: painel src/pages/instagram/Index.tsx.
+ * Banco (só leitura): orders (tipos INSTAGRAM_*), instagram_live_comments (qual comentário gerou o pedido)
+ *   e instagram_sale_posts (se o post é reels, post ou stories).
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -6,8 +17,10 @@ import { Receipt, Search } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { dt, money } from './data';
 
+/** Cliente do Supabase sem tipagem (tabelas do Instagram não estão nos tipos gerados). */
 const db = supabase as any;
 
+/** Pedido como vem da tabela orders (só os campos usados aqui). */
 interface OrderRow {
   id: number;
   created_at: string;
@@ -19,6 +32,7 @@ interface OrderRow {
   event_type: string | null;
 }
 
+/** De onde veio o pedido e a cor da etiqueta de cada origem. */
 type Origin = 'Live' | 'Reels' | 'Post' | 'Stories' | 'Instagram';
 const ORIGIN_STYLE: Record<Origin, string> = {
   Live: 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300',
@@ -35,8 +49,10 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<'all' | 'paid' | 'pending'>('all');
   const [origins, setOrigins] = useState<Record<number, Origin>>({});
+    /** Origem do pedido: tipo INSTAGRAM_LIVE* = Live; senão a origem descoberta pelos comentários. */
   const originOf = (o: OrderRow): Origin => String(o.event_type || '').startsWith('INSTAGRAM_LIVE') ? 'Live' : (origins[o.id] || 'Instagram');
 
+    // Carrega os pedidos e descobre a origem dos que não são de live
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -56,6 +72,7 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
       const ids = list.filter((o) => !String(o.event_type || '').startsWith('INSTAGRAM_LIVE')).map((o) => o.id);
       const map: Record<number, Origin> = {};
       if (ids.length) {
+                // Só os 500 primeiros pedidos têm a origem procurada; os demais aparecem como "Instagram"
         const { data: cm } = await db.from('instagram_live_comments').select('order_id, comment_id, media_id, is_live')
           .eq('tenant_id', tenantId).in('order_id', ids.slice(0, 500));
         const medias = Array.from(new Set((cm || []).map((c: any) => c.media_id).filter(Boolean)));
@@ -77,6 +94,7 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
     return () => { alive = false; };
   }, [tenantId]);
 
+    /** Nome e telefone/@ da cliente para a coluna Cliente (não repete quando são iguais). */
   const client = (o: OrderRow) => {
     const name = (o.customer_name || '').trim();
     const phone = (o.customer_phone || '').trim();
@@ -84,6 +102,7 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
     return { main: name || phone || '—', sub: null as string | null };
   };
 
+    // Aplica filtro (pago/não pago), busca e tira cancelados
   const list = useMemo(() => rows.filter((o) => {
     if (o.is_cancelled) return false;
     if (filter === 'paid' && !o.is_paid) return false;
@@ -93,12 +112,14 @@ export function OrdersTab({ tenantId }: { tenantId: string }) {
     return String(o.id).includes(t) || (o.customer_name || '').toLowerCase().includes(t) || (o.customer_phone || '').toLowerCase().includes(t);
   }), [rows, q, filter]);
 
+    // Total vendido e total pago da lista filtrada
   const totals = useMemo(() => list.reduce((a, o) => {
     a.total += Number(o.total_amount || 0);
     if (o.is_paid) a.paid += Number(o.total_amount || 0);
     return a;
   }, { total: 0, paid: 0 }), [list]);
 
+    // ===== Seção: Tela (cabeçalho com filtros e tabela de pedidos) =====
   return (
     <Card>
       <CardHeader className="pb-3">

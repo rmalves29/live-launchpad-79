@@ -1,3 +1,15 @@
+/**
+ * Tela "Pedidos" (rota /pedidos, src/App.tsx, liberada pela função "pedidos" da empresa).
+ * Numa página só: botões de ação em massa (imprimir, térmica, marcar impresso, cancelar, excluir, exportar
+ * CSV/Excel de produtos), filtros (busca por cliente/nº, busca por produto, status de pagamento/logística,
+ * tipo de evento, impressão, período), cards de totais e a lista paginada de pedidos com marcar pago,
+ * cancelar/reativar, observação, rastreio e ver/editar pedido.
+ * Banco (via supabaseTenant, já filtrado pela empresa): `orders`, `customers`, `cart_items`/`products`,
+ * entre outras consultadas mais abaixo. Confirmação de pagamento "de verdade" chega pelos webhooks dos gateways;
+ * aqui o "marcar como pago" é a baixa manual feita pela loja.
+ */
+
+// ===== Seção: Imports =====
 import { useState, useEffect, useRef } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import type { DateRange } from 'react-day-picker';
@@ -29,6 +41,7 @@ import { formatPhoneForDisplay, normalizeForStorage, normalizeForSending } from 
 import { printMultipleThermalReceipts } from '@/components/ThermalReceipt';
 import * as XLSX from 'xlsx';
 
+// ===== Seção: Ajudantes fora do componente =====
 // "Pagar na retirada": o cliente confirmou o pedido, mas o pagamento só acontece na loja.
 // Fica como alerta (amarelo, "Pago" em vermelho) até o dono marcar o pedido como pago.
 const isPickupAwaitingPayment = (o: { is_paid?: boolean; is_cancelled?: boolean; payment_method?: string | null }) =>
@@ -37,12 +50,14 @@ const PICKUP_ALERT_BADGE = 'bg-[#fef9c3] text-[#dc2626] ring-2 ring-[#eab308] ho
 
 // Nome inválido = vazio ou só números (CEP/telefone salvos por engano no campo nome)
 const isInvalidCustomerName = (n?: string | null) => !n || !n.trim() || /^[\d\s\-.\/()+]+$/.test(n.trim());
+/** Nome do cliente para mostrar: o do cadastro, senão o do pedido; se os dois forem inválidos, devolve ''. */
 const displayCustomerName = (order: { customer_name?: string | null; customer?: { name?: string | null } | null }) => {
   if (!isInvalidCustomerName(order.customer?.name)) return order.customer!.name as string;
   if (!isInvalidCustomerName(order.customer_name)) return order.customer_name as string;
   return '';
 };
 
+  /** Pedido como a tela usa: colunas de `orders` + cadastro do cliente (`customer`) + itens do carrinho (`cart_items`). */
   interface Order {
     id: number;
     tenant_order_number?: number;
@@ -106,10 +121,13 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
   // O valor guardado no banco NAO muda (relatorios e filtros continuam usando INSTAGRAM_LIVE).
   const eventLabel = (v: string | null | undefined) => (['LIVE', 'INSTAGRAM_LIVE'].includes(String(v || '').toUpperCase()) ? 'Live' : (v as string));
 
+  // ===== Seção: Componente principal =====
+  /** Tela de pedidos (dashboard + gerenciamento). */
   const Pedidos = () => {
     const { toast } = useToast();
     const { confirm, confirmDialogElement } = useConfirmDialog();
     const { profile } = useAuth();
+    // ----- Estado: lista, filtros, seleção, edição e diálogos -----
     const [orders, setOrders] = useState<Order[]>([]);
     // telefone -> id do 1º pedido pago da cliente (null = ainda não carregou; sem a info, nenhuma tag aparece)
     const [firstPaidByPhone, setFirstPaidByPhone] = useState<Record<string, number> | null>(null);
@@ -127,12 +145,14 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
     const [editOrderOpen, setEditOrderOpen] = useState(false);
     const [viewingOrder, setViewingOrder] = useState<Order | null>(null);
     const [viewOrderOpen, setViewOrderOpen] = useState(false);
+    // ATENÇÃO: activeView/setActiveView não são usados em nenhum outro lugar do arquivo (sobra de versão antiga).
     const [activeView, setActiveView] = useState<'dashboard' | 'management'>('dashboard');
     const [searchTerm, setSearchTerm] = useState('');
     const debouncedSearchTerm = useDebounce(searchTerm, 300);
     const [productSearchTerm, setProductSearchTerm] = useState('');
     const debouncedProductSearch = useDebounce(productSearchTerm, 300);
 
+    /** Garante que o pedido tenha os itens do carrinho carregados (busca em `cart_items` se faltar); em erro devolve o pedido como veio. */
     const ensureOrderCartItems = async (order: Order): Promise<Order> => {
       if (!order?.cart_id) return order;
       if (order.cart_items && order.cart_items.length > 0) return order;
@@ -190,17 +210,20 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       orderId: number | null;
     }>({ open: false, orderId: null });
 
+    // ATENÇÃO: estes filtros só são lidos pela sendBroadcastMessage, que não é chamada (não há tela para eles).
     // Filtros específicos para Mensagem em Massa
     const [broadcastPaid, setBroadcastPaid] = useState<'all' | 'paid' | 'unpaid'>('all');
     const [broadcastDateMode, setBroadcastDateMode] = useState<'all' | 'specific'>('all');
     const [broadcastDate, setBroadcastDate] = useState<Date | undefined>(undefined);
     
+    // ----- Estado: paginação e busca por produto -----
     // Paginação
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(25);
 
     // Busca por produto: ids dos carrinhos que têm o produto procurado (null = sem busca/ainda carregando)
     const [productMatchCartIds, setProductMatchCartIds] = useState<Set<number> | null>(null);
+    // Busca por produto: acha os carrinhos com o nome/código procurado (até 20.000 itens) para filtrar a lista
     useEffect(() => {
       const term = debouncedProductSearch.trim();
       if (!term) { setProductMatchCartIds(null); return; }
@@ -220,10 +243,17 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       return () => { alive = false; };
     }, [debouncedProductSearch]);
 
+    // ===== Seção: Carregar pedidos =====
     // Contador de carregamentos (descarta respostas atrasadas) e indicador de "restante ainda carregando" (totais parciais)
     const loadSeqRef = useRef(0);
     const [loadingRest, setLoadingRest] = useState(false);
 
+    /**
+     * Carrega TODOS os pedidos que batem com os filtros (pago/status, evento, data, impresso) em duas etapas
+     * (100 primeiros já aparecem; o resto vem em páginas de 1000 em paralelo), junta o cadastro dos clientes e
+     * depois descobre o 1º pedido pago de cada cliente (tag "1ª Compra", RPC first_paid_order_by_phone).
+     * Respostas de um carregamento antigo (filtro mudou no meio) são descartadas.
+     */
     const loadOrders = async () => {
       const perfStart = performance.now();
       const perf: Record<string, number> = {};
@@ -237,12 +267,14 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
         //    corta os resultados e distorce as somas/contagens exibidas na tela)
         // withCount: a contagem exata só funciona se pedida no PRIMEIRO select (from().select(cols, { count })).
         // Chamar .select('*', { count }) de novo depois dos filtros ignora o count, e a tela parava nos 1.000 primeiros.
+        /** Monta a consulta de `orders` com os filtros da tela (withCount = pedir a contagem exata). */
         const buildOrdersQuery = (withCount = false) => {
           let query = supabaseTenant
             .from('orders')
             .select('*', withCount ? { count: 'exact' } : undefined)
             .order('created_at', { ascending: false });
 
+          // Filtro de pagamento / etapa de logística (order_status)
           if (filterPaid === 'paid') {
             // "Pagos" = todo pedido pago e não cancelado, independente da etapa
             // de logística (order_status). Antes exigia order_status vazio, o
@@ -268,6 +300,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
             query = filterEventType === 'LIVE' ? query.in('event_type', ['LIVE', 'INSTAGRAM_LIVE']) : query.eq('event_type', filterEventType);
           }
 
+          // Filtro por data do evento (um dia ou intervalo)
           if (filterDate?.from) {
             const fromStr = format(filterDate.from, 'yyyy-MM-dd');
             if (filterDate.to) {
@@ -278,6 +311,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
             }
           }
 
+          // Filtro impresso / não impresso
           if (filterPrinted === 'not_printed') {
             query = query.or('printed.is.null,printed.eq.false');
           } else if (filterPrinted === 'printed') {
@@ -300,6 +334,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
         // Os itens do carrinho NÃO são carregados para todos os pedidos: abrir, imprimir e buscar por produto buscam só o que precisam.
         const customerMap = new Map<string, any>();
         const askedPhones = new Set<string>();
+        /** Busca o cadastro (`customers`) dos telefones ainda não buscados, em lotes de 150 em paralelo (telefone como está e normalizado). */
         const loadCustomersFor = async (rows: any[]) => {
           const phones = [...new Set(rows.map(o => o.customer_phone))];
           const wanted = [...new Set([...phones, ...phones.map(ph => normalizeForStorage(ph))])]
@@ -321,6 +356,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
             customerMap.set(normalizeForStorage(c.phone), c);
           });
         };
+        /** Junta em cada pedido o cadastro do cliente; itens do carrinho ficam vazios (carregados sob demanda). */
         const withDetails = (rows: any[]) => rows.map(order => ({
           ...order,
           customer: customerMap.get(order.customer_phone) || customerMap.get(normalizeForStorage(order.customer_phone)) || undefined,
@@ -388,6 +424,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
         // Medição para diagnóstico de lentidão: tempos acumulados (ms) desde o início do carregamento
         console.info(`[pedidos] ${orderData.length} pedidos | ${uniquePhones.length} telefones | tempos acumulados (ms):`, JSON.stringify(perf));
 
+        // ===== Seção: Marcar pago / cancelar / reativar =====
         // Tag "1ª Compra": descobre qual foi o 1º pedido pago de cada cliente (não bloqueia a tela)
         const tenantIdForTag = supabaseTenant.getTenantId();
         if (tenantIdForTag) {
@@ -419,6 +456,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       loadOrders();
     }, [filterPaid, filterEventType, filterDate, filterPrinted]);
 
+    /** Clique no "Pago": desmarcar grava direto (sem perguntar); marcar abre o diálogo de confirmação. */
     const togglePaidStatus = async (orderId: number, currentStatus: boolean) => {
       // Se está DESMARCANDO como pago, apenas faz o update sem confirmação
       if (currentStatus) {
@@ -463,6 +501,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
     };
 
     // Confirmar marcação como pago
+    /** Confirma a baixa manual: grava is_paid=true (skip_paid_message=false, para a mensagem de pago sair) e manda o pedido ao Bling em segundo plano. */
     const confirmMarkAsPaid = async () => {
       const orderId = paymentConfirmDialog.orderId;
       if (!orderId) return;
@@ -528,6 +567,9 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Mensagens, observação e rastreio =====
+    /** Envia a mensagem de "pagamento confirmado" (template PAID_ORDER) chamando a função `zapi-send-paid-order`; devolve true/false. */
+    // ATENÇÃO: função não é chamada em nenhum lugar deste arquivo (código sem uso).
     const sendPaidOrderMessage = async (orderId: number) => {
       try {
         // Buscar order para pegar telefone e total
@@ -564,6 +606,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    /** Salva a observação digitada no pedido (`orders.observation`). */
     const saveObservation = async (orderId: number) => {
       try {
         const { error } = await supabaseTenant
@@ -595,6 +638,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    /** Salva o código de rastreio e marca o pedido como "enviado"; o gatilho do banco trg_send_tracking_whatsapp manda o WhatsApp. */
     const saveTrackingCode = async (orderId: number) => {
       if (!trackingText.trim()) {
         toast({
@@ -660,6 +704,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Seleção e impressão =====
+    /** Marca/desmarca um pedido na seleção em massa. */
     const toggleOrderSelection = (orderId: number) => {
       setSelectedOrders(prev => {
         const newSet = new Set(prev);
@@ -672,6 +718,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       });
     };
 
+    /** Marca os pedidos selecionados como impressos (`orders.printed = true`). */
     const markOrdersAsPrinted = async () => {
       if (selectedOrders.size === 0) {
         toast({
@@ -711,6 +758,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    /** Liga/desliga a marca de "impresso" de um pedido. */
     const togglePrintedStatus = async (orderId: number, currentStatus: boolean) => {
       try {
         const { error } = await supabaseTenant
@@ -739,6 +787,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Cancelar / excluir =====
     // Pedido já exportado para a Bagy: devolve lá o estoque que foi abatido (uma vez só; o servidor confere).
     const restoreBagyStock = async (order: Order | undefined, deleting = false) => {
       if (!order?.bagy_order_id || !order.tenant_id || order.is_paid) return;
@@ -758,8 +807,13 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    /** Aviso mostrado ao cancelar/excluir pedido que já foi para o Bling (o estoque de lá não volta sozinho). */
     const BLING_CANCEL_WARNING = 'Atenção: este pedido já foi enviado ao Bling. Cancele-o lá também, porque o estoque do Bling não é devolvido automaticamente.';
 
+    /**
+     * Cancela um pedido (devolve estoque via RPC restore_order_stock e na Bagy) ou reverte o cancelamento;
+     * pedido pago não pode ser cancelado. Pede confirmação e grava auditoria em `audit_logs`.
+     */
     const toggleCancelledStatus = async (orderId: number, currentStatus: boolean) => {
       const order = orders.find(o => o.id === orderId);
 
@@ -797,6 +851,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           }
         }
 
+        // ATENÇÃO: ao reverter o cancelamento só volta is_cancelled=false; o estoque devolvido não é reservado de novo aqui.
         const { error } = await supabaseTenant
           .from('orders')
           .update({ is_cancelled: !currentStatus })
@@ -855,6 +910,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    /** Cancela em massa os pedidos selecionados que não estão pagos nem cancelados (devolve estoque, Bagy e grava auditoria). */
     const cancelSelectedOrders = async () => {
       if (selectedOrders.size === 0) {
         toast({
@@ -966,6 +1022,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    /** Exclui os pedidos selecionados: devolve estoque (RPC e Bagy), apaga itens do carrinho, o carrinho e o pedido. */
     const deleteSelectedOrders = async () => {
       if (selectedOrders.size === 0) {
         toast({
@@ -1040,6 +1097,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Relatório / impressão de pedidos =====
+    /** Gera o relatório (impressão) só dos pedidos selecionados. */
     const exportSelectedOrders = async () => {
       if (selectedOrders.size === 0) {
         toast({
@@ -1054,6 +1113,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       await generateOrderReport(selectedOrdersData);
     };
 
+    /** Monta e abre o relatório de impressão dos pedidos: primeiro garante os itens do carrinho (de 1000 em 1000), depois gera o HTML de cada pedido. */
     const generateOrderReport = async (ordersToExport: Order[]) => {
       // Garantir que os pedidos têm cart_items antes de imprimir.
       // Importante para super_admin/multi-tenant: não podemos depender do filtro automático do supabaseTenant.
@@ -1119,6 +1179,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
         });
       }
 
+      // Monta o bloco de cada pedido: cliente, endereço, itens e totais
       const reportContent = ordersToExport.map(order => {
         const customerName = order.customer?.name || 'Cliente';
         const customerCPF = order.customer?.cpf || 'Não informado';
@@ -1136,6 +1197,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           customerAddress = parts.join(', ');
         }
 
+        // Linhas da tabela de itens (foto, nome, código, cor/tamanho, unitário, qtd, valor)
         const cartItemsRows = order.cart_items && order.cart_items.length > 0 
           ? order.cart_items.map(item => {
               const productName = item.product?.name || item.product_name || 'Produto removido';
@@ -1183,6 +1245,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
               </td>
             </tr>`;
 
+        // HTML do pedido: cabeçalho com cliente/endereço/envio, itens, pagamento e observação
+        // ATENÇÃO: nomes e observação entram no HTML sem escapar caracteres (< > ") — texto com HTML pode quebrar a impressão.
         return `
           <div style="page-break-after: always; padding: 16px; font-family: 'Segoe UI', Arial, sans-serif; max-width: 650px; margin: 0 auto;">
             <!-- Header -->
@@ -1265,6 +1329,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
         `;
       }).join('');
 
+      // Abre uma janela nova com todos os pedidos, imprime e fecha
       const printWindow = window.open('', '_blank');
       if (printWindow) {
         printWindow.document.open();
@@ -1305,11 +1370,18 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Mensagem em massa =====
+    /**
+     * "Mensagem em massa": busca pedidos pelo filtro próprio (pago/não pago + data), pega o template MSG_MASSA
+     * da empresa, troca {{nome_cliente}} e registra cada mensagem em `whatsapp_messages`.
+     */
+    // ATENÇÃO: função não é chamada em nenhum lugar deste arquivo (código sem uso).
     const sendBroadcastMessage = async () => {
       console.log('Iniciando envio de mensagem em massa...');
       try {
         setLoading(true);
 
+        // ATENÇÃO: esta consulta não pagina (o Supabase devolve no máx. 1000 linhas) e não exclui pedidos cancelados.
         // Montar consulta independente para o envio em massa (status + data)
         let query = supabaseTenant
           .from('orders')
@@ -1403,12 +1475,14 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           return;
         }
 
+        // Monta uma mensagem por telefone trocando {{nome_cliente}} pelo nome do cadastro
         // Preparar mensagens personalizadas
         const messages = uniquePhones.map(phone => {
           const customerName = orders.find(o => o.customer_phone === phone)?.customer?.name || 'Cliente';
           return template.content.replace('{{nome_cliente}}', customerName);
         });
 
+        // ATENÇÃO: não envia pelo WhatsApp de fato — só grava em `whatsapp_messages` (o comentário abaixo diz que o envio foi removido).
         // WhatsApp functionality removed - only log to database
         
         // Registrar no banco
@@ -1443,6 +1517,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Exportações =====
+    /** Exporta a lista carregada (todos os pedidos dos filtros do banco, sem a busca) para CSV simples. */
     const exportToCSV = () => {
       const headers = ['Pedido', 'Telefone', 'Total', 'Pago', 'Tipo Evento', 'Data Evento', 'Criado em'];
       const csvContent = [
@@ -1474,8 +1550,10 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       });
     };
 
+    // ----- Planilha de produtos vendidos (Excel) -----
     // Planilha de produtos vendidos: uma linha por produto, respeitando os filtros da tela, ordenada pelo número do pedido.
     const [exportingProducts, setExportingProducts] = useState(false);
+    /** Gera o Excel "produtos vendidos": uma linha por item, dos pedidos filtrados (sem cancelados, exceto no filtro Cancelados). */
     const exportProductsXLSX = async () => {
       const numberOf = (o: Order) => o.tenant_order_number || o.id;
       const list = filteredOrders
@@ -1487,6 +1565,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
       setExportingProducts(true);
       try {
+        // Busca os itens dos carrinhos em lotes de 200 carrinhos, de 1000 em 1000 linhas
         const cartIds = [...new Set(list.map(o => o.cart_id).filter(Boolean))] as number[];
         const itemsByCart = new Map<number, any[]>();
         for (let i = 0; i < cartIds.length; i += 200) {
@@ -1508,6 +1587,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           }
         }
 
+        // Monta as linhas da planilha (pedido sem itens vira uma linha "(pedido sem itens)")
         const rows = list.flatMap(order => {
           const base = {
             'Pedido': numberOf(order),
@@ -1549,6 +1629,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       }
     };
 
+    // ===== Seção: Filtros, busca e totais (calculados a cada render) =====
+    /** Volta todos os filtros e buscas ao padrão. */
     const clearFilters = () => {
       setFilterPaid('all');
       setFilterEventType('all');
@@ -1623,6 +1705,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       return productMatchCartIds === null ? true : !!order.cart_id && productMatchCartIds.has(order.cart_id);
     });
 
+    // ----- Tag "1ª Compra" e contagem de pedidos por cliente -----
     // "1ª Compra": este pedido PAGO é o primeiro pedido pago da cliente na loja
     const isFirstPurchase = (order: Order) => {
       if (!firstPaidByPhone || order.is_cancelled || !order.is_paid) return false;
@@ -1688,6 +1771,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       return counts;
     })();
 
+    // ATENÇÃO: com o filtro "Todos", pedidos cancelados também entram no total vendido, na contagem e no ticket médio.
     // Estatísticas baseadas nos pedidos filtrados (para mostrar resumo do dia ou conforme filtros aplicados)
     const totalOrdersCount = filteredOrders.length;
     const paidOrdersCount = filteredOrders.filter(o => o.is_paid).length;
@@ -1708,16 +1792,20 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
       setCurrentPage(1);
     }, [filterPaid, filterEventType, filterDate, filterPrinted, debouncedSearchTerm, debouncedProductSearch]);
 
+    /** Formata número como moeda brasileira (R$). */
     const formatCurrencyLocal = (value: number) => {
       return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
     };
 
+    // ATENÇÃO: regra fixa para uma empresa específica (id escrito no código) — usada mais abaixo para mudar a tela dessa loja.
     const isRoanneJoias = supabaseTenant.getTenantId() === '014457e5-e85f-4d62-874b-6bd0b72213bc';
+    // ===== Seção: Tela =====
     return (
       <div className="min-h-screen bg-background">
         <div className="p-3 md:p-6">
           <div className="container mx-auto space-y-4 md:space-y-6 px-0">
 
+            {/* Cabeçalho: título + botão Atualizar */}
             <div className="space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <h1 className="text-2xl font-bold tracking-tight">Gestão de Pedidos</h1>
@@ -1727,6 +1815,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                 </Button>
               </div>
 
+              {/* Botões de ação: imprimir (normal/térmica), marcar impresso, cancelar, excluir (oculto para uma loja), exportar */}
               {/* Action buttons row */}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1805,6 +1894,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
               </div>
             </div>
 
+        {/* Card de filtros */}
         {/* Filters */}
         <Card className="border-[#e5e7eb] shadow-sm rounded-2xl">
           <CardContent className="p-5 space-y-4">
@@ -1835,6 +1925,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                 />
               </div>
 
+              {/* Filtro: status de pagamento / etapa de logística */}
               <Select value={filterPaid} onValueChange={(value) => setFilterPaid(value)}>
                 <SelectTrigger className="h-11 lg:w-[230px] rounded-xl bg-[#f9fafb] border-[#e5e7eb]">
                   <SelectValue>
@@ -1863,6 +1954,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                 </SelectContent>
               </Select>
 
+              {/* Filtro: tipo do evento (Live inclui INSTAGRAM_LIVE) */}
               <Select value={filterEventType} onValueChange={setFilterEventType}>
                 <SelectTrigger className="h-11 lg:w-[220px] rounded-xl bg-[#f9fafb] border-[#e5e7eb]">
                   <SelectValue>
@@ -1879,6 +1971,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                 </SelectContent>
               </Select>
 
+              {/* Filtro: impresso / não impresso */}
               <Select value={filterPrinted} onValueChange={setFilterPrinted}>
                 <SelectTrigger className="h-11 lg:w-[200px] rounded-xl bg-[#f9fafb] border-[#e5e7eb]">
                   <SelectValue>
@@ -1906,6 +1999,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
               </Button>
             </div>
 
+            {/* Atalhos de período (Hoje/Semana/Mês/Ano) e calendário de intervalo */}
             {/* Linha de período */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="text-sm text-[#6b7280] mr-1">Período:</span>
@@ -1969,6 +2063,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           </CardContent>
         </Card>
 
+        {/* Card principal: resumo de totais + lista (cards no celular, tabela no computador) */}
         {/* Orders Table */}
         <Card className="overflow-hidden">
           <CardContent className="p-0 overflow-x-auto">
@@ -2005,6 +2100,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                 </div>
               ) : (
                 paginatedOrders.map((order) => {
+                  // Dados de cada card: nº de pedidos próximos da cliente, rastreio, origem do pedido e selo de status
                   const normalizedPhone = normalizeForStorage(order.customer_phone);
                   const multiCount = orderCountByPhone[normalizedPhone] || 1;
                   const hasTracking = !!(order.melhor_envio_tracking_code && order.melhor_envio_tracking_code.trim());
@@ -2018,6 +2114,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                   };
                   const src = order.source || 'manual';
                   const srcInfo = srcMap[src] || { label: src, cls: 'bg-[#f1f5f9] text-[#475569]' };
+                  // Selo de status: cancelado > enviado > etapas de logística > "pagar na retirada" > pago/pendente
                   let statusBadge: JSX.Element;
                   if (order.is_cancelled) {
                     statusBadge = <Badge variant="destructive" className="text-[10px]">Cancelado</Badge>;
@@ -2036,6 +2133,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                   }
                   return (
                     <div key={order.id} className={cn("p-3 space-y-2", order.is_cancelled && 'opacity-60 bg-muted/30')}>
+                      {/* Seleção, nº do pedido, tag 1ª compra, total, cliente, @instagram e "N pedidos" */}
                       <div className="flex items-start gap-2">
                         <input
                           type="checkbox"
@@ -2066,6 +2164,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
                         </div>
                       </div>
 
+                      {/* Selos: status, tipo de evento, origem, impresso (clique alterna) e data */}
                       <div className="flex flex-wrap gap-1.5 items-center">
                         {statusBadge}
                         <Badge className={`text-[10px] font-semibold rounded-full px-2 py-0.5 border-0 ${String(order.event_type).toUpperCase().includes('LIVE') ? 'bg-[#dbeafe] text-[#2563eb]' : 'bg-[#f3e8ff] text-[#9333ea]'}`}>{eventLabel(order.event_type)}</Badge>
@@ -2154,6 +2253,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
             {/* DESKTOP: Tabela tradicional */}
             <div className="hidden md:block">
             <Table className="text-xs w-full [&_tbody_tr]:border-b [&_tbody_tr]:border-[#f3f4f6] [&_tbody_tr]:hover:bg-[#fafafa] [&_tbody_tr]:transition-colors">
+              {/* Cabeçalho da tabela (checkbox marca todos da página) */}
               <TableHeader className="bg-[#fafafa]">
                 <TableRow className="border-b border-[#e5e7eb] hover:bg-transparent">
                   <TableHead className="w-[40px] min-w-[40px] px-3 py-3 text-center">
@@ -2472,6 +2572,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
             </div>
 
             
+            {/* Rodapé da lista: resumo, "por página" e navegação entre páginas */}
             {filteredOrders.length > 0 && (
               <div className="p-4 border-t bg-muted/30">
                 <div className="flex flex-wrap items-center justify-between gap-4">
@@ -2545,6 +2646,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
           </CardContent>
         </Card>
 
+        {/* Diálogos compartilhados de editar e ver pedido (ao salvar recarregam a lista) */}
         <EditOrderDialog 
           open={editOrderOpen}
           onOpenChange={setEditOrderOpen}

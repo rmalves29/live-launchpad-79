@@ -1,3 +1,9 @@
+/**
+ * Janela "Categorias de produtos" (aberta na tela de Produtos: pages/produtos/Index.tsx).
+ * Permite criar, ativar/desativar e excluir categorias da loja, e mostra quantos produtos há em cada uma.
+ * Banco: tabela `product_categories` e contagem em `products.category_id`, sempre via supabaseTenant
+ * (cliente que já filtra pela loja atual).
+ */
 import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -9,6 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Uma categoria como a tela mostra (products_count é calculado aqui, não vem do banco). */
 export interface Categoria {
   id: string;
   name: string;
@@ -17,12 +24,14 @@ export interface Categoria {
   products_count?: number;
 }
 
+/** Propriedades: aberto/fechado, callback para fechar e aviso ao pai quando algo mudou (para recarregar a lista). */
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onChanged?: () => void;
 }
 
+/** Gera o slug da categoria: minúsculas, sem acento, só letras/números separados por hífen ("Anéis Promo" -> "aneis-promo"). */
 const slugify = (s: string) =>
   s
     .toLowerCase()
@@ -31,6 +40,7 @@ const slugify = (s: string) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '');
 
+/** Diálogo de gerenciamento das categorias da loja. */
 export default function CategoriasManagerDialog({ open, onOpenChange, onChanged }: Props) {
   const { toast } = useToast();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -39,6 +49,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
 
+  // ===== Seção: Carregar categorias e contagem de produtos =====
   const load = async () => {
     setLoading(true);
     try {
@@ -52,6 +63,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
       const ids = (data || []).map((c: any) => c.id);
       let counts: Record<string, number> = {};
       if (ids.length) {
+        // ATENÇÃO: esta consulta não tem limite/paginação; com mais de 1000 produtos o Supabase corta o resultado e a contagem fica menor que a real.
         const { data: prods } = await (supabaseTenant as any)
           .from('products')
           .select('category_id')
@@ -70,10 +82,13 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
     }
   };
 
+  // Recarrega sempre que o diálogo é aberto
   useEffect(() => {
     if (open) load();
   }, [open]);
 
+  // ===== Seção: Ações (criar, ativar/desativar, excluir) =====
+  /** Cria a categoria com o nome digitado (slug gerado automaticamente) na loja atual. */
   const handleCreate = async () => {
     const name = newName.trim();
     if (!name) return;
@@ -95,6 +110,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
     }
   };
 
+  /** Liga/desliga a categoria. */
   const handleToggle = async (cat: Categoria) => {
     try {
       const { error } = await (supabaseTenant as any)
@@ -109,6 +125,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
     }
   };
 
+  /** Pergunta confirmação e exclui a categoria. */
   const handleDelete = async (cat: Categoria) => {
     const ok = await confirm({
       description: `Excluir categoria "${cat.name}"? Os produtos vinculados ficarão sem categoria.`,
@@ -130,6 +147,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -144,6 +162,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
             </DialogDescription>
           </DialogHeader>
 
+          {/* Campo para criar nova categoria */}
           <div className="flex gap-2 py-2">
             <Input
               placeholder="Nova categoria (ex: Anéis)"
@@ -159,6 +178,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
             </Button>
           </div>
 
+          {/* Lista: carregando, vazia ou tabela de categorias */}
           <div className="flex-1 overflow-y-auto">
             {loading ? (
               <div className="flex items-center justify-center py-8">
@@ -199,6 +219,7 @@ export default function CategoriasManagerDialog({ open, onOpenChange, onChanged 
           </div>
         </DialogContent>
       </Dialog>
+      {/* Diálogo de confirmação usado na exclusão */}
       {confirmDialogElement}
     </>
   );

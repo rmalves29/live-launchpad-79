@@ -1,14 +1,38 @@
+/**
+ * zapi-proxy — "ponte" entre as telas do painel e a API do WhatsApp da loja (uazapi ou Z-API).
+ *
+ * Quem chama: telas do painel (Conexão Z-API, SendFlow, Cobrança, Sorteio, Relatórios, gerenciador de grupos)
+ *   e o hook useBackendSendFlow. O corpo traz "action" + tenant_id e, conforme a ação, phone, message,
+ *   mediaUrl, caption, tagId e buttonActions.
+ *
+ * Ações aceitas: status, qr-code/get_qr, disconnect/stop, restart, send-text, send-image, send-document,
+ *   send-button-actions, send-group, send-group-image, list-groups, group-metadata, list-tags, add-tag, profile-picture.
+ *
+ * Como funciona:
+ *   1. Confere se quem chama pode mexer nessa loja (authorizeTenantCaller).
+ *   2. Lê a integração ativa em integration_whatsapp.
+ *   3. Se o provedor for uazapi, resolve tudo no bloco da uazapi e já responde.
+ *   4. Se for Z-API, monta o endereço da ação, chama a Z-API (timeout de 30 s) e ajusta a resposta para o painel.
+ *   Para ações de leitura (status, grupos, etiquetas) nunca devolve erro 4xx quando o WhatsApp não está
+ *   configurado/conectado: devolve um formato "vazio" para a tela não quebrar.
+ *
+ * Tabela: integration_whatsapp (lê credenciais; grava o número conectado e a hora da última checagem).
+ * Observação: aqui NÃO há pausa anti-bloqueio — é envio direto pedido pelo painel.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS para o navegador conseguir chamar a função.
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// Endereço base da API da Z-API.
 const ZAPI_BASE_URL = "https://api.z-api.io";
 
+// Lê a resposta como JSON; se não for JSON, devolve o texto (até 300 caracteres) no campo raw.
 async function readJsonOrText(res: Response): Promise<any> {
   const text = await res.text();
   if (!text) return null;
@@ -19,6 +43,8 @@ async function readJsonOrText(res: Response): Promise<any> {
   }
 }
 
+// Baixa uma mídia por URL e converte para base64 (com tipo e nome de arquivo).
+// ATENÇÃO: esta função não é usada em nenhum lugar deste arquivo (código morto).
 async function loadMediaPayload(mediaUrl: string, fallbackFileName: string): Promise<{ media: string; mimetype: string; fileName: string }> {
   if (!/^https?:\/\//i.test(mediaUrl)) {
     return { media: mediaUrl, mimetype: "image/jpeg", fileName: fallbackFileName };
@@ -37,6 +63,7 @@ async function loadMediaPayload(mediaUrl: string, fallbackFileName: string): Pro
   return { media: btoa(binary), mimetype: contentType, fileName: fallbackFileName.replace(/\.[a-z0-9]+$/i, "") + "." + extension };
 }
 
+// ===== Seção: Entrada, permissão e credenciais =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -61,6 +88,7 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Só deixa seguir se quem chama tem acesso a essa loja (ou é chamada interna com chave de serviço).
     const guard = await authorizeTenantCaller(req, supabase, tenant_id);
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
@@ -80,6 +108,8 @@ serve(async (req) => {
       );
     }
 
+    // Monta a resposta para quando o WhatsApp não está configurado: para status/grupos/etiquetas devolve
+    // um formato "vazio" (sem erro), para as demais ações devolve uma mensagem de erro.
     const notConfiguredPayload = (reason: string) => {
       // For UI stability: do not return 4xx for read/status-like actions when WhatsApp isn't configured.
       // This prevents pages that auto-fetch groups/status from crashing or showing disruptive errors.
@@ -105,6 +135,7 @@ serve(async (req) => {
       };
     };
 
+    // Sem integração ativa: responde 200 com o formato "não configurado".
     if (!integration) {
       const payload = notConfiguredPayload(
         "Configure as credenciais Z-API nas configurações"
@@ -115,6 +146,7 @@ serve(async (req) => {
       });
     }
 
+    // ===== Seção: Provedor uazapi (cada ação chama a uazapi e já responde) =====
     if (integration.provider === "uazapi") {
       const uazUrl = (integration.uazapi_url || "").replace(/\/+$/, "");
       const uazTok = integration.uazapi_token || "";
@@ -123,6 +155,7 @@ serve(async (req) => {
       }
       const uazH: Record<string, string> = { "Content-Type": "application/json", "token": uazTok };
 
+      // Status da conexão e número conectado.
       if (action === "status") {
         try {
           const res = await fetch(`${uazUrl}/instance/status`, { method: "GET", headers: uazH });
@@ -138,6 +171,7 @@ serve(async (req) => {
         }
       }
 
+      // Lista os grupos, padroniza os campos e ordena do mais recente para o mais antigo.
       if (action === "list-groups") {
         try {
           const res = await fetch(`${uazUrl}/group/list`, { method: "GET", headers: uazH });
@@ -156,6 +190,7 @@ serve(async (req) => {
         }
       }
 
+      // Desconectar o WhatsApp.
       if (action === "disconnect" || action === "stop") {
         try {
           await fetch(`${uazUrl}/instance/disconnect`, { method: "POST", headers: uazH });
@@ -165,6 +200,7 @@ serve(async (req) => {
         }
       }
 
+      // Enviar texto (contato ou grupo).
       if (action === "send-text" || action === "send-group") {
         try {
           const resp = await fetch(`${uazUrl}/send/text`, { method: "POST", headers: uazH, body: JSON.stringify({ number: phone, text: message }) });
@@ -175,6 +211,7 @@ serve(async (req) => {
         }
       }
 
+      // Enviar imagem com legenda (contato ou grupo).
       if (action === "send-image" || action === "send-group-image") {
         try {
           const resp = await fetch(`${uazUrl}/send/media`, { method: "POST", headers: uazH, body: JSON.stringify({ number: phone, type: "image", file: mediaUrl, text: caption || "" }) });
@@ -185,6 +222,7 @@ serve(async (req) => {
         }
       }
 
+      // Botões não são enviados na uazapi: manda o texto com o link do primeiro botão no final.
       if (action === "send-button-actions") {
         try {
           const linkUrl = Array.isArray(buttonActions) && buttonActions[0]?.url ? buttonActions[0].url : "";
@@ -196,6 +234,7 @@ serve(async (req) => {
         }
       }
 
+      // Dados do grupo (nome, participantes...).
       if (action === "group-metadata") {
         try {
           const resp = await fetch(`${uazUrl}/group/info`, { method: "POST", headers: uazH, body: JSON.stringify({ groupjid: phone }) });
@@ -219,6 +258,7 @@ serve(async (req) => {
         }
       }
 
+      // Gera o QR Code (ou código de pareamento) para conectar o WhatsApp.
       if (action === "qr-code" || action === "get_qr") {
         try {
           const resp = await fetch(`${uazUrl}/instance/connect`, { method: "POST", headers: uazH, body: JSON.stringify({}) });
@@ -231,6 +271,7 @@ serve(async (req) => {
         }
       }
 
+      // Reiniciar: desconecta e conecta de novo.
       if (action === "restart") {
         try {
           await fetch(`${uazUrl}/instance/disconnect`, { method: "POST", headers: uazH });
@@ -241,6 +282,7 @@ serve(async (req) => {
         }
       }
 
+      // Enviar documento (nome fixo "documento.pdf").
       if (action === "send-document") {
         try {
           const resp = await fetch(`${uazUrl}/send/media`, { method: "POST", headers: uazH, body: JSON.stringify({ number: phone, type: "document", file: mediaUrl, docName: "documento.pdf" }) });
@@ -251,6 +293,7 @@ serve(async (req) => {
         }
       }
 
+      // Etiquetas não são suportadas pela uazapi neste proxy.
       if (action === "list-tags") {
         return new Response(JSON.stringify([]), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
@@ -258,10 +301,12 @@ serve(async (req) => {
         return new Response(JSON.stringify({ success: false, error: "Tags não suportadas na uazapi via proxy" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
 
+      // Qualquer outra ação não é suportada na uazapi.
       const payload = notConfiguredPayload("Ação não suportada para uazapi via zapi-proxy");
       return new Response(JSON.stringify(payload), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // ===== Seção: Provedor Z-API — escolha do endereço de cada ação =====
     if (integration.provider !== "zapi") {
       const payload = notConfiguredPayload("Esta integração não está configurada para Z-API");
       return new Response(JSON.stringify(payload), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -277,11 +322,13 @@ serve(async (req) => {
       });
     }
 
+    // Endereço base da instância da loja na Z-API.
     const instanceId = integration.zapi_instance_id;
     const token = integration.zapi_token;
     const clientToken = integration.zapi_client_token;
     const baseUrl = `${ZAPI_BASE_URL}/instances/${instanceId}/token/${token}`;
 
+    // Cada ação define o endereço (endpoint), o método HTTP e o corpo a enviar.
     let endpoint = "";
     let method = "GET";
     let body: any = null;
@@ -355,6 +402,8 @@ serve(async (req) => {
         break;
 
 
+      // Lista de grupos: busca página por página (100 por página, no máximo 50 páginas) e já responde aqui,
+      // ordenada pela última mensagem (mais recente primeiro).
       case "list-groups": {
         // Fetch ALL groups using pagination - Z-API requires iterating through pages
         const allGroups: any[] = [];
@@ -484,6 +533,7 @@ serve(async (req) => {
         );
     }
 
+    // ===== Seção: Chamada à Z-API =====
     const targetUrl = `${baseUrl}${endpoint}`;
     console.log(`[zapi-proxy] Calling: ${method} ${targetUrl}`);
 
@@ -496,6 +546,7 @@ serve(async (req) => {
       headers["Client-Token"] = clientToken;
     }
 
+    // O corpo só é enviado em requisições POST.
     const fetchOptions: RequestInit = {
       method,
       headers,
@@ -505,6 +556,7 @@ serve(async (req) => {
       fetchOptions.body = JSON.stringify(body);
     }
 
+    // Cancela a chamada se a Z-API demorar mais de 30 segundos.
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
     fetchOptions.signal = controller.signal;
@@ -516,6 +568,7 @@ serve(async (req) => {
     } catch (fetchError: any) {
       clearTimeout(timeoutId);
       
+      // Falha de rede: 504 se estourou o tempo, 503 se não conseguiu conectar.
       if (fetchError.name === 'AbortError') {
         return new Response(
           JSON.stringify({ 
@@ -536,9 +589,11 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Tratamento da resposta da Z-API =====
     const contentType = response.headers.get("content-type") || "";
     console.log(`[zapi-proxy] Response status: ${response.status}`);
 
+    // QR Code: a Z-API pode devolver a imagem pura ou um JSON com a imagem em base64; ambos viram base64 para a tela.
     // Handle QR code response
     if (action === "qr-code" || action === "get_qr") {
       // If response is binary image
@@ -606,6 +661,7 @@ serve(async (req) => {
       }
     }
 
+    // Demais ações: a resposta precisa ser JSON.
     // Parse JSON response for other actions
     let data;
     try {
@@ -664,6 +720,7 @@ serve(async (req) => {
       );
     }
 
+    // Status: considera conectado se o WhatsApp ou o celular estiver conectado e descobre o número emparelhado.
     // Map Z-API status to our format
     if (action === "status") {
       const isConnected = data.connected === true || data.smartphoneConnected === true;
@@ -685,6 +742,7 @@ serve(async (req) => {
         }
       }
 
+      // Guarda o número conectado e a hora da checagem na integração da loja.
       if (isConnected && phoneConnected) {
         await supabase
           .from("integration_whatsapp")
@@ -728,6 +786,7 @@ serve(async (req) => {
       );
     }
 
+    // Demais ações: devolve o que a Z-API respondeu, com o mesmo código de status em caso de erro.
     return new Response(
       JSON.stringify(data),
       {

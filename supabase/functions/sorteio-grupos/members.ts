@@ -1,8 +1,11 @@
 // Leitura pura dos participantes de um grupo (UazAPI ou Z-API) para o sorteio. Testável sem rede.
+// Usado pela edge function sorteio-grupos (index.ts); testado em members_test.ts. Não acessa banco nem WhatsApp.
 // deno-lint-ignore-file no-explicit-any
 
+/** Um participante do grupo: telefone (com 55), nome mostrado no WhatsApp e se é administrador. */
 export type Member = { phone: string; name: string; admin: boolean };
 
+/** Normaliza o telefone: tira o "@..." do WhatsApp, deixa só números e põe 55 quando vier com DDD + número. */
 export const normPhone = (raw?: unknown): string => {
   const d = String(raw ?? "").split("@")[0].split(":")[0].replace(/\D/g, "");
   if (!d) return "";
@@ -22,17 +25,20 @@ export function participantPhone(p: any): string {
   return "";
 }
 
+/** Diz se o participante é admin ou superadmin (aceita os campos da UazAPI e da Z-API). */
 export function participantIsAdmin(p: any): boolean {
   if (!p || typeof p !== "object") return false;
   return !!(p.IsAdmin || p.IsSuperAdmin || p.isAdmin || p.isSuperAdmin || p.admin === "admin" || p.admin === "superadmin");
 }
 
+/** Nome do participante no WhatsApp (o primeiro campo de nome que existir), até 80 letras. */
 export function participantName(p: any): string {
   if (!p || typeof p !== "object") return "";
   const n = p.DisplayName ?? p.displayName ?? p.PushName ?? p.pushName ?? p.name ?? p.Name ?? p.short ?? "";
   return String(n || "").trim().slice(0, 80);
 }
 
+/** Converte a lista crua do provedor em participantes; conta à parte quem veio sem número (só LID). */
 export function toMembers(raw: unknown[]): { members: Member[]; semNumero: number } {
   const members: Member[] = [];
   let semNumero = 0;
@@ -75,6 +81,7 @@ export function secureIndex(n: number): number {
   }
 }
 
+/** Sorteia "count" ganhadores diferentes (sem repetir), no máximo o total da lista. */
 export function drawWinners<T>(pool: T[], count: number): T[] {
   const copy = pool.slice();
   const out: T[] = [];
@@ -83,6 +90,7 @@ export function drawWinners<T>(pool: T[], count: number): T[] {
   return out;
 }
 
+/** Tipos de evento que contam como entrada no grupo e como saída do grupo. */
 const isJoin = (t: string) => /^(join|add|entr|promote|demote)/i.test(t || "");
 const isLeave = (t: string) => /^(leave|remove|left|sai|exit)/i.test(t || "");
 

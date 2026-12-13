@@ -1,3 +1,10 @@
+/**
+ * ViewOrderDialog — janela "Detalhes do Pedido" da área interna da loja.
+ * Quem usa: src/pages/pedidos/Index.tsx, src/pages/sorteio/EventRaffles.tsx e src/pages/loja-live/LiveOrdersManager.tsx.
+ * Mostra cliente, resumo, cupom/presente, frete, produtos e observações; imprime o romaneio térmico (ThermalReceipt).
+ * Banco: lê `coupons` e `gifts`, grava em `orders` (cupom/presente) e em `coupons.used_count`.
+ * Edge Function `sync-address-bling`: reenvia o endereço do pedido para o Bling.
+ */
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Card, CardContent } from '@/components/ui/card';
@@ -14,6 +21,7 @@ import { Loader2, MapPin, Printer, Percent, Gift, X } from 'lucide-react';
 import { printThermalReceipt } from '@/components/ThermalReceipt';
 import { formatPaymentMethodWithInstallments } from '@/lib/payment-method-utils';
 
+/** Pedido como chega das telas que abrem esta janela (com cliente e itens do carrinho). */
 interface Order {
   id: number;
   tenant_order_number?: number;
@@ -61,6 +69,7 @@ interface Order {
   }[];
 }
 
+/** Props: aberta/fechada, pedido mostrado e aviso para a tela recarregar depois de mudar o pedido. */
 interface ViewOrderDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -68,6 +77,7 @@ interface ViewOrderDialogProps {
   onOrderUpdated?: () => void;
 }
 
+/** Janela de detalhes do pedido. */
 export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: ViewOrderDialogProps) => {
   const { toast } = useToast();
   const [syncingAddress, setSyncingAddress] = useState(false);
@@ -76,14 +86,21 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
 
   if (!order) return null;
 
+  // O pedido já tem cupom com desconto? Já tem presente?
   const hasAppliedCoupon = !!(order.coupon_code && order.coupon_discount && order.coupon_discount > 0);
   const hasAppliedGift = !!order.gift_name;
 
+  // ===== Seção: Cupom e presente =====
+  /**
+   * Aplica um código ao pedido: primeiro procura um CUPOM (não vale cupom só da live); se não achar,
+   * procura um PRESENTE pelo nome. Cupom muda o total do pedido; presente só anota no pedido.
+   */
   const applyCouponToOrder = async () => {
     if (!couponInput.trim() || !order.tenant_id) return;
     setLoadingCoupon(true);
     try {
       const codeToSearch = couponInput.toUpperCase().trim();
+      // Subtotal só dos produtos (sem frete).
       const productsSubtotal = order.cart_items?.reduce((sum, item) => sum + item.qty * item.unit_price, 0) || 0;
 
       // Buscar cupom
@@ -96,6 +113,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
         .neq('channel', 'live')
         .maybeSingle();
 
+      // Cupom achado: confere validade e limite de uso.
       if (coupon) {
         if (coupon.expires_at && new Date(coupon.expires_at) < new Date()) {
           toast({ title: 'Cupom Expirado', description: 'Este cupom já expirou', variant: 'destructive' });
@@ -106,6 +124,8 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
           return;
         }
 
+        // Calcula o desconto conforme o tipo: progressivo (faixa de valor), porcentagem ou valor fixo (até o subtotal).
+        // ATENÇÃO: este desconto é calculado no navegador e grava o total do pedido direto; o AGENTS.md diz que dinheiro só é calculado no servidor (_shared/regras-pedido.ts).
         let discount = 0;
         if (coupon.discount_type === 'progressive') {
           const tiers = coupon.progressive_tiers as Array<{min_value: number, max_value: number | null, discount: number}>;
@@ -117,9 +137,11 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
           discount = Math.min(coupon.discount_value, productsSubtotal);
         }
 
+        // Novo total = produtos com desconto + frete atual (frete = total do pedido menos produtos).
         const currentFreight = Math.max(0, order.total_amount - productsSubtotal);
         const newTotal = Math.max(0, productsSubtotal - discount) + currentFreight;
 
+        // Anota o desconto na observação do pedido (linha "[COUPON_DISCOUNT]"), trocando a anterior.
         let newObs = order.observation || '';
         newObs = newObs.replace(/\[COUPON_DISCOUNT\][^\n]*/g, '').trim();
         newObs += `\n[COUPON_DISCOUNT] R$ ${discount.toFixed(2)}`;
@@ -136,6 +158,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
 
         if (error) throw error;
 
+        // Soma 1 no contador de uso do cupom.
         await supabase.from('coupons').update({ used_count: coupon.used_count + 1 }).eq('id', coupon.id);
 
         toast({ title: 'Cupom Aplicado!', description: `Desconto de ${formatCurrency(discount)} aplicado ao pedido` });
@@ -144,6 +167,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
         return;
       }
 
+      // Não é cupom: procura um presente ativo com esse nome (ignorando espaços).
       // Buscar brinde
       const { data: gifts } = await supabase
         .from('gifts')
@@ -157,6 +181,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
         g.name.toUpperCase() === codeToSearch
       );
 
+      // Presente achado: confere o valor mínimo de compra e anota no pedido (linha "[BRINDE]" na observação).
       if (gift) {
         if (productsSubtotal < gift.minimum_purchase_amount) {
           toast({
@@ -196,6 +221,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
     }
   };
 
+  /** Remove cupom e presente do pedido; se havia cupom, devolve o total sem o desconto. */
   const removeCouponFromOrder = async () => {
     if (!order.tenant_id) return;
     setLoadingCoupon(true);
@@ -231,11 +257,14 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
     }
   };
 
+  // ===== Seção: Endereço e sincronização com o Bling =====
   // Mostrar botão de sincronização de endereço sempre que o pedido tiver endereço preenchido
   // (independente de já ter sido sincronizado com o Bling)
   const hasAddress = !!(order.customer?.street || order.customer?.cep || (order as any).customer_street || (order as any).customer_cep);
+  // Apesar do nome, basta o pedido ter endereço para o botão do Bling aparecer.
   const hasBlingIntegration = !!(order.bling_order_id || order.customer?.bling_contact_id || hasAddress);
 
+  /** Manda o endereço do pedido para o Bling (Edge Function sync-address-bling, forçando a atualização). */
   const syncAddressWithBling = async () => {
     if (!order.tenant_id) {
       toast({ title: 'Erro', description: 'Tenant não identificado', variant: 'destructive' });
@@ -271,6 +300,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
     }
   };
 
+  // ===== Seção: Dados calculados para mostrar =====
   // Ignora nomes inválidos (CEP/telefone salvos por engano no campo nome)
   const isInvalidName = (n?: string | null) => !n || !n.trim() || /^[\d\s\-.\/()+]+$/.test(n.trim());
   const customerName = !isInvalidName(order.customer?.name)
@@ -294,11 +324,13 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
 
   const totalItems = order.cart_items?.reduce((sum, item) => sum + item.qty, 0) || 0;
 
+  // ATENÇÃO: com cupom aplicado o total já vem com desconto, então este "frete" (total − produtos) sai menor que o real (e o "Valor total" do resumo também).
   // Calculate freight as total_amount minus products subtotal
   const productsSubtotal = order.cart_items?.reduce((sum, item) => sum + item.qty * item.unit_price, 0) || 0;
   const freteValueRaw = order.total_amount - productsSubtotal;
   const freteValue = freteValueRaw > 0 ? freteValueRaw : 0;
 
+  /** Lê a opção de frete escrita na observação do pedido (formato novo "[FRETE] ..." ou antigo "Frete: ..."). */
   // Parse shipping info from observation field (supports both formats)
   const parseShippingInfo = (obs: string | undefined) => {
     if (!obs) return null;
@@ -311,6 +343,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
     return null;
   };
 
+  // Texto da opção de frete; sem registro, mas com valor, avisa que foi calculado pelo total.
   const shippingOption = parseShippingInfo(order.observation);
   const shippingOptionLabel = shippingOption
     ? shippingOption
@@ -327,6 +360,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
               <DialogTitle>Detalhes do Pedido #{order.tenant_order_number || order.id}</DialogTitle>
               <DialogDescription>Visualize todos os produtos e informações do pedido.</DialogDescription>
             </div>
+            {/* Botão de imprimir o romaneio térmico */}
             <Button
               size="sm"
               variant="outline"
@@ -359,6 +393,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
                 <div className="md:col-span-2">
                   <strong>Endereço:</strong> {customerAddress}
                 </div>
+                {/* Botão "Atualizar Endereço no Bling" */}
                 {hasBlingIntegration && (
                   <div className="md:col-span-2">
                     <Button
@@ -410,6 +445,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
                         </span>
                       </div>
                     )}
+                    {/* Status: "Pagar na retirada" ainda não pago aparece como "Pago" em amarelo/vermelho */}
                     <div>
                       <strong>Status:</strong>
                       {!order.is_paid && order.payment_method === 'pay_on_pickup' ? (
@@ -451,6 +487,7 @@ export const ViewOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: V
                 Cupom de Desconto / Presente
               </h3>
 
+              {/* Cupom/presente aplicado (com botão Remover se o pedido não está pago) ou campo para aplicar um código */}
               {(hasAppliedCoupon || hasAppliedGift) ? (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between p-3 bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800 rounded-lg">

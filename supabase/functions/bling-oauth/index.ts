@@ -1,9 +1,18 @@
+/**
+ * Edge Function: bling-oauth
+ * Cuida da conexão (OAuth2) entre a loja e o Bling. A ação vem no endereço (parâmetro "action") e o tenant_id no corpo.
+ * Ações: app_info (o app único do Cartzy está liberado?), authorize_cartzy (link de conexão pelo app do Cartzy),
+ *        authorize (link de conexão pelo app próprio da loja), status (situação do token) e refresh (renovar o token).
+ * Quem chama: a tela de integração Bling no painel da loja. O retorno do Bling cai na função bling-oauth-callback.
+ * Banco: integration_bling (credenciais e tokens) e provider_oauth_states (código "state" temporário do app do Cartzy).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { blingAppCreds, cartzyAppAllowedFor, cartzyBlingApp } from "../_shared/bling-app.ts";
 import { randomCode } from "../_shared/provider-oauth.ts";
 
+/** Cabeçalhos CORS para a função poder ser chamada pelo navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -13,16 +22,19 @@ const corsHeaders = {
 const BLING_AUTH_URL = "https://www.bling.com.br/Api/v3/oauth/authorize";
 const BLING_TOKEN_URL = "https://api.bling.com.br/Api/v3/oauth/token";
 
+// ===== Seção: Ponto de entrada HTTP =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Cliente do banco com a chave de serviço
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Lê a ação do endereço e o corpo da requisição
     const url = new URL(req.url);
     const action = url.searchParams.get("action");
     const reqBody = await req.json().catch(() => ({}));
@@ -32,6 +44,7 @@ serve(async (req) => {
     }
     const guard = await authorizeTenantCaller(req, supabase, String(reqBody.tenant_id));
     if (!guard.ok) return guardResponse(guard, corsHeaders);
+    // Atalho para responder em JSON com os cabeçalhos CORS
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
     // Ação: o aplicativo único do Cartzy está configurado? (mostra o botão "Conectar com Bling")
@@ -39,10 +52,12 @@ serve(async (req) => {
       return json({ cartzy_app_available: cartzyAppAllowedFor(reqBody.tenant_id) });
     }
 
+    // ===== Seção: Ação authorize_cartzy (app único do Cartzy) =====
     // Ação: conexão com um clique pelo aplicativo do Cartzy (a loja só entra com o login dela e aprova)
     if (action === "authorize_cartzy") {
       const app = cartzyBlingApp();
       if (!app || !cartzyAppAllowedFor(reqBody.tenant_id)) return json({ error: "Conexão com um clique ainda não liberada. Use a opção com aplicativo próprio." }, 400);
+      // Gera um código "state" aleatório, apaga os vencidos há mais de 1 dia e grava o novo com validade de 10 minutos
       const state = randomCode();
       await supabase.from("provider_oauth_states").delete().lt("expires_at", new Date(Date.now() - 86_400_000).toISOString());
       const { error: stErr } = await supabase.from("provider_oauth_states").insert({
@@ -53,6 +68,7 @@ serve(async (req) => {
         console.error("[bling-oauth] state:", stErr.message);
         return json({ error: "Não foi possível iniciar a conexão" }, 500);
       }
+      // Monta o link de autorização do Bling apontando o retorno para bling-oauth-callback
       const params = new URLSearchParams({
         response_type: "code", client_id: app.client_id,
         redirect_uri: `${supabaseUrl}/functions/v1/bling-oauth-callback`, state,
@@ -60,6 +76,7 @@ serve(async (req) => {
       return json({ authorization_url: `${BLING_AUTH_URL}?${params.toString()}` });
     }
 
+    // ===== Seção: Ação authorize (app próprio da loja) =====
     // Ação: Iniciar OAuth - gera a URL de autorização (aplicativo próprio da loja)
     if (action === "authorize") {
       const { tenant_id } = reqBody;
@@ -121,6 +138,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Ação status (situação do token) =====
     // Ação: Verificar status do token
     if (action === "status") {
       const { tenant_id } = reqBody;
@@ -148,6 +166,7 @@ serve(async (req) => {
         );
       }
 
+      // Considera autorizado quando há os dois tokens; vencido quando a data de expiração já passou (ou não existe)
       const hasValidToken = !!(integration.access_token && integration.refresh_token);
       const isExpired = integration.token_expires_at 
         ? new Date(integration.token_expires_at) < new Date() 
@@ -166,6 +185,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Ação refresh (renovar o token manualmente) =====
     // Ação: Refresh token
     if (action === "refresh") {
       const { tenant_id } = reqBody;
@@ -252,6 +272,7 @@ serve(async (req) => {
       );
     }
 
+    // Nenhuma ação conhecida foi pedida
     return new Response(
       JSON.stringify({ error: "Ação não reconhecida. Use: authorize, status, refresh" }),
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }

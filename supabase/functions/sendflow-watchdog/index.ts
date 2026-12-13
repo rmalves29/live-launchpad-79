@@ -1,6 +1,17 @@
+/**
+ * sendflow-watchdog — "vigia" do SendFlow: destrava envios que pararam no meio.
+ *
+ * Quem chama: agendamento automático (pg_cron); a chamada não aparece no código deste repositório.
+ * O que faz: procura jobs "running" em sending_jobs sem atualização há mais de 10 min (STALL_MINUTES):
+ *   - se não sobrou tarefa "pending" em sendflow_tasks -> marca o job como "completed";
+ *   - se sobrou -> devolve tarefas presas para "pending" e chama sendflow-process de novo para continuar.
+ * Tabelas: sending_jobs, sendflow_tasks. Responde { success, checked, revived, finished } (sempre HTTP 200).
+ * Fluxo completo do SendFlow: veja o cabeçalho de supabase/functions/sendflow-process/index.ts.
+ */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// Cabeçalhos CORS para a função poder ser chamada pelo navegador.
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -9,6 +20,7 @@ const corsHeaders = {
 // Jobs 'running' sem atualização há mais de STALL_MINUTES são reencadeados
 const STALL_MINUTES = 10;
 
+/** Entrada HTTP: verifica os jobs parados e reanima ou finaliza cada um. */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -17,6 +29,7 @@ Deno.serve(async (req) => {
   const supabase = createClient(supabaseUrl, supabaseKey);
 
   try {
+    // Corte de tempo: jobs "running" que não atualizam desde (agora - 10 min).
     const cutoff = new Date(Date.now() - STALL_MINUTES * 60_000).toISOString();
 
     const { data: jobs, error } = await supabase
@@ -30,14 +43,17 @@ Deno.serve(async (req) => {
     const revived: string[] = [];
     const finished: string[] = [];
 
+    // Para cada job parado: finaliza (sem pendências) ou reanima (com pendências).
     for (const job of jobs || []) {
       // Ainda há tarefas pendentes?
+      // ATENÇÃO: conta só tarefas "pending"; uma tarefa presa em "running" (status que o sendflow-process usa) não entra na conta e o job pode ser dado como concluído sem enviá-la.
       const { count: pending } = await supabase
         .from("sendflow_tasks")
         .select("*", { count: "exact", head: true })
         .eq("job_id", job.id)
         .eq("status", "pending");
 
+      // Nada pendente: marca o job como concluído.
       if (!pending || pending === 0) {
         await supabase
           .from("sending_jobs")
@@ -52,6 +68,7 @@ Deno.serve(async (req) => {
         continue;
       }
 
+      // ATENÇÃO: o sendflow-process marca tarefas como "running", não "processing"; este filtro provavelmente nunca acha nada (o sendflow-process já reprocessa as "running" sozinho).
       // Destrava tarefas presas em 'processing' há muito tempo
       await supabase
         .from("sendflow_tasks")
@@ -66,6 +83,7 @@ Deno.serve(async (req) => {
         .update({ updated_at: new Date().toISOString() })
         .eq("id", job.id);
 
+      // Chama o motor (sendflow-process) de novo para continuar a fila deste job.
       try {
         const resp = await fetch(`${supabaseUrl}/functions/v1/sendflow-process`, {
           method: "POST",

@@ -1,3 +1,11 @@
+/**
+ * Comunicados — Tela do super admin para criar avisos que aparecem para as lojas dentro do sistema.
+ *
+ * Quem usa: rota "/admin/comunicados" do App.tsx (RequireAuth).
+ * O que faz: lista, cria, edita, liga/desliga e exclui comunicados (tabela "announcements") do tipo
+ * texto, imagem (URL) ou vídeo do YouTube, com data de início/fim opcional. Também mostra um relatório
+ * de quem viu cada comunicado e por quanto tempo (tabela "announcement_views"), agrupado por empresa.
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -13,6 +21,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
 
+/** Um comunicado (linha da tabela "announcements"). */
 type Announcement = {
   id: string;
   title: string;
@@ -26,6 +35,7 @@ type Announcement = {
   created_at: string;
 };
 
+/** Valores iniciais do formulário de novo comunicado. */
 const empty: Partial<Announcement> = {
   title: '',
   body: '',
@@ -37,6 +47,7 @@ const empty: Partial<Announcement> = {
   ends_at: null,
 };
 
+/** Uma visualização registrada de um comunicado (linha de "announcement_views"). */
 type ViewRow = {
   tenant_id: string | null;
   tenant_name: string | null;
@@ -45,13 +56,16 @@ type ViewRow = {
   last_viewed_at: string;
 };
 
+/** Converte segundos em texto "Xmin YYs". */
 function formatDuration(seconds: number) {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${m}min ${String(s).padStart(2, '0')}s`;
 }
 
+/** Página de gestão dos comunicados. */
 export default function Comunicados() {
+  // ===== Seção: Estado da página =====
   const [items, setItems] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
@@ -61,6 +75,8 @@ export default function Comunicados() {
   const [reportRows, setReportRows] = useState<ViewRow[]>([]);
   const [reportLoading, setReportLoading] = useState(false);
 
+  // ===== Seção: Relatório de visualizações =====
+  /** Abre o relatório de um comunicado e busca as visualizações (maior tempo assistido primeiro). */
   const openReport = async (a: Announcement) => {
     setReportFor(a);
     setReportLoading(true);
@@ -75,6 +91,7 @@ export default function Comunicados() {
     setReportLoading(false);
   };
 
+  // Agrupa as visualizações por empresa: soma o tempo, conta usuários e guarda a última visualização
   const reportByTenant = (() => {
     const map = new Map<string, { name: string; seconds: number; viewers: number; last: string }>();
     for (const r of reportRows) {
@@ -89,6 +106,8 @@ export default function Comunicados() {
   })();
 
 
+  // ===== Seção: Lista e ações (carregar, salvar, excluir, ativar) =====
+  /** Busca todos os comunicados, do mais novo para o mais antigo. */
   const load = async () => {
     setLoading(true);
     const { data, error } = await supabase
@@ -102,9 +121,14 @@ export default function Comunicados() {
 
   useEffect(() => { load(); }, []);
 
+  // Abre o formulário vazio (novo) ou preenchido (edição)
   const openNew = () => { setForm(empty); setOpen(true); };
   const openEdit = (a: Announcement) => { setForm(a); setOpen(true); };
 
+  /**
+   * Valida e salva o comunicado. Só grava a URL do campo que combina com o tipo escolhido.
+   * Se tiver id atualiza; senão insere com o usuário logado em "created_by".
+   */
   const save = async () => {
     if (!form.title?.trim()) return toast.error('Título obrigatório');
     if (form.type === 'image' && !form.media_url) return toast.error('URL da imagem obrigatória');
@@ -135,6 +159,7 @@ export default function Comunicados() {
     load();
   };
 
+  /** Exclui um comunicado depois de confirmar no navegador. */
   const remove = async (id: string) => {
     if (!confirm('Excluir este comunicado?')) return;
     const { error } = await supabase.from('announcements').delete().eq('id', id);
@@ -143,6 +168,7 @@ export default function Comunicados() {
     load();
   };
 
+  /** Liga/desliga o comunicado sem abrir o formulário. */
   const toggleActive = async (a: Announcement) => {
     const { error } = await supabase.from('announcements').update({ is_active: !a.is_active }).eq('id', a.id);
     if (error) return toast.error(error.message);
@@ -159,6 +185,7 @@ export default function Comunicados() {
         <Button onClick={openNew}><Plus className="w-4 h-4 mr-1" /> Novo comunicado</Button>
       </div>
 
+      {/* Lista de comunicados com botões de ativar, relatório, editar e excluir */}
       {loading ? (
         <p className="text-muted-foreground">Carregando...</p>
       ) : items.length === 0 ? (
@@ -188,6 +215,7 @@ export default function Comunicados() {
         </div>
       )}
 
+      {/* Formulário de criar/editar comunicado */}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>{form.id ? 'Editar comunicado' : 'Novo comunicado'}</DialogTitle></DialogHeader>
@@ -223,6 +251,8 @@ export default function Comunicados() {
                 <Input value={form.youtube_url || ''} onChange={(e) => setForm({ ...form, youtube_url: e.target.value })} placeholder="https://youtube.com/watch?v=..." />
               </div>
             )}
+            {/* Período opcional em que o comunicado fica visível */}
+            {/* ATENÇÃO: o valor salvo é ISO em UTC e é mostrado com slice(0, 16) no campo local; ao reeditar a hora aparece deslocada (ex.: +3h) */}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Início (opcional)</Label>
@@ -245,6 +275,7 @@ export default function Comunicados() {
         </DialogContent>
       </Dialog>
 
+      {/* Janela do relatório de visualizações por empresa */}
       <Dialog open={!!reportFor} onOpenChange={(o) => { if (!o) setReportFor(null); }}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>Relatório · {reportFor?.title}</DialogTitle></DialogHeader>

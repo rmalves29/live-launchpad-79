@@ -1,18 +1,25 @@
 // Olist ERP (API v3): credenciais, login (OAuth 2), status, renovação manual e desconexão.
 // Todas as ações exigem usuário da empresa (ou super admin). Segredos nunca voltam para o navegador.
+// Quem chama: a tela de Integrações (cartão Olist) com body { action, tenant_id, ... }.
+// Ações: status, save_credentials, authorize (gera link de login), refresh_now (renova token na hora), disconnect.
+// Tabela: integration_olist. Renovação do token: refreshOlistToken em _shared/olist.ts. Volta do login: olist-oauth-callback.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { OLIST_AUTH_URL, refreshOlistToken } from "../_shared/olist.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+/** Converte qualquer valor em texto sem espaços nas pontas e limitado a max letras. */
 const text = (v: unknown, max: number) => String(v ?? "").trim().slice(0, max);
 
+/** Monta o resumo da integração que pode ir para o navegador (sem tokens nem segredo). */
 function publicStatus(row: any) {
   if (!row) return { status: "sem_credenciais", has_credentials: false };
   return {
@@ -32,8 +39,10 @@ function publicStatus(row: any) {
   };
 }
 
+/** Colunas lidas da tabela integration_olist em todas as ações. */
 const COLS = "id, tenant_id, client_id, client_secret, refresh_token, status, is_active, authorized_at, token_expires_at, last_refresh_at, next_refresh_at, refresh_failures, last_error";
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -44,9 +53,11 @@ Deno.serve(async (req) => {
     const tenantId = text(body.tenant_id, 60);
     if (!tenantId) return json({ error: "tenant_id é obrigatório" }, 400);
 
+    // Só usuário da própria loja (ou super admin) pode mexer nesta integração
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
+    // Linha atual da integração desta loja (pode não existir ainda)
     const { data: row } = await supabase.from("integration_olist").select(COLS).eq("tenant_id", tenantId).maybeSingle();
 
     if (action === "status") return json({ success: true, ...publicStatus(row) });
@@ -88,6 +99,7 @@ Deno.serve(async (req) => {
       return json({ success: true, authorization_url: `${OLIST_AUTH_URL}?${params.toString()}` });
     }
 
+    // Renova o token agora, usando a regra compartilhada, e devolve o status atualizado
     if (action === "refresh_now") {
       if (!row?.refresh_token) return json({ success: false, error: "A conta ainda não foi autorizada" });
       const r = await refreshOlistToken(supabase, tenantId);
@@ -95,6 +107,7 @@ Deno.serve(async (req) => {
       return json({ success: r.ok, action: r.action, error: r.ok ? undefined : r.error, ...publicStatus(after) });
     }
 
+    // Desconecta: apaga tokens e volta para "aguardando autorização" (mantém client_id/secret)
     if (action === "disconnect") {
       if (!row) return json({ success: true, ...publicStatus(null) });
       const { data: after } = await supabase.from("integration_olist")

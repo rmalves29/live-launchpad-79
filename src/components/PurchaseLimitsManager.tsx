@@ -2,6 +2,7 @@
 // "Por produto" = máximo de cada produto; "Somado" = máximo no total entre os produtos escolhidos.
 // Quem barra é o banco (trigger enforce_purchase_limits), em todos os canais: live, bazar, pedido manual,
 // Loja da Live e vitrine. A cliente recebe um aviso quando passa do limite.
+// Tela: lista, cria, edita, liga/desliga e exclui registros da tabela `purchase_limits`; produtos vêm de `products`.
 import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -16,6 +17,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Um limite por cliente (tabela `purchase_limits`). product_ids = produtos que entram na regra. */
 interface Limite {
   id: string;
   name: string;
@@ -26,16 +28,20 @@ interface Limite {
   ends_at: string;
   is_active: boolean;
 }
+/** Dados mínimos de um produto para busca e exibição. */
 interface Produto { id: number; code: string | null; name: string; is_active: boolean }
 
+/** Converte ISO para o formato do campo datetime-local (horário do navegador). */
 const toLocalInput = (iso: string | null) => {
   if (!iso) return '';
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+/** Data/hora curta em pt-BR para a tabela. */
 const fmt = (iso: string) => new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 
+/** Componente da tela de limites por cliente. Não recebe props. */
 export default function PurchaseLimitsManager() {
   const { toast } = useToast();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -44,6 +50,7 @@ export default function PurchaseLimitsManager() {
   const [items, setItems] = useState<Limite[]>([]);
   const [produtos, setProdutos] = useState<Produto[]>([]);
 
+  // Estado da janela de criar/editar.
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -114,6 +121,7 @@ export default function PurchaseLimitsManager() {
 
   const byId = useMemo(() => new Map(produtos.map((p) => [p.id, p])), [produtos]);
 
+  // ===== Seção: Formulário (abrir, limpar, salvar) =====
   const resetForm = () => {
     setEditingId(null); setName(''); setStartsAt(''); setEndsAt('');
     setMaxQty(2); setScope('per_product'); setSelected([]); setBusca('');
@@ -124,6 +132,7 @@ export default function PurchaseLimitsManager() {
     setMaxQty(l.max_qty); setScope(l.scope); setSelected(l.product_ids || []); setBusca(''); setOpen(true);
   };
 
+  /** Valida (nome, período, produtos e máximo >= 1) e grava: update se editando, insert (ativo) se novo. */
   const handleSave = async () => {
     if (!name.trim()) return toast({ title: 'Dê um nome para o limite', variant: 'destructive' });
     if (!startsAt || !endsAt) return toast({ title: 'Informe início e fim', variant: 'destructive' });
@@ -157,11 +166,14 @@ export default function PurchaseLimitsManager() {
     }
   };
 
+  // ===== Seção: Ligar/desligar, excluir e textos da tabela =====
+  /** Liga/desliga o limite e recarrega. */
   const handleToggle = async (l: Limite) => {
     const { error } = await (supabaseTenant as any).from('purchase_limits').update({ is_active: !l.is_active, updated_at: new Date().toISOString() }).eq('id', l.id);
     if (error) toast({ title: 'Erro', description: error.message, variant: 'destructive' });
     await load();
   };
+  /** Pede confirmação, exclui o limite e recarrega. */
   const handleDelete = async (l: Limite) => {
     const ok = await confirm({ description: `Excluir o limite "${l.name}"?`, confirmText: 'Excluir', variant: 'destructive' });
     if (!ok) return;
@@ -171,6 +183,7 @@ export default function PurchaseLimitsManager() {
     await load();
   };
 
+  /** Selo da situação: Desligado, Agendado (ainda não começou), Encerrado ou Valendo. */
   const situacao = (l: Limite) => {
     const now = Date.now();
     if (!l.is_active) return <Badge variant="outline">Desligado</Badge>;
@@ -178,11 +191,13 @@ export default function PurchaseLimitsManager() {
     if (now > new Date(l.ends_at).getTime()) return <Badge variant="outline">Encerrado</Badge>;
     return <Badge>Valendo</Badge>;
   };
+  /** Códigos dos produtos do limite (mostra até 4 e "+N"). */
   const nomesProdutos = (ids: number[]) => {
     const list = ids.map((id) => byId.get(id)?.code || `#${id}`);
     return list.length > 4 ? `${list.slice(0, 4).join(', ')} +${list.length - 4}` : list.join(', ');
   };
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       {confirmDialogElement}
@@ -197,6 +212,7 @@ export default function PurchaseLimitsManager() {
         <Button onClick={openNew} size="sm"><Plus className="h-4 w-4 mr-1" /> Novo limite</Button>
       </CardHeader>
       <CardContent>
+        {/* Tabela de limites */}
         {loading ? (
           <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin" /></div>
         ) : items.length === 0 ? (
@@ -237,6 +253,7 @@ export default function PurchaseLimitsManager() {
         )}
       </CardContent>
 
+      {/* Janela de criar/editar limite */}
       <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) resetForm(); }}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>{editingId ? 'Editar limite por cliente' : 'Novo limite por cliente'}</DialogTitle></DialogHeader>
@@ -256,6 +273,7 @@ export default function PurchaseLimitsManager() {
               </div>
             </div>
 
+            {/* Busca de produtos + produtos escolhidos (chips com X para tirar) */}
             <div className="space-y-2">
               <Label>Produtos</Label>
               <Input placeholder="Digite o código ou o nome do produto (ex.: C001 ou colar)" value={busca} onChange={(e) => setBusca(e.target.value)} />
@@ -295,6 +313,7 @@ export default function PurchaseLimitsManager() {
               )}
             </div>
 
+            {/* Máximo por cliente e forma de contar (por produto ou somado) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label>Máximo por cliente (unidades)</Label>

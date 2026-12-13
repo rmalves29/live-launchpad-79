@@ -1,5 +1,10 @@
 // Loja da Live > Recursos da vitrine: liga/desliga e ajustes dos recursos menores da vitrine
 // (cada recurso desligado some da vitrine inteira).
+// Usada na aba "Recursos da vitrine" da tela Loja da Live (./Index.tsx). Tudo é gravado em live_shop_settings.features
+// (via useLiveFeatures): prova_social, cupom_destaque, barra_rodape, mostrando_agora e upsell. Lê também a tabela
+// `coupons` (cupons ativos do canal live, sem afiliada) e `products` (busca do produto do upsell).
+
+// ===== Seção: Constantes =====
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -11,12 +16,16 @@ import { Switch } from '@/components/ui/switch';
 import { toast } from '@/hooks/use-toast';
 import { useLiveFeatures } from './useLiveFeatures';
 
+/** Limites do intervalo entre avisos da prova social (segundos). */
 const PROOF_MIN = 8;
 const PROOF_MAX = 600;
 
+// ===== Seção: Componente =====
+/** Tela com os recursos menores da vitrine; cada card salva o próprio recurso. */
 export function VitrineFeaturesManager() {
   const { tenant } = useTenant();
   const { features, loading, setFeature } = useLiveFeatures();
+  // --- Cupom em destaque: estado e lista de cupons da live que podem ser escolhidos ---
   const [fcOn, setFcOn] = useState(false);
   const [fcCode, setFcCode] = useState('');
   const [codes, setCodes] = useState<string[]>([]);
@@ -32,6 +41,7 @@ export function VitrineFeaturesManager() {
     supabase.from('coupons').select('code').eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true).is('affiliate_id' as any, null).order('code')
       .then(({ data }) => setCodes(((data as any[]) || []).map((c) => String(c.code))));
   }, [tenant?.id]);
+  // --- Upsell: estado, carregamento do produto já escolhido e busca de produtos ---
   const [upOn, setUpOn] = useState(false);
   const [upPct, setUpPct] = useState('10');
   const [upProd, setUpProd] = useState<{ id: number; code: string; name: string } | null>(null);
@@ -49,6 +59,7 @@ export function VitrineFeaturesManager() {
     }
   }, [features.upsell, tenant?.id]);
 
+  // Busca de produto para o upsell (250 ms depois de digitar)
   useEffect(() => {
     const t = upQ.replace(/[%,()"\\]/g, '').trim();
     if (!t || !tenant?.id) { setUpList([]); return; }
@@ -60,11 +71,13 @@ export function VitrineFeaturesManager() {
     return () => clearTimeout(h);
   }, [upQ, tenant?.id]);
 
+  /** Monta o valor do upsell para salvar (só liga se houver produto; desconto entre 1% e 90%). */
   const upValue = (enabled: boolean) => ({
     enabled: enabled && !!upProd,
     product_id: upProd?.id || 0,
     discount_pct: Math.min(90, Math.max(1, Math.round(Number(String(upPct).replace(',', '.')) * 100) / 100 || 0)),
   });
+  // --- Barra do rodapé, "Mostrando agora" e prova social: estado de cada interruptor ---
   const [barOn, setBarOn] = useState(false);
   useEffect(() => { setBarOn((features as any).barra_rodape?.enabled === true); }, [features]);
   const [nowOn, setNowOn] = useState(false);
@@ -79,6 +92,7 @@ export function VitrineFeaturesManager() {
     if (Number(p.interval_sec) > 0) setProofSec(String(p.interval_sec));
   }, [features.prova_social]);
 
+  /** Grava um recurso em live_shop_settings.features e mostra o aviso; devolve true se deu certo (o interruptor só muda se salvou). */
   async function save<K extends keyof typeof features>(key: K, value: (typeof features)[K], label: string) {
     setSaving(String(key));
     try {
@@ -93,6 +107,7 @@ export function VitrineFeaturesManager() {
     }
   }
 
+  /** Monta o valor da prova social (intervalo limitado entre PROOF_MIN e PROOF_MAX; padrão 20 s). */
   const proofValue = (enabled: boolean) => ({
     enabled,
     interval_sec: Math.min(PROOF_MAX, Math.max(PROOF_MIN, Math.floor(Number(proofSec) || 20))),
@@ -100,6 +115,7 @@ export function VitrineFeaturesManager() {
 
   return (
     <div className="space-y-4">
+      {/* Card: prova social */}
       <Card className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -121,6 +137,7 @@ export function VitrineFeaturesManager() {
         </div>
       </Card>
 
+      {/* Card: cupom da live em destaque */}
       <Card className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -145,6 +162,7 @@ export function VitrineFeaturesManager() {
         </div>
       </Card>
 
+      {/* Card: barra fixa no rodapé */}
       <Card className="p-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -158,6 +176,7 @@ export function VitrineFeaturesManager() {
         </div>
       </Card>
 
+      {/* Card: "Mostrando agora" (o botão aparece na aba Produtos) */}
       <Card className="p-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -172,6 +191,7 @@ export function VitrineFeaturesManager() {
         </div>
       </Card>
 
+      {/* Card: upsell "Só aparece uma vez" */}
       <Card className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>

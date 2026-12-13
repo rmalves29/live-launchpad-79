@@ -2,10 +2,15 @@
  * Conexão do Cartzy com o OBS Studio (OBS WebSocket v5), mantida enquanto o app está aberto.
  * A conexão sai deste navegador direto para o OBS desta máquina (ws://localhost:4455). Nada passa pelos servidores do Cartzy.
  * A configuração (e a senha, só se "lembrar") fica no localStorage DESTE computador.
+ * Quem usa: o ObsProvider envolve o app em App.tsx; a tela de Live (pages/pedidos/Live.tsx) chama announce ao lançar pedido;
+ * configuração, testes e oferta relâmpago ficam em components/integrations/ObsIntegration.tsx. O protocolo fica em lib/obs-websocket.ts.
+ * Recursos: pop-up de texto quando um pedido é lançado e "oferta relâmpago" com contagem regressiva na tela do OBS.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ObsClient, ObsError, obsUrl, type ObsStatus } from '@/lib/obs-websocket';
 
+// ===== Seção: Tipos e configuração padrão =====
+/** Configuração do pop-up de pedido na tela do OBS. */
 export interface ObsPopupConfig {
   enabled: boolean;
   sceneName: string;   // cena onde está a fonte ('' = cena atual)
@@ -15,6 +20,7 @@ export interface ObsPopupConfig {
   template: string;    // {cliente} {produto} {codigo} {qtd} {valor}
 }
 
+/** Configuração da oferta relâmpago na tela do OBS. */
 export interface ObsFlashConfig {
   sceneName: string;   // cena onde está a fonte ('' = cena atual)
   textInput: string;   // fonte de TEXTO do OBS que mostra a oferta
@@ -23,8 +29,10 @@ export interface ObsFlashConfig {
   template: string;    // {produto} {codigo} {de} {por} {tempo}; quebras de linha são mantidas
 }
 
+/** Dados de uma oferta relâmpago (preço "de" opcional, preço "por" e duração em segundos). */
 export interface ObsFlashOffer { produto: string; codigo?: string; de?: number; por: number; seconds?: number }
 
+/** Configuração completa da conexão com o OBS (endereço, senha, conectar sozinho, pop-up e oferta). */
 export interface ObsConfig {
   host: string;
   port: number;
@@ -35,8 +43,10 @@ export interface ObsConfig {
   flash: ObsFlashConfig;
 }
 
+/** Dados de um pedido para preencher o modelo do pop-up. */
 export interface ObsAnnounce { cliente?: string; produto?: string; codigo?: string; qtd?: number; valor?: number }
 
+/** Valores padrão (OBS local na porta 4455, pop-up e oferta desligados/vazios). */
 export const DEFAULT_OBS_CONFIG: ObsConfig = {
   host: 'localhost',
   port: 4455,
@@ -47,8 +57,11 @@ export const DEFAULT_OBS_CONFIG: ObsConfig = {
   flash: { sceneName: '', textInput: '', showSource: '', seconds: 60, template: '⚡ OFERTA RELÂMPAGO ⚡\n{produto}\nDe {de} por {por}\nTermina em {tempo}' },
 };
 
+// ===== Seção: Salvar/ler configuração no navegador =====
+/** Chave do localStorage onde a configuração fica guardada. */
 const KEY = 'cartzy_obs_config_v1';
 
+/** Lê a configuração salva, completando com os padrões o que faltar. */
 function loadConfig(): ObsConfig {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || 'null');
@@ -57,10 +70,13 @@ function loadConfig(): ObsConfig {
   } catch { return DEFAULT_OBS_CONFIG; }
 }
 
+/** Salva a configuração (a senha só é guardada se "lembrar" estiver marcado). */
 function saveConfig(c: ObsConfig) {
   try { localStorage.setItem(KEY, JSON.stringify({ ...c, password: c.remember ? c.password : '' })); } catch { /* sem armazenamento: só não lembra */ }
 }
 
+// ===== Seção: Montagem dos textos =====
+/** Preenche o modelo do pop-up ({cliente} {produto} {codigo} {qtd} {valor}) e junta tudo numa linha só. */
 export function fillTemplate(tpl: string, v: ObsAnnounce): string {
   const valor = v.valor != null ? v.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '';
   return tpl
@@ -73,7 +89,9 @@ export function fillTemplate(tpl: string, v: ObsAnnounce): string {
     .trim();
 }
 
+/** Formata número em reais (vazio se não houver valor). */
 const brl = (v?: number) => (v != null ? v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '');
+/** Formata segundos como MM:SS para a contagem regressiva. */
 export const formatCountdown = (secs: number) => {
   const t = Math.max(0, Math.floor(secs));
   return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
@@ -90,6 +108,8 @@ export function fillFlash(tpl: string, o: ObsFlashOffer, remaining: number): str
     .trim();
 }
 
+// ===== Seção: Contexto (o que as telas podem usar) =====
+/** Tudo que o contexto do OBS oferece para as telas. */
 interface ObsApi {
   status: ObsStatus;
   error: string;
@@ -114,6 +134,7 @@ interface ObsApi {
   flashActive: boolean;
 }
 
+// Valor padrão do contexto (usado fora do ObsProvider: não faz nada)
 const noop = async () => {};
 const Ctx = createContext<ObsApi>({
   status: 'desconectado', error: '', version: '', config: DEFAULT_OBS_CONFIG, scenes: [], currentScene: '',
@@ -122,8 +143,10 @@ const Ctx = createContext<ObsApi>({
   flashOffer: noop, stopFlash: noop, flashActive: false,
 });
 
+/** Hook para as telas usarem a conexão com o OBS. */
 export const useObs = () => useContext(Ctx);
 
+/** Provedor que guarda a conexão única com o OBS e oferece as ações para o app inteiro. */
 export function ObsProvider({ children }: { children: ReactNode }) {
   const clientRef = useRef<ObsClient>(new ObsClient());
   const [config, setConfigState] = useState<ObsConfig>(loadConfig);
@@ -137,14 +160,18 @@ export function ObsProvider({ children }: { children: ReactNode }) {
   const flashRef = useRef<{ timer: ReturnType<typeof setInterval>; scene: string; source: string } | null>(null);
   const [flashActive, setFlashActive] = useState(false);
 
+  /** Atualiza a configuração na memória, na tela e no localStorage. */
   const setConfig = useCallback((c: ObsConfig) => { cfgRef.current = c; setConfigState(c); saveConfig(c); }, []);
 
+  // ===== Seção: Conexão e cenas =====
+  /** Busca a lista de cenas e a cena atual do OBS. */
   const refreshScenes = useCallback(async () => {
     const c = clientRef.current;
     if (!c.connected) return;
     try { const r = await c.scenes(); setScenes(r.scenes); setCurrentScene(r.current); } catch (e) { setError((e as Error).message); }
   }, []);
 
+  /** Conecta ao OBS (com a configuração passada ou a atual) e carrega as cenas; devolve true/false. */
   const connect = useCallback(async (override?: ObsConfig) => {
     const cfg = override || cfgRef.current;
     if (override) setConfig(override);
@@ -162,17 +189,21 @@ export function ObsProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshScenes, setConfig]);
 
+  /** Desconecta (e para uma oferta relâmpago em andamento). */
   const disconnect = useCallback(() => {
     if (flashRef.current) { clearInterval(flashRef.current.timer); flashRef.current = null; setFlashActive(false); }
     clientRef.current.close();
     setStatus('desconectado'); setError(''); setVersion(''); setScenes([]); setCurrentScene('');
   }, []);
 
+  /** Troca a cena ativa do OBS. */
   const switchScene = useCallback(async (name: string) => {
     await clientRef.current.setScene(name);
     setCurrentScene(name);
   }, []);
 
+  // ===== Seção: Pop-up de pedido =====
+  /** Mostra um texto no OBS por alguns segundos: escreve na fonte de texto, mostra o item, espera e esconde. */
   const popup = useCallback((text: string, secondsOverride?: number) => {
     // fila: um pop-up de cada vez, para um não apagar o outro
     const job = async () => {
@@ -194,12 +225,15 @@ export function ObsProvider({ children }: { children: ReactNode }) {
     return queueRef.current;
   }, []);
 
+  /** Evento de pedido lançado: monta o texto pelo modelo e mostra, se o pop-up estiver ligado e o OBS conectado. */
   const announce = useCallback((v: ObsAnnounce) => {
     const p = cfgRef.current.popup;
     if (!p.enabled || !clientRef.current.connected) return;
     void popup(fillTemplate(p.template, v));
   }, [popup]);
 
+  // ===== Seção: Oferta relâmpago =====
+  /** Para a oferta relâmpago: para o relógio e esconde o item no OBS. */
   const stopFlash = useCallback(async () => {
     const f = flashRef.current;
     if (!f) return;
@@ -210,6 +244,7 @@ export function ObsProvider({ children }: { children: ReactNode }) {
     if (c.connected) { try { await c.setItemVisible(f.scene, f.source, false); } catch { /* OBS fechou */ } }
   }, []);
 
+  /** Mostra a oferta relâmpago (duração entre 5 s e 1 h) e atualiza a contagem a cada segundo; ao zerar, esconde. */
   const flashOffer = useCallback(async (o: ObsFlashOffer) => {
     const c = clientRef.current;
     const fl = cfgRef.current.flash;
@@ -238,6 +273,7 @@ export function ObsProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Objeto entregue às telas (só muda quando algum desses valores muda)
   const api = useMemo<ObsApi>(() => ({
     status, error, version, config, scenes, currentScene, setConfig, connect, disconnect, refreshScenes, switchScene,
     textInputs: () => clientRef.current.textInputs(),

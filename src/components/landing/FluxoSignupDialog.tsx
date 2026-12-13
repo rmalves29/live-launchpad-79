@@ -1,3 +1,9 @@
+/**
+ * Janela de cadastro/login do produto "Fluxo de Envio" (aberta pela landing page pages/LandingFluxoEnvio.tsx).
+ * - Cadastro: chama a Edge Function `landing-fluxo-signup` (cria a conta), depois faz login com a senha.
+ * - Login: usa signInWithPasswordResilient (lib/auth-password).
+ * - Depois de entrar, leva para /fluxo-envio/app.
+ */
 import { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useNavigate } from 'react-router-dom';
@@ -9,13 +15,16 @@ import { useToast } from '@/hooks/use-toast';
 import { Loader2 } from 'lucide-react';
 import { signInWithPasswordResilient } from '@/lib/auth-password';
 
+/** Propriedades: aberto/fechado, callback para fechar e modo inicial (cadastro ou login). */
 interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   initialMode?: 'signup' | 'login';
 }
 
+/** Diálogo com nome, negócio, e-mail e senha; alterna entre "criar conta" e "entrar". */
 export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 'signup' }: Props) {
+  // ===== Seção: Estado do formulário =====
   const { toast } = useToast();
   const navigate = useNavigate();
   const [mode, setMode] = useState<'signup' | 'login'>(initialMode);
@@ -25,6 +34,7 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
 
+  /** Fecha o diálogo e navega para o app do Fluxo de Envio (com recarga forçada se o roteador não trocar de página). */
   const redirectToFluxoApp = async () => {
     const target = `${window.location.origin}/fluxo-envio/app`;
 
@@ -43,10 +53,12 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
     }, 150);
   };
 
+  // Ao abrir, volta para o modo pedido por quem abriu
   useEffect(() => {
     if (open) setMode(initialMode);
   }, [open, initialMode]);
 
+  /** Traduz mensagens de erro do Supabase (inglês) para português. */
   const translateError = (msg: string): string => {
     const m = (msg || '').toLowerCase();
     if (m.includes('already been registered') || m.includes('already registered') || m.includes('user already') || m.includes('já') && m.includes('cadastrad')) {
@@ -60,14 +72,17 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
     return msg || 'Tente novamente.';
   };
 
+  /** Envia o formulário: no cadastro cria a conta pela Edge Function e entra; no login só entra. */
   const handleSubmit = async () => {
     setLoading(true);
     try {
       if (mode === 'signup') {
+        // Cadastro: cria conta pelo servidor
         const { data, error } = await supabase.functions.invoke('landing-fluxo-signup', {
           body: { email, password, name, company },
         });
         if (error) throw error;
+        // Se o e-mail já existe, troca para o modo login em vez de mostrar erro
         if (!data?.success) {
           const errMsg = data?.error || 'Falha ao criar conta.';
           const isDuplicate = /already been registered|already registered|user already|já.*cadastrad/i.test(errMsg);
@@ -81,11 +96,13 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
           }
           throw new Error(errMsg);
         }
+        // Conta criada: entra com a mesma senha
         const { error: signInErr } = await supabase.auth.signInWithPassword({ email, password });
         if (signInErr) throw signInErr;
         toast({ title: 'Conta criada!', description: 'Bem-vindo ao Fluxo de Envio.' });
         await redirectToFluxoApp();
       } else {
+        // Login normal
         const { error } = await signInWithPasswordResilient(email, password);
         if (error) throw error;
         toast({ title: 'Bem-vindo de volta!' });
@@ -98,6 +115,7 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
@@ -111,6 +129,7 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
         </DialogHeader>
 
         <div className="space-y-3">
+          {/* Campos só do cadastro: nome e nome do negócio */}
           {mode === 'signup' && (
             <>
               <div className="space-y-1.5">
@@ -123,6 +142,7 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
               </div>
             </>
           )}
+          {/* E-mail e senha */}
           <div className="space-y-1.5">
             <Label htmlFor="fx-email">E-mail</Label>
             <Input id="fx-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" />
@@ -137,6 +157,7 @@ export default function FluxoSignupDialog({ open, onOpenChange, initialMode = 's
             {mode === 'signup' ? 'Criar conta e entrar' : 'Entrar'}
           </Button>
 
+          {/* Link para alternar entre cadastro e login */}
           <button
             type="button"
             className="w-full text-xs text-muted-foreground underline text-center"

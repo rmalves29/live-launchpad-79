@@ -1,12 +1,23 @@
+/**
+ * frenet-shipping — calcula o frete pela Frenet (cotação) para o checkout/carrinho da loja.
+ *
+ * Recebe a loja (tenant_id), o CEP de destino e os produtos (medidas, peso, preço, quantidade).
+ * Lê a integração Frenet ativa em shipping_integrations (token, CEP de origem e serviços habilitados), chama
+ * a cotação em api.frenet.com.br e devolve as opções de frete no formato comum do Cartzy (id com prefixo "frenet_").
+ * A resposta passa pelo cache de cotações (_shared/shipping-quote-cache.ts) para não repetir a mesma consulta.
+ * Produtos sem medidas usam padrão (2 x 20 x 16 cm, 300 g); valor declarado mínimo de R$ 50 quando vier abaixo de R$ 1.
+ */
 import { withQuoteCache } from "../_shared/shipping-quote-cache.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada da função (com cache de cotação) =====
 serve(withQuoteCache("frenet", async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -26,6 +37,7 @@ serve(withQuoteCache("frenet", async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    // Integração Frenet ativa da loja
     const { data: integration, error: integrationError } = await supabase
       .from("shipping_integrations")
       .select("*")
@@ -65,6 +77,7 @@ serve(withQuoteCache("frenet", async (req) => {
       : [{ Height: 2, Length: 20, Width: 16, Weight: 0.3, Quantity: 1, SKU: "default" }];
     if (totalValue < 1) totalValue = 50;
 
+    // Pedido de cotação para a Frenet
     const payload = {
       SellerCEP: (integration.from_cep || "").replace(/\D/g, ""),
       RecipientCEP: (to_postal_code || "").replace(/\D/g, ""),
@@ -95,6 +108,7 @@ serve(withQuoteCache("frenet", async (req) => {
     const data = JSON.parse(text);
     const services = data.ShippingSevicesArray || data.ShippingServicesArray || [];
 
+    // Serviços desligados pela loja na tela de integração ficam de fora
     // Filtro enabled_services
     let enabledServices: Record<string, boolean> | null = null;
     try {
@@ -105,6 +119,7 @@ serve(withQuoteCache("frenet", async (req) => {
       }
     } catch (err) { console.warn("[frenet-shipping] erro ignorado:", (err as any)?.message ?? err); }
 
+    // Converte cada serviço válido no formato de opção de frete usado pelo Cartzy
     const validOptions = services
       .filter((s: any) => {
         if (s.Error === true || s.Error === "true") return false;
@@ -142,6 +157,7 @@ serve(withQuoteCache("frenet", async (req) => {
   }
 }));
 
+/** Atalho para responder JSON com CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

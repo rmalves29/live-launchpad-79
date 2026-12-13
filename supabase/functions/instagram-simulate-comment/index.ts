@@ -1,20 +1,27 @@
 // Modo ensaio: simula um comentário de live no fluxo real (cria carrinho/pedido e baixa estoque),
 // sem enviar DM nem resposta pública. Útil para testar e gravar demonstrações.
+// Quem chama: o painel InstagramLiveInsights (src/components/integrations), com o login do usuário da loja (ou super admin).
+// Como funciona: monta um evento falso de "comentário de live" (ids começando com "sim_") e entrega à função
+// instagram-webhook com a chave interna, como se viesse da Meta; depois lê em instagram_live_comments o que aconteceu.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Atalho para responder JSON com CORS e o status escolhido. */
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
 
   try {
+    // Confere o login do usuário (token do navegador)
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) return json({ error: 'Não autenticado' }, 401);
 
@@ -24,6 +31,7 @@ Deno.serve(async (req) => {
     const { data: { user }, error: userError } = await userClient.auth.getUser();
     if (userError || !user) return json({ error: 'Token inválido ou expirado' }, 401);
 
+    // Dados do ensaio: código do produto, quantidade (1 a 99) e @ fictício da cliente
     const body = await req.json().catch(() => ({} as any));
     const tenantId: string | undefined = body?.tenant_id;
     const code = String(body?.code || '').trim();
@@ -37,6 +45,7 @@ Deno.serve(async (req) => {
       return json({ error: 'Sem permissão para esta empresa' }, 403);
     }
 
+    // Precisa ter o Instagram conectado; usa a live mais recente como "mídia" do comentário
     const { data: integration } = await supabase
       .from('integration_instagram')
       .select('page_id, instagram_account_id, is_active')
@@ -53,6 +62,7 @@ Deno.serve(async (req) => {
       .limit(1)
       .maybeSingle();
 
+    // Evento no mesmo formato que a Meta envia para comentários de live
     const commentId = `sim_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const text = qty > 1 ? `${code} ${qty}x` : code;
     const payload = {
@@ -73,6 +83,7 @@ Deno.serve(async (req) => {
       }],
     };
 
+    // Entrega o evento ao webhook real do Instagram
     const res = await fetch(`${url}/functions/v1/instagram-webhook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-internal-key': serviceKey },
@@ -80,6 +91,7 @@ Deno.serve(async (req) => {
     });
     if (!res.ok) return json({ error: `Webhook retornou ${res.status}` }, 502);
 
+    // Lê o resultado do processamento do comentário simulado
     const { data: row } = await supabase
       .from('instagram_live_comments')
       .select('comment_status, product_found, order_id')

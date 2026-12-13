@@ -1,3 +1,10 @@
+/**
+ * PaymentIntegrations — cartão de configuração do gateway Mercado Pago (tela de Integrações, TenantIntegrationsPage).
+ * Apesar do nome genérico, cuida só do Mercado Pago: tabela integration_mp (Access Token, Public Key, Client ID/Secret,
+ * Webhook Secret, ambiente, desconto no Pix e métodos aceitos). Liga/desliga a integração (is_active).
+ * Também mostra o botão "conectar com o Mercado Pago" (ProviderOAuthConnect, provider 'mercado_pago').
+ * Cada loja usa o gateway dela mesma (credenciais da própria loja).
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -11,10 +18,12 @@ import { useToast } from '@/hooks/use-toast';
 import { Loader2, CheckCircle2, AlertCircle, CreditCard, DollarSign } from 'lucide-react';
 import ProviderOAuthConnect from '@/components/integrations/ProviderOAuthConnect';
 
+/** Props: loja (tenantId). */
 interface PaymentIntegrationsProps {
   tenantId: string;
 }
 
+/** Linha da tabela integration_mp. */
 interface IntegrationData {
   id: string;
   tenant_id: string;
@@ -32,6 +41,8 @@ interface IntegrationData {
   enable_credit_card: boolean | null;
 }
 
+// ===== Seção: Componente principal =====
+/** Cartão da integração Mercado Pago. Mostra o resumo (se já configurada) ou o formulário. */
 export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -48,6 +59,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
   });
   const [isEditing, setIsEditing] = useState(false);
 
+  // ===== Seção: Carregamento =====
   // Buscar integração existente na tabela integration_mp
   const { data: integration, isLoading, error } = useQuery({
     queryKey: ['payment-integration', tenantId],
@@ -84,9 +96,11 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
     }
   }, [integration]);
 
+  // ===== Seção: Ações =====
   // Salvar integração
   const saveMutation = useMutation({
     mutationFn: async () => {
+      // Validação: pelo menos um método (Pix ou cartão) ligado
       if (!formData.enable_pix && !formData.enable_credit_card) {
         throw new Error('Pelo menos um método (PIX ou Cartão) deve estar habilitado');
       }
@@ -98,6 +112,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
         environment: formData.environment
       });
       
+      // Monta o que vai ser gravado (nova integração já nasce ativa)
       const dataToSave = {
         tenant_id: tenantId,
         access_token: formData.access_token || null,
@@ -118,6 +133,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
           : {}),
       };
 
+      // Atualiza a linha existente ou cria uma nova
       if (integration) {
         console.log('[PaymentIntegrations] Atualizando integração existente:', integration.id);
         const { data, error } = await supabase
@@ -213,6 +229,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
     },
   });
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -257,6 +274,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Botão de conexão automática (OAuth) com o Mercado Pago */}
         <ProviderOAuthConnect tenantId={tenantId} provider="mercado_pago" onChanged={() => queryClient.invalidateQueries({ queryKey: ['payment-integration', tenantId] })} />
         {integration && !isEditing ? (
           <div className="space-y-4">
@@ -268,6 +286,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               </AlertDescription>
             </Alert>
 
+            {/* Resumo: ambiente e chaves (mascaradas) */}
             <div className="grid gap-2 text-sm">
               <div>
                 <span className="font-medium">Ambiente:</span>{' '}
@@ -295,6 +314,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
             }}
             className="space-y-4"
           >
+            {/* Campo Access Token */}
             <div className="space-y-2">
               <Label htmlFor="access_token">Access Token *</Label>
               <Input
@@ -312,6 +332,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               </p>
             </div>
 
+            {/* Campo Public Key */}
             <div className="space-y-2">
               <Label htmlFor="public_key">Public Key</Label>
               <Input
@@ -325,6 +346,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               />
             </div>
 
+            {/* Client ID e Client Secret */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="client_id">Client ID</Label>
@@ -350,6 +372,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               </div>
             </div>
 
+            {/* Webhook Secret */}
             <div className="space-y-2">
               <Label htmlFor="webhook_secret">Webhook Secret</Label>
               <Input
@@ -363,6 +386,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               />
             </div>
 
+            {/* Chave do modo Sandbox e aviso */}
             <div className="flex items-center space-x-2">
               <Switch
                 id="environment"
@@ -405,6 +429,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               </div>
             </div>
 
+            {/* Métodos aceitos: Pix e cartão */}
             <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
               <h4 className="font-medium flex items-center gap-2">
                 <CreditCard className="h-4 w-4" />
@@ -425,6 +450,7 @@ export default function PaymentIntegrations({ tenantId }: PaymentIntegrationsPro
               )}
             </div>
 
+            {/* Botões Salvar / Cancelar */}
             <div className="flex gap-2">
 
               <Button

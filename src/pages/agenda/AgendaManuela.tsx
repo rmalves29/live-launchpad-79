@@ -1,5 +1,10 @@
 // Agenda pública da Manuela (Jarvis): a loja escolhe o dia e o horário da apresentação do Cartzy.
 // Hoje fica sempre bloqueado; reuniões de 30 min; o horário trava para mais ninguém pegar.
+//
+// Quem usa: rota pública "/agenda" do App.tsx (link que o agente de prospecção Jarvis/Manuela manda para a loja).
+// O que faz: pede os horários livres à edge function "affiliate-booking" (action "jarvis_slots"), mostra os dias
+// de 6 em 6 e os horários do dia escolhido, e agenda com nome, WhatsApp, e-mail e loja (action "jarvis_book").
+// A confirmação, o aviso de 5 min antes e o link do Google Meet são enviados pelo WhatsApp no servidor.
 import { useEffect, useMemo, useState } from 'react';
 import { CalendarCheck, ChevronLeft, ChevronRight, Clock, Loader2, MessageCircle, Video, Zap } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -8,12 +13,15 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 
+// ===== Seção: Formatação de datas (fuso de Brasília) e máscara de telefone =====
+// dayKey: AAAA-MM-DD | weekday: "seg" | dayNum: "01/02" | timeLabel: "14:30" | fullLabel: data e hora por extenso
 const TZ = { timeZone: 'America/Sao_Paulo' } as const;
 const dayKey = (iso: string) => new Date(iso).toLocaleDateString('en-CA', TZ);
 const weekday = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { ...TZ, weekday: 'short' }).replace('.', '');
 const dayNum = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { ...TZ, day: '2-digit', month: '2-digit' });
 const timeLabel = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { ...TZ, hour: '2-digit', minute: '2-digit' });
 const fullLabel = (iso: string) => new Date(iso).toLocaleString('pt-BR', { ...TZ, weekday: 'long', day: '2-digit', month: 'long', hour: '2-digit', minute: '2-digit' });
+/** Formata o WhatsApp enquanto digita: (11) 99999-9999 (máximo 11 números). */
 const maskPhone = (v: string) => {
   const d = v.replace(/\D/g, '').slice(0, 11);
   if (d.length <= 2) return d;
@@ -21,6 +29,7 @@ const maskPhone = (v: string) => {
   return `(${d.slice(0, 2)}) ${d.slice(2, d.length - 4)}-${d.slice(-4)}`;
 };
 
+/** Página pública de agendamento da apresentação. */
 export default function AgendaManuela() {
   const [form, setForm] = useState({ nome: '', whatsapp: '', email: '', empresa: '' });
   const [slots, setSlots] = useState<string[]>([]);
@@ -32,6 +41,8 @@ export default function AgendaManuela() {
   const [done, setDone] = useState<string | null>(null);
   const [page, setPage] = useState(0); // semana mostrada: 6 dias por vez (domingo fechado)
 
+  // ===== Seção: Horários livres e paginação dos dias =====
+  /** Busca os horários livres no servidor. */
   const load = () => {
     setLoading(true);
     supabase.functions.invoke('affiliate-booking', { body: { action: 'jarvis_slots' } })
@@ -40,16 +51,19 @@ export default function AgendaManuela() {
   };
   useEffect(() => { document.title = 'Cartzy — agende sua apresentação'; load(); }, []);
 
+  // Agrupa os horários por dia e já seleciona o primeiro dia disponível
   const byDay = useMemo(() => {
     const m = new Map<string, string[]>();
     slots.forEach((s) => { const k = dayKey(s); m.set(k, [...(m.get(k) || []), s]); });
     return m;
   }, [slots]);
   useEffect(() => { if (!day && byDay.size) setDay([...byDay.keys()][0]); }, [byDay, day]);
+  // Paginação: mostra 6 dias por vez
   const POR_PAGINA = 6;
   const allDays = useMemo(() => [...byDay.keys()], [byDay]);
   const pages = Math.max(1, Math.ceil(allDays.length / POR_PAGINA));
   const visibleDays = allDays.slice(page * POR_PAGINA, page * POR_PAGINA + POR_PAGINA);
+  /** Vai para outra "página" de dias e seleciona o primeiro dia dela (limpa o horário escolhido). */
   const goPage = (p: number) => {
     const np = Math.min(Math.max(p, 0), pages - 1);
     setPage(np);
@@ -57,6 +71,8 @@ export default function AgendaManuela() {
     if (first) { setDay(first); setSlot(null); }
   };
 
+  // ===== Seção: Envio do agendamento =====
+  /** Agenda a reunião; se o horário já foi pego por outra pessoa, mostra o erro e recarrega os horários. */
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -69,9 +85,11 @@ export default function AgendaManuela() {
     } catch { setError('Não foi possível agendar agora'); } finally { setSending(false); }
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary/10 via-background to-accent/10 text-foreground">
       <div className="mx-auto grid max-w-5xl gap-8 px-5 py-8 md:grid-cols-[1fr_1.1fr] md:py-14">
+        {/* Coluna da esquerda: apresentação da Manuela e benefícios */}
         <aside className="space-y-6">
           <img src={cartzyLogo} alt="Cartzy" className="h-8 w-auto" />
           <div>
@@ -92,6 +110,7 @@ export default function AgendaManuela() {
         </aside>
 
         <main>
+          {/* Coluna da direita: confirmação (depois de agendar) ou formulário de agendamento */}
           {done ? (
             <div className="space-y-3 rounded-2xl border bg-card p-8 text-center shadow-lg">
               <CalendarCheck className="mx-auto h-12 w-12 text-primary" />
@@ -101,6 +120,7 @@ export default function AgendaManuela() {
             </div>
           ) : (
             <form onSubmit={submit} className="space-y-5 rounded-2xl border bg-card p-6 shadow-lg">
+              {/* Escolha do dia, com setas para os próximos/anteriores 6 dias */}
               <div>
                 <Label>Dia</Label>
                 {loading ? <Loader2 className="mt-3 h-5 w-5 animate-spin text-primary" /> : byDay.size === 0 ? (
@@ -131,6 +151,7 @@ export default function AgendaManuela() {
                   </div>
                 )}
               </div>
+              {/* Horários do dia escolhido */}
               {day && byDay.get(day) && (
                 <div>
                   <Label>Horário (Brasília)</Label>
@@ -141,6 +162,7 @@ export default function AgendaManuela() {
                   </div>
                 </div>
               )}
+              {/* Dados de contato */}
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2"><Label htmlFor="nome">Seu nome</Label><Input id="nome" required value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} /></div>
                 <div><Label htmlFor="wa">WhatsApp com DDD</Label><Input id="wa" required inputMode="tel" placeholder="(11) 99999-9999" value={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: maskPhone(e.target.value) })} /></div>

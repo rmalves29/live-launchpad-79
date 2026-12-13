@@ -1,9 +1,13 @@
 // Olist ERP (Tiny, API v3): escrita de produtos do Cartzy no ERP (cadastro de produto simples e preço) e leitura das
 // formas de envio. Usado pelo envio de pedido (produto sem vínculo) e pela função olist-push-products.
+//
+// Quem usa: Edge Functions olist-orders e olist-push-products. Tabela: products (vínculo olist_product_id).
+// Chamadas à Olist passam por _shared/olist.ts (token, limite e novas tentativas).
 // deno-lint-ignore-file no-explicit-any
 import { olistErrorMessage, olistRequest } from "./olist.ts";
 import { productBody, type TinyForma } from "./olist-map.ts";
 
+// Ajudantes: pausa, número seguro e texto de erro (junta os detalhes que a Olist devolve, até 400 caracteres)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const errText = (r: { status: number; data: any }, what: string) => {
@@ -17,6 +21,7 @@ const errText = (r: { status: number; data: any }, what: string) => {
  * Tiny (só vincula); senão cadastra como produto simples, sem estoque inicial. Grava products.olist_product_id.
  */
 export async function linkOrCreateOlistProduct(supabase: any, tenantId: string, productId: number, create: boolean): Promise<{ id?: number; created?: boolean; error?: string }> {
+  // Busca o produto no Cartzy; se já tem vínculo, devolve o id vinculado
   const { data: p } = await supabase.from("products")
     .select("id, code, sku_erp, name, color, size, price, promotional_price, image_url, parent_product_id, olist_product_id")
     .eq("id", productId).eq("tenant_id", tenantId).maybeSingle();
@@ -25,6 +30,7 @@ export async function linkOrCreateOlistProduct(supabase: any, tenantId: string, 
   const code = String(p.sku_erp || p.code || "").trim();
   if (!code) return { error: `Produto ${p.name || p.id} sem código` };
 
+  // Procura no Tiny um produto com o mesmo código; se achar, só grava o vínculo
   const f = await olistRequest(supabase, tenantId, "GET", `/produtos?codigo=${encodeURIComponent(code)}&limit=1`);
   const found = num((f.data?.itens || [])[0]?.id);
   if (found) {
@@ -33,6 +39,7 @@ export async function linkOrCreateOlistProduct(supabase: any, tenantId: string, 
   }
   if (!create) return { error: `Produto ${code} não existe no Olist` };
 
+  // Variação usa o nome do produto pai na descrição; depois cadastra no Tiny e grava o vínculo
   let parentName: string | null = null;
   if (p.parent_product_id) {
     const { data: parent } = await supabase.from("products").select("name").eq("id", p.parent_product_id).eq("tenant_id", tenantId).maybeSingle();
@@ -63,6 +70,7 @@ export async function loadTinyShipping(supabase: any, tenantId: string): Promise
   const list = await olistRequest(supabase, tenantId, "GET", "/formas-envio?limit=100");
   if (!list.ok) return { formas: [], error: errText(list, "a leitura das formas de envio") };
   const formas: TinyForma[] = [];
+  // No máximo 25 formas; pula as desativadas (situação 2) e espera 250 ms entre leituras (limite da Olist)
   for (const f of (list.data?.itens || []).slice(0, 25)) {
     if (String(f?.situacao ?? "1") === "2") continue;
     const d = await olistRequest(supabase, tenantId, "GET", `/formas-envio/${num(f.id)}`);

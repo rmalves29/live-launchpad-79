@@ -1,3 +1,10 @@
+/**
+ * Tela "Obrigado" da contratação (rota pública /contratacao/obrigado?t=TOKEN).
+ * Quem chega aqui: a loja que acabou de se cadastrar sozinha (autocadastro) e foi mandada para pagar o plano.
+ * O que faz: consulta a cada 4 segundos a Edge Function `self-signup` (ação 'status') até o pagamento
+ * aparecer como 'pago'; depois mostra os horários livres (ação 'slots') para a loja marcar a reunião
+ * de onboarding (ação 'book_onboarding'). Não acessa tabelas direto: tudo passa pela função `self-signup`.
+ */
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarCheck, CheckCircle2, CreditCard, Loader2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -5,8 +12,10 @@ import { Button } from '@/components/ui/button';
 import { SlotPicker, fullSlotLabel } from '@/components/affiliates/SlotPicker';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 
+/** Situação do cadastro devolvida pela função `self-signup` (status do pagamento, nome da empresa, link de pagamento e reunião marcada). */
 type St = { status: string; empresa: string; payment_url: string | null; meeting_at: string | null };
 
+/** Componente da tela. O token do cadastro vem do parâmetro `t` da URL. */
 export default function ContratacaoObrigado() {
   const token = new URLSearchParams(window.location.search).get('t') || '';
   const [st, setSt] = useState<St | null>(null);
@@ -17,18 +26,21 @@ export default function ContratacaoObrigado() {
   const [booking, setBooking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Busca a situação do cadastro; marca "não encontrado" se a função não achar o token. Devolve os dados ou null.
   const check = useCallback(async () => {
     const { data } = await supabase.functions.invoke('self-signup', { body: { action: 'status', token } });
     if (!data?.success) { setNotFound(true); return null; }
     setSt(data); return data as St;
   }, [token]);
 
+  // Carrega os horários livres para a reunião de onboarding.
   const loadSlots = useCallback(() => {
     setLoadingSlots(true);
     supabase.functions.invoke('self-signup', { body: { action: 'slots' } })
       .then(({ data }) => setSlots(data?.slots || [])).finally(() => setLoadingSlots(false));
   }, []);
 
+  // Ao abrir a tela: repete a consulta a cada 4s até o pagamento ficar 'pago'. Quando pago e sem reunião, carrega os horários.
   useEffect(() => {
     document.title = 'Cartzy — confirmando pagamento';
     let stop = false;
@@ -42,6 +54,7 @@ export default function ContratacaoObrigado() {
     return () => { stop = true; };
   }, [check, loadSlots]);
 
+  // Botão "Agendar onboarding": grava o horário escolhido. Se der erro (ex.: horário ocupado), limpa a escolha e recarrega os horários.
   const book = async () => {
     if (!slot) return setError('Escolha o dia e o horário');
     setBooking(true); setError(null);
@@ -55,11 +68,13 @@ export default function ContratacaoObrigado() {
     <div className="min-h-screen bg-background text-foreground">
       <main className="mx-auto max-w-md px-5 py-10 space-y-6">
         <img src={cartzyLogo} alt="Cartzy" className="h-8 w-auto" />
+        {/* Estados da tela: cadastro não encontrado / carregando / aguardando pagamento / reunião já marcada / escolher horário */}
         {notFound ? (
           <p className="text-muted-foreground">Cadastro não encontrado. Confira o link ou fale com a gente.</p>
         ) : !st ? (
           <Loader2 className="h-6 w-6 animate-spin text-primary" />
         ) : st.status !== 'pago' ? (
+          // Ainda não pago: mostra o botão para ir ao pagamento e espera atualizar sozinho
           <div className="rounded-2xl border bg-card p-6 shadow-lg space-y-4 text-center">
             <Loader2 className="mx-auto h-10 w-10 animate-spin text-primary" />
             <h1 className="text-2xl font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>Confirmando seu pagamento...</h1>
@@ -70,6 +85,7 @@ export default function ContratacaoObrigado() {
             ) : <p className="text-sm text-muted-foreground">O link de pagamento ainda não está disponível. Nossa equipe vai te chamar no WhatsApp.</p>}
           </div>
         ) : st.meeting_at ? (
+          // Pago e com reunião marcada: mostra a data e o botão para entrar
           <div className="rounded-2xl border bg-card p-6 shadow-lg space-y-3 text-center">
             <CalendarCheck className="mx-auto h-10 w-10 text-primary" />
             <h1 className="text-2xl font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>Onboarding agendado!</h1>
@@ -77,6 +93,7 @@ export default function ContratacaoObrigado() {
             <Button asChild className="w-full"><a href="/auth">Entrar no Cartzy</a></Button>
           </div>
         ) : (
+          // Pago e sem reunião: escolha do dia e horário do onboarding
           <div className="rounded-2xl border bg-card p-6 shadow-lg space-y-4">
             <div className="text-center space-y-2">
               <CheckCircle2 className="mx-auto h-10 w-10 text-primary" />

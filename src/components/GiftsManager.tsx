@@ -1,3 +1,10 @@
+/**
+ * GiftsManager — cadastro de presentes por valor de compra ("ganhe X em compras acima de R$ Y").
+ * Lista, cria, edita e exclui registros da tabela `gifts`, separados por canal: "bazar" (padrão) ou "live" (Loja da Live).
+ * Cada presente tem: nome, descrição, foto (bucket `product-images`, pasta <empresa>/gifts), valor mínimo,
+ * quantidade disponível (opcional), ativo e "aplicar automaticamente" na Loja da Live.
+ * Na live, conta quantos já saíram em pedidos não cancelados (`orders.gift_name`) para mostrar "restam N".
+ */
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { supabaseTenant } from '@/lib/supabase-tenant';
@@ -14,6 +21,7 @@ import { useToast } from '@/hooks/use-toast';
 import { formatCurrency } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 
+/** Um presente da tabela `gifts`; `used` é calculado na tela (quantos já foram para pedidos). */
 interface GiftItem {
   id: number;
   name: string;
@@ -27,6 +35,7 @@ interface GiftItem {
   tenant_id?: string;
 }
 
+/** Componente da tela de presentes. Recebe o canal ('bazar' padrão ou 'live'). */
 export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live' } = {}) => {
   const { tenant } = useTenantContext();
   const tenantId = tenant?.id;
@@ -34,9 +43,11 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
   const [isAddingGift, setIsAddingGift] = useState(false);
   const [editingGift, setEditingGift] = useState<GiftItem | null>(null);
   const [loading, setLoading] = useState(false);
+  // false quando o banco antigo não tem a coluna tenant_id em `gifts` (mostra aviso vermelho).
   const [hasTenantColumn, setHasTenantColumn] = useState(true);
   const { toast } = useToast();
 
+  // Estado do formulário (criar/editar). quantity vazio = sem limite.
   const [newGift, setNewGift] = useState({
     name: '',
     description: '',
@@ -49,6 +60,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  /** Envia a foto do presente (JPG/PNG/WebP até 5 MB) para o Storage e guarda a URL pública no formulário. */
   const uploadImage = async (file?: File) => {
     if (!file || !tenantId) return;
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
@@ -69,6 +81,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  // Carrega os presentes quando a empresa atual é conhecida.
   useEffect(() => {
     if (tenantId) {
       loadGifts();
@@ -91,6 +104,8 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     }));
   };
 
+  // ===== Seção: Carregar, salvar e excluir presentes =====
+  /** Busca os presentes do canal, do menor para o maior valor mínimo. */
   const loadGifts = async () => {
     if (!tenantId) return;
     
@@ -107,6 +122,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
         // Se erro for sobre tenant_id não existir, buscar sem filtro
         if (error.message?.includes('tenant_id')) {
           setHasTenantColumn(false);
+          // ATENÇÃO: neste modo legado (supabaseTenant.raw) a busca não filtra por empresa e pode listar presentes de outras lojas.
           const { data: allData, error: allError } = await supabaseTenant.raw
             .from('gifts')
             .select('*')
@@ -133,6 +149,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     }
   };
 
+  /** Valida (nome e valor mínimo obrigatórios) e grava o presente: update se editando, insert se novo. */
   const saveGift = async () => {
     if (!tenantId) {
       toast({
@@ -204,6 +221,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     }
   };
 
+  /** Exclui o presente pelo id (sem pedir confirmação) e recarrega a lista. */
   const deleteGift = async (id: number) => {
     try {
       const { error } = await supabaseTenant
@@ -228,6 +246,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     }
   };
 
+  /** Limpa o formulário e fecha a área de criação/edição. */
   const resetForm = () => {
     setNewGift({
       name: '',
@@ -242,6 +261,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     setEditingGift(null);
   };
 
+  /** Abre o formulário preenchido com os dados do presente escolhido. */
   const startEditing = (gift: GiftItem) => {
     setEditingGift(gift);
     setNewGift({
@@ -256,6 +276,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     setIsAddingGift(true);
   };
 
+  // Sem empresa selecionada: só mostra o aviso.
   if (!tenantId) {
     return (
       <Card>
@@ -271,6 +292,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
     );
   }
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -286,6 +308,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Aviso: banco sem coluna tenant_id em gifts */}
         {!hasTenantColumn && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -295,6 +318,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
           </Alert>
         )}
 
+        {/* Formulário de criar/editar presente */}
         {isAddingGift && (
           <Card className="p-4 border-2 border-dashed">
             <div className="space-y-4">
@@ -318,6 +342,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
                 />
               </div>
 
+              {/* Foto do presente (input de arquivo escondido + botão) */}
               <div>
                 <Label>Foto do presente (opcional)</Label>
                 <div className="mt-1 flex items-center gap-3">
@@ -348,6 +373,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
                 />
               </div>
 
+              {/* Quantidade disponível. ATENÇÃO: o texto de ajuda abaixo usa a palavra "brinde"; o dono prefere "presente" nos textos. */}
               <div>
                 <Label htmlFor="gift_quantity">Quantidade disponível (opcional)</Label>
                 <Input
@@ -394,6 +420,7 @@ export const GiftsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live'
           </Card>
         )}
 
+        {/* Lista de presentes cadastrados (com saldo "restam N" quando há quantidade) */}
         <div className="space-y-2">
           {loading ? (
             <p>Carregando presentes...</p>

@@ -1,5 +1,7 @@
 // Parte da tela do Checkout do sistema (/t/:slug/checkout), separada do PublicCheckout.tsx sem mudar o layout.
 // O que a tela mostra é conferido pelo teste visual tests/visual/checkout.mjs.
+// Cartão "Histórico de Pedidos": o cliente busca pelo telefone os pedidos já finalizados e vê status e rastreio.
+// Quem usa: src/pages/pedidos/PublicCheckout.tsx (que faz a busca: searchPaidOrdersHistory).
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,6 +12,7 @@ import { formatBrasiliaDateLong } from '@/lib/date-utils';
 import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { formatCurrency, isPickupAwaitingPayment, type Order } from './tipos';
 
+/** Props: telefone digitado, função de busca, pedidos encontrados e qual pedido está aberto em detalhes. */
 export interface HistoricoPedidosCardProps {
   isAmarTheme: boolean;
   historyPhone: string;
@@ -23,6 +26,7 @@ export interface HistoricoPedidosCardProps {
   setSelectedHistoryOrder: (o: Order | null) => void;
 }
 
+/** Cartão de histórico de pedidos do checkout público. */
 export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhoneChange, searchPaidOrdersHistory, loadingHistory, historySearched, paidOrders, selectedHistoryOrder, setSelectedHistoryOrder }: HistoricoPedidosCardProps) {
   const { toast } = useToast();
   return (
@@ -39,6 +43,7 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
         </div>
       </CardHeader>
       <CardContent className="p-6 space-y-4">
+        {/* Campo de telefone + botão Buscar */}
         <div className="flex gap-3">
           <div className="relative flex-1">
             <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -60,6 +65,7 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
           </Button>
         </div>
 
+        {/* Resultado: carregando, nenhum pedido ou a lista de pedidos */}
         {historySearched && (
           loadingHistory ? (
             <div className="flex flex-col items-center justify-center py-10">
@@ -83,6 +89,8 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
                           Pedido #{order.id}
                         </Badge>
                         {(() => {
+                          // Selo de status do pedido; a ordem dos testes define qual selo ganha.
+                          // Pedido com código de rastreio conta como "Enviado" mesmo sem o status "enviado".
                           const hasTracking = !!(order.melhor_envio_tracking_code && order.melhor_envio_tracking_code.trim());
                           if (order.is_cancelled) {
                             return <Badge className="bg-gradient-to-r from-red-500 to-rose-500 text-white border-0">✕ Cancelado</Badge>;
@@ -99,6 +107,7 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
                           if (order.is_paid && order.order_status === 'liberado_retirada') {
                             return <Badge className="bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-0">🏬 Liberado p/ Retirada</Badge>;
                           }
+                          // "Pagar na retirada" (ainda não pago): mostra "✓ Pago" com cores diferentes (amarelo/vermelho).
                           if (isPickupAwaitingPayment(order)) {
                             return <Badge className="bg-[#fef9c3] text-[#dc2626] ring-2 ring-[#eab308] hover:bg-[#fef9c3] border-0">✓ Pago</Badge>;
                           }
@@ -119,6 +128,7 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
                           Pagar na retirada: o pagamento deverá ser concluído na loja.
                         </p>
                       )}
+                      {/* Código de rastreio com botão para copiar */}
                       {order.melhor_envio_tracking_code && (
                         <div className="flex items-center gap-2 flex-wrap pt-1">
                           <Badge variant="outline" className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-mono text-xs">
@@ -139,6 +149,7 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
                         </div>
                       )}
                     </div>
+                    {/* Valor total e botão para abrir/fechar os detalhes */}
                     <div className="text-right space-y-2">
                       <div className="text-xl font-bold text-green-600 dark:text-green-400">
                         {formatCurrency(order.total_amount)}

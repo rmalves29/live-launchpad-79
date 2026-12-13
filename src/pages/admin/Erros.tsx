@@ -1,3 +1,12 @@
+/**
+ * AdminErros — "Monitor de Erros": mostra os erros capturados pelo Sentry dentro do painel admin.
+ *
+ * Quem usa: rota "/admin/erros" do App.tsx (RequireAuth).
+ * O que faz: chama a edge function "sentry-proxy" (action=issues) com filtros de status, período,
+ * ordenação e busca; mostra cartões com totais por nível (da página atual), a tabela de issues
+ * com link para abrir no Sentry e paginação pelo cursor que o Sentry devolve no cabeçalho Link.
+ * A chamada é feita com fetch direto (não supabase.functions.invoke) usando a URL e a chave pública abaixo.
+ */
 import { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -26,9 +35,12 @@ import {
   ChevronRight,
 } from 'lucide-react';
 
+// Endereço do projeto Supabase e chave pública (anon) usados na chamada direta da edge function.
+// ATENÇÃO: URL e chave anon estão repetidas aqui em vez de virem do client/variáveis de ambiente
 const SUPABASE_URL = 'https://hxtbsieodbtzgcvvkeqx.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh4dGJzaWVvZGJ0emdjdnZrZXF4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTUyMTkzMDMsImV4cCI6MjA3MDc5NTMwM30.iUYXhv6t2amvUSFsQQZm_jU-ofWD5BGNkj1X0XgCpn4';
 
+/** Um erro (issue) como o Sentry devolve. */
 interface SentryIssue {
   id: string;
   title: string;
@@ -43,7 +55,9 @@ interface SentryIssue {
   shortId: string;
 }
 
+/** Página do monitor de erros do Sentry. */
 export default function AdminErros() {
+  // ===== Seção: Estado (lista, filtros, paginação e totais) =====
   const [issues, setIssues] = useState<SentryIssue[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -55,11 +69,17 @@ export default function AdminErros() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [stats, setStats] = useState({ total: 0, critical: 0, error: 0, warning: 0, info: 0 });
 
+  // ===== Seção: Busca no Sentry =====
+  /**
+   * Busca uma página de issues no Sentry via "sentry-proxy" (25 por página).
+   * Recebe o cursor da página (null = primeira) e atualiza lista, totais e próximo cursor.
+   */
   const fetchIssues = async (pageCursor?: string | null) => {
     try {
       setLoading(true);
       setError(null);
 
+      // Monta os filtros da URL
       const params = new URLSearchParams();
       params.set('action', 'issues');
       if (status !== 'all') params.set('status', status);
@@ -69,6 +89,7 @@ export default function AdminErros() {
       if (pageCursor) params.set('cursor', pageCursor);
       params.set('limit', '25');
 
+      // Usa o token do usuário logado; se não houver sessão, manda a chave anon
       const { data: sessionData } = await supabase.auth.getSession();
       const response = await fetch(`${SUPABASE_URL}/functions/v1/sentry-proxy?${params.toString()}`, {
         method: 'GET',
@@ -108,15 +129,19 @@ export default function AdminErros() {
     }
   };
 
+  // Recarrega ao mudar status, período ou ordenação (a busca por texto só roda no botão/Enter)
   useEffect(() => {
     fetchIssues();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, period, sort]);
 
+  /** Busca pelo texto digitado, voltando para a primeira página. */
   const handleSearch = () => {
     fetchIssues(null);
   };
 
+  // ===== Seção: Aparência por nível do erro (selo e ícone) =====
+  /** Selo colorido do nível (Critical / Error / Warning / Info). */
   const getLevelBadge = (level: string) => {
     switch (level) {
       case 'fatal':
@@ -131,6 +156,7 @@ export default function AdminErros() {
     }
   };
 
+  /** Ícone colorido do nível do erro. */
   const getLevelIcon = (level: string) => {
     switch (level) {
       case 'fatal':
@@ -145,8 +171,10 @@ export default function AdminErros() {
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="container mx-auto p-6 max-w-7xl">
+      {/* Título e botão de atualizar */}
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
@@ -368,6 +396,7 @@ export default function AdminErros() {
                 </TableBody>
               </Table>
 
+              {/* ATENÇÃO: o botão "Anterior" volta sempre para a primeira página (fetchIssues(null)), não para a página anterior */}
               {/* Pagination */}
               <div className="flex items-center justify-between mt-4 pt-4 border-t">
                 <Button

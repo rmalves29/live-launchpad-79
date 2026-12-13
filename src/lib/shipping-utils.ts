@@ -1,13 +1,22 @@
+/**
+ * Arquivo: shipping-utils.ts
+ * Descobre quais integrações de frete (transportadoras) a loja tem ativas e qual Edge Function cota cada uma.
+ * Quem usa: checkout público (PublicCheckout), frete da live (live-shop.ts) e tela de Etiquetas.
+ * Lê o banco pela função RPC get_active_shipping_provider (SECURITY DEFINER, para não expor os tokens).
+ */
 import { supabase } from "@/integrations/supabase/client";
 
+/** Integrações de frete conhecidas (null = nenhuma). */
 export type ShippingProvider = 'melhor_envio' | 'mandae' | 'mandabem' | 'correios' | 'meuscorreios' | 'superfrete' | 'frenet' | 'fretebarato' | null;
 
+/** Integração ativa: qual é e o nome da Edge Function de cotação (e de teste, se houver). */
 export interface ActiveShippingIntegration {
   provider: ShippingProvider;
   functionName: string;
   testFunctionName: string | null;
 }
 
+/** Ordem de prioridade das integrações e a Edge Function de cada uma. */
 const PROVIDER_PRIORITY: Array<{ provider: Exclude<ShippingProvider, null>; functionName: string; testFunctionName: string | null }> = [
   { provider: 'superfrete', functionName: 'superfrete-shipping', testFunctionName: null },
   { provider: 'fretebarato', functionName: 'fretebarato-shipping', testFunctionName: null },
@@ -66,6 +75,7 @@ export async function getActiveShippingIntegrations(tenantId: string): Promise<A
 /**
  * Integração de frete "principal" do tenant (a de maior prioridade entre as ativas).
  * Usada onde só uma integração faz sentido (ex.: etiquetas de pedidos antigos, sem transportadora gravada).
+ * ATENÇÃO: a lista de prioridade abaixo está desatualizada: a ordem real (PROVIDER_PRIORITY) tem Frete Barato logo depois de SuperFrete.
  * Prioridade: SuperFrete > Frenet > Mandae > Manda Bem > Melhor Envio > Correios > MeusCorreios
  */
 export async function getActiveShippingIntegration(tenantId: string): Promise<ActiveShippingIntegration> {

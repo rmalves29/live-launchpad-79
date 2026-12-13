@@ -1,3 +1,12 @@
+/**
+ * Arquivo: live-shop.ts
+ * Biblioteca da vitrine pública "Loja da Live" (/t/:slug/live) no navegador da cliente.
+ * Quem usa: telas em src/pages/live/ (LiveShop, FinalizarPedido, LeadGate, PrizeLookup...), AffiliatePortal e InstagramIntegration.
+ * O que tem: tipos dos dados que a Edge Function live-shop devolve, formatadores (telefone, CPF, CEP, R$),
+ * a chamada liveApi (supabase.functions.invoke('live-shop')), prévia de cupom (mesma regra de _shared/coupon-rules.ts)
+ * e o cálculo de frete da live (ViaCEP + tabela app_settings/tenant_shipping_defaults + Edge Functions de cada transportadora).
+ * Regra: os valores daqui são só para mostrar; o servidor (live-shop) recalcula tudo na hora de fechar o pedido.
+ */
 import { supabase } from '@/integrations/supabase/client';
 import { fetchCustomShippingOptions } from '@/hooks/useCustomShippingOptions';
 import { getActiveShippingIntegrations, shippingProviderLabel, type ActiveShippingIntegration, type ShippingProvider } from '@/lib/shipping-utils';
@@ -6,6 +15,7 @@ import { computeCouponDiscount } from '../../supabase/functions/_shared/coupon-r
 import type { QtyFreeShip, QtyPricingConfig } from '@/lib/live-qty-tiers';
 
 // ---------------------------------------------------------------- tipos
+/** Variação de um produto (cor/tamanho) com preço, preço "de" (was) e estoque. */
 export interface LiveVariant {
   id: number;
   label: string;
@@ -17,6 +27,7 @@ export interface LiveVariant {
   image_url: string | null;
 }
 
+/** Card de produto da vitrine (produto simples ou com variações). */
 export interface LiveProduct {
   key: string;
   id: number;
@@ -34,6 +45,7 @@ export interface LiveProduct {
   size?: string | null;
 }
 
+/** Cupom disponível na live (percentual, fixo ou progressivo). */
 export interface LiveCoupon {
   code: string;
   discount_type: string;
@@ -48,6 +60,7 @@ export interface LiveCoupon {
   expires_at: string | null;
 }
 
+/** Tudo que a vitrine recebe ao abrir: loja, cupons, presentes, frete, pagamento, recursos ligados, kits etc. */
 export interface LiveCatalogMeta {
   tenant: { id: string; name: string; slug: string; logo_url: string | null; primary_color: string | null };
   coupons: LiveCoupon[];
@@ -77,6 +90,7 @@ export interface LiveCatalogMeta {
   live_promos?: { list: Array<Record<string, unknown>>; cat: Record<string, string | number> };
 }
 
+/** Recursos da vitrine que a lojista liga/desliga no painel (Loja da Live). */
 export interface LiveFeatures {
   precadastro?: boolean;
   /** só vale com o pré-cadastro ligado */
@@ -100,6 +114,7 @@ export interface LiveFeatures {
   kits?: { enabled: boolean };
 }
 
+/** Dados da cliente preenchidos no checkout da live. */
 export interface LiveCustomer {
   name: string;
   phone: string;
@@ -114,6 +129,7 @@ export interface LiveCustomer {
   state: string;
 }
 
+/** Uma linha do carrinho da live (produto/variação + quantidade + cópia dos dados para mostrar). */
 export interface CartLine {
   product_id: number;
   qty: number;
@@ -127,6 +143,7 @@ export interface CartLine {
   stock: number;
 }
 
+/** Uma opção de frete mostrada para a cliente (transportadora ou frete da própria loja). */
 export interface ShippingOption {
   id: string;
   name: string;
@@ -144,12 +161,15 @@ export const LIVE_SHOP_PUBLIC_BASE = 'https://app.cartzy.com.br';
 export const liveShopUrl = (slug: string) => `${LIVE_SHOP_PUBLIC_BASE}/t/${slug}/live`;
 
 // ---------------------------------------------------------------- utilidades
+/** Formata número como "R$ 12,34". */
 export const brl = (v: number) => 'R$ ' + (Number(v) || 0).toFixed(2).replace('.', ',');
 
+/** Deixa só os números. */
 export function onlyDigits(v: string) {
   return (v || '').replace(/\D/g, '');
 }
 
+/** Formata telefone enquanto digita: (31) 99999-9999. */
 export function formatPhone(v: string) {
   const d = onlyDigits(v).slice(0, 11);
   if (d.length <= 2) return d;
@@ -158,16 +178,19 @@ export function formatPhone(v: string) {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
+/** Formata CPF enquanto digita: 000.000.000-00. */
 export function formatCpf(v: string) {
   const d = onlyDigits(v).slice(0, 11);
   return d.replace(/(\d{3})(\d)/, '$1.$2').replace(/(\d{3})(\d)/, '$1.$2').replace(/(\d{3})(\d{1,2})$/, '$1-$2');
 }
 
+/** Formata CEP enquanto digita: 00000-000. */
 export function formatCep(v: string) {
   const d = onlyDigits(v).slice(0, 8);
   return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
 }
 
+/** Tira zeros da frente e o 55 (Brasil) do telefone, deixando DDD + número. */
 export function normalizeLocalPhone(v: string) {
   let d = onlyDigits(v).replace(/^0+/, '');
   if (d.length > 11 && d.startsWith('55')) d = d.slice(2);
@@ -195,6 +218,10 @@ export function liveDeviceId(): string {
   return id;
 }
 
+/**
+ * Chama a Edge Function live-shop com a ação pedida (ex.: catálogo, carrinho, finalizar).
+ * Sempre envia: slug da loja, afiliada (ref/attr_ref) e id do aparelho. Devolve o "data" da resposta ou lança erro.
+ */
 export async function liveApi<T = any>(action: string, tenantSlug: string, payload: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await supabase.functions.invoke('live-shop', {
     body: { action, tenant_slug: tenantSlug, ref: liveRefs.view, attr_ref: liveRefs.attr, device_id: liveDeviceId(), ...payload },
@@ -204,18 +231,22 @@ export async function liveApi<T = any>(action: string, tenantSlug: string, paylo
 }
 
 // ---------------------------------------------------------------- cálculos (espelham o servidor; o servidor recalcula)
+/** Total de uma linha (preço x quantidade). */
 export function lineTotal(l: CartLine) {
   return l.price * l.qty;
 }
 
+/** Soma do carrinho com os preços atuais, arredondada em centavos. */
 export function cartSubtotal(lines: CartLine[]) {
   return Math.round(lines.reduce((s, l) => s + lineTotal(l), 0) * 100) / 100;
 }
 
+/** Soma do carrinho pelo preço "de" (antes da promoção), para mostrar a economia. */
 export function cartOriginal(lines: CartLine[]) {
   return Math.round(lines.reduce((s, l) => s + (l.was || l.price) * l.qty, 0) * 100) / 100;
 }
 
+/** Prévia do desconto de um cupom neste carrinho (ok, valor e mensagem de erro). */
 export function previewCoupon(coupon: LiveCoupon | undefined, lines: CartLine[]): { ok: boolean; discount: number; message?: string } {
   if (!coupon) return { ok: false, discount: 0, message: 'Cupom inválido ou expirado.' };
   // Mesma regra do servidor (supabase/functions/_shared/coupon-rules.ts)
@@ -233,6 +264,7 @@ export function bestAutoCoupon(coupons: LiveCoupon[] | undefined, lines: CartLin
   return best;
 }
 
+/** Texto do cupom para a tela: título ("10% OFF") e regras (mínimo, faixas, promocionais). */
 export function describeCoupon(c: LiveCoupon) {
   let title = '';
   if (c.discount_type === 'percentage') title = `${c.discount_value}% OFF`;
@@ -255,6 +287,7 @@ export function describeCoupon(c: LiveCoupon) {
   return { title, rule: rules.join(' · ') || 'sem valor mínimo' };
 }
 
+/** Confere se o CPF é válido (dígitos verificadores). */
 export function validCpf(cpf: string) {
   const d = onlyDigits(cpf);
   if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
@@ -280,6 +313,7 @@ function parsePrice(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** Filtra as opções de cada transportadora para mostrar só os serviços que fazem sentido para ela. */
 function filterCarrierOptions(options: any[], provider: ShippingProvider) {
   const norm = (v: unknown) => String(v || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   return options.filter((o) => {
@@ -308,6 +342,7 @@ const shipCache = new Map<string, { ts: number; res: { options: ShippingOption[]
 // Também no navegador (30 min): a cliente que recarrega a página ou volta mais tarde vê o frete na hora.
 const SHIP_LS_TTL_MS = 30 * 60 * 1000;
 const SHIP_LS_PREFIX = 'cz_ship:';
+/** Lê o frete do cache (memória 5 min, depois navegador 30 min). Devolve null se não houver. */
 function shipCacheGet(key: string) {
   const mem = shipCache.get(key);
   if (mem && Date.now() - mem.ts < SHIP_TTL_MS) return mem;
@@ -320,6 +355,7 @@ function shipCacheGet(key: string) {
   } catch { /* sem localStorage (aba anônima etc.): segue sem */ }
   return null;
 }
+/** Guarda o frete calculado no cache. */
 function shipCacheSet(key: string, res: { options: ShippingOption[]; notice?: string }) {
   const v = { ts: Date.now(), res };
   shipCache.set(key, v);
@@ -327,10 +363,12 @@ function shipCacheSet(key: string, res: { options: ShippingOption[]; notice?: st
   if (!res.options.some((o) => !String(o.id).startsWith('custom_'))) return;
   try { localStorage.setItem(SHIP_LS_PREFIX + key, JSON.stringify(v)); } catch { /* cheio ou bloqueado */ }
 }
+// Cálculos em andamento (para não repetir a mesma cotação ao mesmo tempo), cache de CEP e das medidas padrão
 const shipInflight = new Map<string, Promise<{ options: ShippingOption[]; notice?: string }>>();
 const cepCache = new Map<string, Promise<{ state: string; city: string }>>();
 let appSettingsCache: { ts: number; p: Promise<any> } | null = null;
 
+/** Descobre estado e cidade do CEP pelo ViaCEP (espera até 4 s; guarda em cache). */
 function lookupCep(cep: string): Promise<{ state: string; city: string }> {
   let p = cepCache.get(cep);
   if (!p) {
@@ -349,6 +387,7 @@ function lookupCep(cep: string): Promise<{ state: string; city: string }> {
   return p;
 }
 
+/** Lê as medidas/peso padrão gerais (tabela app_settings), com cache de 5 min. */
 function loadAppSettings(): Promise<any> {
   if (!appSettingsCache || Date.now() - appSettingsCache.ts > SHIP_TTL_MS) {
     appSettingsCache = {
@@ -361,6 +400,11 @@ function loadAppSettings(): Promise<any> {
   return appSettingsCache.p;
 }
 
+/**
+ * Calcula as opções de frete da live para o CEP e o carrinho.
+ * Junta: fretes da própria loja (retirada, fixo, grátis) + cotação de cada transportadora ativa,
+ * aplica frete grátis da afiliada e frete grátis por quantidade de peças. Usa cache e evita cotação repetida.
+ */
 export async function calculateLiveShipping(params: {
   tenantId: string;
   cep: string;
@@ -373,6 +417,7 @@ export async function calculateLiveShipping(params: {
   /** Frete grátis por quantidade de itens: a modalidade escolhida pela loja sai por R$ 0 a partir de min_items peças. */
   freeShip?: QtyFreeShip | null;
 }): Promise<{ options: ShippingOption[]; notice?: string }> {
+  // Validação do CEP e chave do cache (loja + CEP + quantidade + valores + regras de frete grátis)
   const cep = onlyDigits(params.cep);
   if (cep.length !== 8) return { options: [] };
 
@@ -388,6 +433,7 @@ export async function calculateLiveShipping(params: {
   const running = shipInflight.get(key);
   if (running) return running;
 
+  // ===== Seção: cálculo de verdade (só roda quando não há cache) =====
   const job = (async () => {
     // frete grátis da afiliada: zera o preço de todas as opções quando o carrinho chega ao valor que ela definiu
     const freeAff = (list: ShippingOption[]): ShippingOption[] =>
@@ -432,6 +478,7 @@ export async function calculateLiveShipping(params: {
       return options;
     });
 
+    // Sem transportadora ativa: mostra só as opções da loja
     const extraDaysP = loadExtraDeliveryDays(params.tenantId);
     const actives = await activesP;
     if (actives.length === 0) {
@@ -440,6 +487,7 @@ export async function calculateLiveShipping(params: {
       return { options: only };
     }
 
+    // Monta o "pacote único" com as medidas padrão da loja (ou gerais) para cotar
     const app = await appP;
     const weight = app?.default_weight_kg ?? 0.01;
     const products = [{
@@ -486,6 +534,7 @@ export async function calculateLiveShipping(params: {
       }
     };
 
+    // Junta loja + transportadoras (mais barata primeiro quando há mais de uma) e aplica o frete grátis
     const [options, ...results] = await Promise.all([customP, ...actives.map(quote)]);
     let carrierOptions = results.flatMap((r) => r.options);
     if (multi) carrierOptions = [...carrierOptions].sort((a, b) => a.price - b.price);
@@ -497,6 +546,7 @@ export async function calculateLiveShipping(params: {
     return { options: free([...carrierOptions, ...options]) };
   })();
 
+  // Registra o cálculo em andamento e guarda o resultado no cache
   shipInflight.set(key, job);
   try {
     const res = await job;

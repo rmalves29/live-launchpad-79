@@ -6,12 +6,16 @@
 //       1. assinatura ainda ativa no Asaas e com cobrança vencida/pendente → link (invoiceUrl) dessa cobrança;
 //       2. senão (assinatura cancelada/inativa) → cria um novo link de pagamento recorrente mensal (R$ da assinatura).
 // A liberação do acesso é automática: o asaas-webhook recebe o pagamento e soma 30 dias.
+// Quem chama: tela src/pages/RenovarAssinatura.tsx. Tabelas: profiles e assinaturas_pendentes.
+// API externa: Asaas (via _shared/asaas.ts).
 
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { asaas, asaasConfig, AsaasError } from "../_shared/asaas.ts";
 
+/** Endereço do app (para onde o Asaas manda a cliente depois de pagar). */
 const APP_URL = (Deno.env.get("APP_URL") || "https://app.cartzy.com.br").replace(/\/$/, "");
+/** Cabeçalhos CORS e ajudante de resposta JSON. */
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -23,12 +27,14 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
 
+  // Confere o login: lê o usuário pelo token enviado
   const auth = req.headers.get("Authorization");
   if (!auth) return json({ error: "não autenticado" }, 401);
   const userClient = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
   const { data: u } = await userClient.auth.getUser();
   if (!u?.user) return json({ error: "usuário inválido" }, 401);
 
+  // Com chave de serviço: acha a empresa pelo perfil e o último cadastro de assinatura pelo Asaas dessa empresa
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
   const { data: profile } = await sb.from("profiles").select("tenant_id").eq("id", u.user.id).maybeSingle();
   if (!profile?.tenant_id) return json({ error: "sem empresa" }, 403);

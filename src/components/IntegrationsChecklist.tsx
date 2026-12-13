@@ -1,9 +1,16 @@
+/**
+ * IntegrationsChecklist — cartão "Checklist de Integrações" (só leitura) da empresa atual.
+ * Mostra se cada integração está ligada: Instagram Live, Bling ERP, WhatsApp, Pagamento e Melhor Envio.
+ * Tabelas lidas (uma consulta cada, via React Query): integration_whatsapp, integration_mp, integration_pagarme,
+ * integration_infinitepay, shipping_integrations (provider melhor_envio), integration_bling, integration_instagram.
+ */
 import { useTenantContext } from '@/contexts/TenantContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { CheckCircle2, XCircle, Loader2, MessageSquare, CreditCard, Truck, Building2, Wallet, Instagram, Sparkles } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 
+/** Uma linha do checklist: nome, ícone, ligado/desligado, detalhe e (no pagamento) qual gateway. */
 interface IntegrationStatus {
   name: string;
   icon: React.ReactNode;
@@ -12,10 +19,12 @@ interface IntegrationStatus {
   provider?: string;
 }
 
+/** Componente do cartão. Não recebe props; não aparece se não houver empresa. */
 export default function IntegrationsChecklist() {
   const { tenant } = useTenantContext();
   const tenantId = tenant?.id || '';
 
+  // ===== Seção: Consultas de status de cada integração =====
   // WhatsApp (qualquer provedor): só conta como conectado quando existe número conectado
   const { data: zapiIntegration, isLoading: zapiLoading } = useQuery({
     queryKey: ['whatsapp-status', tenantId],
@@ -115,6 +124,7 @@ export default function IntegrationsChecklist() {
     enabled: !!tenantId,
   });
 
+  // ===== Seção: Montagem do checklist =====
   const isLoading = zapiLoading || mpLoading || pagarmeLoading || infinitepayLoading || shippingLoading || blingLoading || instagramLoading;
 
   // Contagem de módulos ativos do Bling
@@ -128,6 +138,7 @@ export default function IntegrationsChecklist() {
     blingIntegration.sync_logistics,
   ].filter(Boolean).length : 0;
 
+  // ATENÇÃO: aqui a prioridade é InfinitePay > Mercado Pago > Pagar.me, mas quem cobra de verdade (_shared/payment-provider.ts) usa InfinitePay > Pagar.me > Mercado Pago; com Pagar.me e MP ativos o cartão mostra o gateway errado.
   // Determinar qual integração de pagamento está ativa
   const activePaymentProvider = infinitepayIntegration?.is_active
     ? 'infinitepay'
@@ -137,12 +148,14 @@ export default function IntegrationsChecklist() {
         ? 'pagarme' 
         : null;
 
+  /** Ícone do gateway de pagamento ativo. */
   const getPaymentIcon = () => {
     if (activePaymentProvider === 'infinitepay') return <Sparkles className="h-5 w-5" />;
     if (activePaymentProvider === 'pagarme') return <Wallet className="h-5 w-5" />;
     return <CreditCard className="h-5 w-5" />;
   };
 
+  /** Texto do gateway ativo (InfinitePay com o @handle; MP/Pagar.me com Produção ou Sandbox). */
   const getPaymentDetails = () => {
     if (activePaymentProvider === 'infinitepay') {
       return `InfinitePay (@${infinitepayIntegration?.handle || 'sem handle'})`;
@@ -156,6 +169,7 @@ export default function IntegrationsChecklist() {
     return 'Nenhum configurado';
   };
 
+  // Lista final exibida, na ordem do cartão.
   const integrations: IntegrationStatus[] = [
     {
       name: 'Instagram Live',
@@ -215,6 +229,7 @@ export default function IntegrationsChecklist() {
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
         ) : (
+          // Uma linha por integração: ícone, nome, detalhe e check verde ou X vermelho.
           integrations.map((integration) => (
             <div
               key={integration.name}

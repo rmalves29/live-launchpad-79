@@ -1,7 +1,9 @@
+// Quem usa: página de Integrações (TenantIntegrationsPage) e cadastro de empresas (TenantsManager).
 // Chaves canônicas das integrações exibidas na página /integrações.
 // Controle de visibilidade fica em tenants.enabled_integrations (JSONB).
 // Se a chave estiver ausente ou = true, a integração aparece; se = false, é ocultada.
 
+/** Lista de integrações que podem aparecer na página /integracoes (chave + nome). */
 export const INTEGRATION_KEYS = [
   { key: 'instagram', label: 'Instagram' },
   { key: 'bagy', label: 'Bagy' },
@@ -24,11 +26,13 @@ export const INTEGRATION_KEYS = [
   { key: 'whatsapp_oficial', label: 'WhatsApp Oficial' },
 ] as const;
 
+/** Tipo com as chaves válidas acima. */
 export type IntegrationKey = typeof INTEGRATION_KEYS[number]['key'];
 
 // Integrações em construção: ficam ocultas até o super admin ligar para a empresa (valor explícito = true).
 export const DEFAULT_OFF_INTEGRATIONS: string[] = ['olist'];
 
+/** Diz se a integração aparece para a empresa, conforme o mapa enabled_integrations. */
 export function isIntegrationEnabled(
   map: Record<string, boolean> | null | undefined,
   key: IntegrationKey | string

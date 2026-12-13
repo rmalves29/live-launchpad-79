@@ -1,6 +1,10 @@
 /**
  * Caixa padrão de envio da empresa (cm). É a medida que vai na pré-postagem dos Correios.
  * O Mini Envios tem caixa própria (16 x 11 x 3 cm) e não usa esta.
+ *
+ * Usado por: CorreiosIntegration.tsx (tela Integrações > Correios).
+ * Onde fica: colunas shipping_box_length_cm / shipping_box_width_cm / shipping_box_height_cm da tabela `tenants`
+ * (lidas pela Edge Function `correios-labels`). Todas vazias = usa o padrão do sistema.
  */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -11,21 +15,25 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, Package } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface Props {
   tenantId: string;
 }
 
+/** Converte texto em número aceitando vírgula decimal; devolve NaN se não for número. */
 const toNum = (v: string) => {
   const n = Number(v.replace(',', '.'));
   return Number.isFinite(n) ? n : NaN;
 };
 
+/** Cartão "Caixa padrão de envio" com comprimento, largura e altura em cm. */
 export default function CorreiosBoxSettings({ tenantId }: Props) {
   const { toast } = useToast();
   const [form, setForm] = useState({ length: '', width: '', height: '' });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Ao abrir: lê as medidas da caixa salvas na loja (tabela tenants).
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -45,6 +53,7 @@ export default function CorreiosBoxSettings({ tenantId }: Props) {
     return () => { alive = false; };
   }, [tenantId]);
 
+  /** Valida (as três entre 1 e 105 cm, ou todas vazias) e grava as medidas na tabela tenants; vazio grava null. */
   async function save() {
     const empty = !form.length.trim() && !form.width.trim() && !form.height.trim();
     const vals = { l: toNum(form.length), w: toNum(form.width), h: toNum(form.height) };

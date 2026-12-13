@@ -1,19 +1,32 @@
+/**
+ * Edge function "sync-bling-tracking" — busca no Bling o código de rastreio dos pedidos pagos que já foram enviados
+ * ao Bling e ainda não têm rastreio, e grava no pedido.
+ * Quem chama: cron (todas as lojas) e o painel de pedidos do Bling (src/components/integrations/BlingOrdersSyncPanel.tsx),
+ * podendo filtrar por loja e/ou por um pedido.
+ * Tabelas: orders, integration_bling (token; renova se faltar menos de 5 min). API externa: Bling v3 (pedidos/vendas).
+ * Regras: até 40 pedidos por rodada, 5 ao mesmo tempo, nova tentativa quando o Bling responde 429 (limite de uso).
+ * Só marca o pedido como "postado" quando o Bling diz "Atendido" e a loja não tem transportadora com API própria.
+ */
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
 import { blingAppCreds } from "../_shared/bling-app.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Endereço da API do Bling, máximo de pedidos por rodada e quantos consultar ao mesmo tempo. */
 const BLING_API_URL = "https://api.bling.com.br/Api/v3";
 const SYNC_BATCH_LIMIT = 40;
 const CONCURRENCY = 5;
 
+/** Espera "ms" milissegundos. */
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** GET no Bling que tenta de novo (até 3 vezes, esperando 0,7 s, 1,4 s...) quando recebe 429. Devolve resposta e texto. */
 async function blingFetchWithRetry(
   url: string,
   options: RequestInit,
@@ -32,6 +45,7 @@ async function blingFetchWithRetry(
   throw new Error("Unreachable");
 }
 
+/** Devolve um token válido do Bling da loja, renovando com o refresh token se estiver para vencer. Null se não der. */
 async function getValidAccessToken(supabase: any, integration: any): Promise<string | null> {
   if (integration.token_expires_at) {
     const expiresAt = new Date(integration.token_expires_at);
@@ -70,6 +84,7 @@ async function getValidAccessToken(supabase: any, integration: any): Promise<str
   return integration.access_token;
 }
 
+/** Roda a função em todos os itens, em blocos de "concurrency" ao mesmo tempo. */
 async function runConcurrent<T>(
   items: T[],
   fn: (item: T) => Promise<void>,
@@ -80,12 +95,14 @@ async function runConcurrent<T>(
   }
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Filtros opcionais vindos no corpo (loja e pedido)
     let filterTenantId: string | null = null;
     let filterOrderId: number | null = null;
     try {
@@ -104,6 +121,7 @@ serve(async (req: Request) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Pedidos pagos, não cancelados, já no Bling e sem rastreio
     let query = supabase
       .from("orders")
       .select("id, tenant_id, bling_order_id, customer_phone, customer_name, unique_order_id")
@@ -131,6 +149,7 @@ serve(async (req: Request) => {
 
     console.log(`📊 [sync-bling-tracking] ${orders.length} pedidos para verificar`);
 
+    // Pega um token por loja (uma vez só) antes de consultar os pedidos
     const tenantIds = [...new Set(orders.map(o => o.tenant_id))];
 
     const { data: blingIntegrations } = await supabase
@@ -154,6 +173,7 @@ serve(async (req: Request) => {
 
     let syncedCount = 0;
 
+    // Consulta cada pedido no Bling e procura o rastreio nos volumes do transporte
     await runConcurrent(orders, async (order) => {
       const accessToken = tokenByTenant.get(order.tenant_id);
       if (!accessToken) {

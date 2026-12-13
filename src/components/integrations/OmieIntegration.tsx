@@ -3,6 +3,12 @@
  * Autenticação via App Key + App Secret (sem OAuth)
  * Permite configurar credenciais, testar conexão, selecionar empresa e módulos
  */
+/*
+ * Quem usa: tela de Integrações (TenantIntegrationsPage).
+ * Banco: tabela integration_omie (credenciais, módulos ligados, empresa escolhida, ativo, última sincronização).
+ * Edge Functions (chamadas por fetch com o token do usuário logado): omie-test-connection, omie-list-stores,
+ * omie-sync-orders (envia pedidos ao Omie) e omie-sync-products (importa produtos do Omie).
+ */
 
 import { useState, useEffect } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
@@ -38,10 +44,13 @@ import {
   Store,
 } from 'lucide-react';
 
+// ===== Seção: Tipos e constantes =====
+/** Props: loja (tenantId). */
 interface OmieIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela integration_omie. */
 interface OmieIntegrationData {
   id: string;
   tenant_id: string;
@@ -60,6 +69,7 @@ interface OmieIntegrationData {
   updated_at: string;
 }
 
+/** Empresa da conta Omie (resposta de omie-list-stores). */
 interface OmieEmpresa {
   codigo_empresa: number;
   razao_social: string;
@@ -69,6 +79,7 @@ interface OmieEmpresa {
   estado: string;
 }
 
+/** Módulos que a loja pode ligar/desligar (a chave é o nome da coluna em integration_omie). */
 const SYNC_MODULES = [
   {
     key: 'sync_orders',
@@ -96,9 +107,13 @@ const SYNC_MODULES = [
   },
 ] as const;
 
+/** Endereço fixo do Supabase usado nas chamadas fetch às Edge Functions. */
 const SUPABASE_URL = 'https://hxtbsieodbtzgcvvkeqx.supabase.co';
 
+// ===== Seção: Componente principal =====
+/** Tela de configuração do Omie ERP. Recebe o tenantId (loja). */
 export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
+  // Estado: credenciais digitadas, teste de conexão, empresas encontradas e módulos ligados
   const queryClient = useQueryClient();
   const [appKey, setAppKey] = useState('');
   const [appSecret, setAppSecret] = useState('');
@@ -115,6 +130,8 @@ export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
     sync_invoices: false,
   });
 
+  // ===== Seção: Carregamento =====
+  // (também preenche o formulário com o que está salvo)
   // Buscar integração existente
   const { data: integration, isLoading } = useQuery({
     queryKey: ['omie-integration', tenantId],
@@ -145,6 +162,7 @@ export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
     enabled: !!tenantId,
   });
 
+  // ===== Seção: Ações =====
   // Carregar lojas quando tiver credenciais e integração
   const loadStores = async () => {
     if (!appKey || !appSecret) {
@@ -189,8 +207,10 @@ export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
   // Salvar credenciais
   const saveMutation = useMutation({
     mutationFn: async () => {
+      // ATENÇÃO: a empresa escolhida é procurada aqui mas não entra no payload — omie_empresa_id/omie_empresa_nome não são salvos por esta tela.
       const selectedEmpresa = empresas.find(e => e.codigo_empresa.toString() === selectedEmpresaId);
       
+      // Só credenciais e módulos são gravados
       const payload: any = {
         tenant_id: tenantId,
         app_key: appKey || null,
@@ -202,6 +222,7 @@ export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
         updated_at: new Date().toISOString(),
       };
 
+      // Atualiza a linha existente ou cria uma nova
       if (integration?.id) {
         const { error } = await supabase
           .from('integration_omie' as any)
@@ -226,6 +247,7 @@ export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
     },
   });
 
+  // (se der certo, já busca as empresas)
   // Testar conexão
   const testConnection = async () => {
     if (!appKey || !appSecret) {
@@ -345,15 +367,18 @@ export default function OmieIntegration({ tenantId }: OmieIntegrationProps) {
     },
   });
 
+  /** Liga/desliga um módulo só na tela (grava ao clicar em Salvar). */
   const toggleModule = (key: string) => {
     setModules(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
+  // Valores derivados para a tela: módulos ligados, se tem credenciais e nome da empresa para mostrar
   const activeModulesCount = Object.values(modules).filter(Boolean).length;
   const hasCredentials = !!(appKey && appSecret);
   const selectedEmpresaNome = integration?.omie_empresa_nome || 
     empresas.find(e => e.codigo_empresa.toString() === selectedEmpresaId)?.nome_fantasia || '';
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-32">

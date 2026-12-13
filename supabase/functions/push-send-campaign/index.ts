@@ -1,8 +1,17 @@
+/**
+ * push-send-campaign — envia uma campanha de notificação push (título, texto, imagem e link) para as clientes inscritas da loja.
+ * Quem chama: a tela de Notificações Push da loja (campanha, teste para um telefone ou contatos escolhidos).
+ * Públicos: todas, pagas, não pagas (com período opcional) ou compradoras; filtro opcional por estado (UF).
+ * Tabelas: push_subscriptions, customers (estado), orders (público), tenants (nome e logo), push_campaigns (histórico),
+ * push_notifications_log (cada envio). Envio: _shared/web-push.ts. Inscrição que não existe mais é desativada.
+ * ATENÇÃO: só registra quem chama (não bloqueia); não confere se o usuário é da loja antes de disparar a campanha.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { sendWebPush } from "../_shared/web-push.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -11,6 +20,7 @@ const corsHeaders = {
 // Normalize phone to digits only for cross-source matching
 const digits = (v: any) => String(v ?? "").replace(/\D+/g, "");
 
+// ===== Seção: Entrada e leitura dos filtros =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   observeCaller(req, "push-send-campaign"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -42,6 +52,7 @@ serve(async (req) => {
     if (isTest && !targeted) {
       return new Response(JSON.stringify({ success: false, error: "Informe o telefone de quem vai receber o teste" }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
+    // Público válido e período em horário de Brasília (só usado para pagas/não pagas)
     const allowedAud = new Set(["all", "paid", "unpaid", "buyers"]);
     const aud = allowedAud.has(audience) ? audience : "all";
     const ufList: string[] = Array.isArray(states) ? states.map((s: any) => String(s).toUpperCase().trim()).filter(Boolean) : [];
@@ -147,6 +158,7 @@ serve(async (req) => {
       }
     }
 
+    // ===== Seção: Registra a campanha =====
     // 3) Register campaign
     const { data: tenantRow } = await supabase.from("tenants").select("name, logo_url").eq("id", tenant_id).maybeSingle();
     const tenantName = (tenantRow as any)?.name?.trim() || "";
@@ -165,6 +177,7 @@ serve(async (req) => {
         }).select("id").single();
     const campaignId = campaign?.id;
 
+    // ===== Seção: Envio =====
     // 4) Dispatch
     let sent = 0, failed = 0;
     for (const s of subs) {

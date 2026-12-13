@@ -5,28 +5,37 @@
 //
 // Acesso: chave de serviço (cron) ou usuário super_admin.
 // Body: { mode?: "scan" | "apply" (padrão scan = só mostra), since_days?: number (padrão 60), debug?: boolean }
+// Tabelas: pagarme_recurring_links (planos dos links), subscription_recurrences (assinaturas feitas dentro do Cartzy, ignoradas aqui),
+// platform_pagarme_credits (cobranças já creditadas), tenants, webhook_logs. Banco: platform_pagarme_resolve (acha a empresa
+// pelo cliente/e-mail/telefone/documento) e platform_pagarme_payment (credita os dias). Body opcional: charge_ids.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Endereço base da API v5 da Pagar.me. */
 const API = "https://api.pagar.me/core/v5";
+/** Nome do link recorrente (em minúsculas) para a chave do plano por módulo. */
 const KEY_BY_NAME: Record<string, string> = {
   "sistema live": "live",
   "sistema de grupos vip": "grupos_vip",
   "pacote completo": "completo",
 };
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
+// ===== Seção: Entrada e permissão =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const url = Deno.env.get("SUPABASE_URL") ?? "";
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   const admin = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
 
+  // Aceita: chave service role, segredo do agendador (conferido no banco) ou usuário super admin
   const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   let allowed = !!token && token === serviceKey;
   const cronSecret = req.headers.get("x-pagarme-cron-secret");
@@ -47,12 +56,14 @@ Deno.serve(async (req) => {
   const apiKey = Deno.env.get("PAGARME_ORDERZAP_API_KEY");
   if (!apiKey) return json({ success: false, error: "PAGARME_ORDERZAP_API_KEY não configurada" });
 
+  // Lê o modo (scan/apply) e o período em dias (entre 1 e 400)
   let input: any = {};
   try { input = await req.json(); } catch { /* corpo vazio = scan */ }
   const apply = input?.mode === "apply";
   const sinceDays = Math.min(Math.max(Number(input?.since_days) || 60, 1), 400);
   const since = Date.now() - sinceDays * 864e5;
 
+  /** Faz um GET na Pagar.me e devolve { ok, status, body } (body em JSON quando possível). */
   const get = async (path: string) => {
     const r = await fetch(`${API}${path}`, { headers: { Authorization: "Basic " + btoa(`${apiKey}:`), "User-Agent": "cartzy/1.0" } });
     const text = await r.text();
@@ -73,6 +84,7 @@ Deno.serve(async (req) => {
     const { data: own } = await admin.from("subscription_recurrences").select("pagarme_subscription_id");
     const ownSubs = new Set((own ?? []).map((r: any) => r.pagarme_subscription_id));
 
+    // Lista as assinaturas da conta (até 40 páginas de 100) e fica só com as dos links que não foram criadas dentro do Cartzy
     const subs: any[] = [];
     for (let page = 1; page <= 40; page++) {
       const r = await get(`/subscriptions?page=${page}&size=100`);
@@ -85,6 +97,7 @@ Deno.serve(async (req) => {
       if (rows.length < 100) break;
     }
 
+    // ===== Seção: Cobranças pagas de cada assinatura =====
     const results: any[] = [];
     const waiting: any[] = [];
     let debugSample: any = null;
@@ -93,11 +106,13 @@ Deno.serve(async (req) => {
       const inv = await get(`/invoices?subscription_id=${encodeURIComponent(s.id)}&size=50`);
       const invoices: any[] = inv.ok && Array.isArray(inv.body?.data) ? inv.body.data : [];
       if (input?.debug && !debugSample) debugSample = { subscription_keys: Object.keys(s), invoice_keys: invoices[0] ? Object.keys(invoices[0]) : null, invoice_status: inv.status };
+      // Dados do cliente da assinatura (telefone montado com DDI + DDD + número)
       const cust = s.customer || {};
       const mp = cust?.phones?.mobile_phone || cust?.phones?.home_phone || null;
       const phone = mp ? `${mp.country_code || ""}${mp.area_code || ""}${mp.number || ""}` : null;
       let paidCount = 0;
 
+      // Para cada fatura paga dentro do período: vê se já foi creditada e de qual empresa é
       for (const iv of invoices) {
         const ch = iv?.charge || null;
         const paid = iv?.status === "paid" || ch?.status === "paid";
@@ -120,6 +135,7 @@ Deno.serve(async (req) => {
           tenantName = tt?.name ?? null;
         }
 
+        // Linha do relatório desta cobrança
         const row: any = {
           subscription_id: s.id, plan: s._plan_key, charge_id: chargeId, paid_at: paidAt, amount,
           customer: cust?.name || null, email: cust?.email || null, document: cust?.document || null,
@@ -145,6 +161,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // ===== Seção: Resumo e resposta =====
     const summary = {
       subscriptions_from_links: subs.length,
       paid_charges: results.length,

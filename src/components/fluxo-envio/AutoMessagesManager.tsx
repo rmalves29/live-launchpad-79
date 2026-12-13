@@ -1,3 +1,12 @@
+/**
+ * AutoMessagesManager — aba "Automações" do Fluxo de Envio (grupos VIP de WhatsApp).
+ * Quem usa: src/pages/fluxo-envio/Index.tsx.
+ * Dois tipos de automação:
+ *  - Entrada: mensagem de boas-vindas quando alguém entra num grupo (tabela `fe_auto_messages`, event_type "join").
+ *  - Saída → Retorno: quando alguém sai, manda convite no privado para voltar e, se voltar, um cupom
+ *    (tabela `fe_return_automations`; pendências em `fe_return_pending`; números em `fe_return_automation_stats`).
+ * Esta tela só configura; quem envia são as funções fe-* do servidor. Imagens vão para o Storage "product-images".
+ */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -17,6 +26,8 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 
+// ===== Seção: Tipos e valores padrão =====
+/** Mensagem automática de entrada (boas-vindas), com contador de envios. */
 interface AutoMessage {
   id: string;
   tenant_id: string;
@@ -31,6 +42,7 @@ interface AutoMessage {
   last_sent_at: string | null;
 }
 
+/** Automação de retorno: grupos/campanhas onde vale, mensagens de convite e recompensa, cupom, validade e intervalo mínimo. */
 interface ReturnAutomation {
   id: string;
   tenant_id: string;
@@ -46,12 +58,15 @@ interface ReturnAutomation {
   is_active: boolean;
 }
 
+// Itens simples usados nos seletores (grupos, campanhas e cupons da loja).
 interface FeGroup { id: string; group_name: string; }
 interface FeCampaign { id: string; name: string; }
 interface Coupon { id: string; code: string; }
 
+/** Onde a mensagem de entrada vale: todos os grupos, um grupo ou uma campanha. */
 type ScopeType = 'all' | 'group' | 'campaign';
 
+/** Formulário da automação de entrada. */
 interface JoinForm {
   event_type: 'join';
   content_type: string;
@@ -61,6 +76,7 @@ interface JoinForm {
   scope_id: string;
 }
 
+/** Formulário da automação de saída/retorno. */
 interface LeaveForm {
   event_type: 'leave';
   name: string;
@@ -74,6 +90,7 @@ interface LeaveForm {
   is_active: boolean;
 }
 
+// Valores iniciais dos formulários (com textos-modelo de convite e recompensa).
 const defaultJoin: JoinForm = {
   event_type: 'join',
   content_type: 'text',
@@ -96,6 +113,8 @@ const defaultLeave: LeaveForm = {
   is_active: true,
 };
 
+// ===== Seção: Componente principal =====
+/** Aba de automações do Fluxo de Envio. */
 export default function AutoMessagesManager() {
   const { tenant } = useTenant();
   const { toast } = useToast();
@@ -115,6 +134,10 @@ export default function AutoMessagesManager() {
   const [joinForm, setJoinForm] = useState<JoinForm>({ ...defaultJoin });
   const [leaveForm, setLeaveForm] = useState<LeaveForm>({ ...defaultLeave });
 
+  /**
+   * Carrega tudo de uma vez: mensagens de entrada, automações de retorno, grupos onde a loja é admin e ativos,
+   * campanhas, cupons (menos os só da live), totais de quem saiu/voltou e números por automação.
+   */
   const fetchData = useCallback(async () => {
     if (!tenant) return;
     setLoading(true);
@@ -144,6 +167,7 @@ export default function AutoMessagesManager() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+  /** Envia a imagem da mensagem de entrada (JPG/PNG/WebP/GIF até 5 MB) para o Storage e guarda o link público. */
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !tenant) return;
@@ -166,6 +190,7 @@ export default function AutoMessagesManager() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  /** Abre a janela para criar uma automação nova (começa em "Entrada"). */
   const openCreate = () => {
     setEditingId(null);
     setEventType('join');
@@ -174,6 +199,7 @@ export default function AutoMessagesManager() {
     setDialogOpen(true);
   };
 
+  /** Abre a janela editando uma mensagem de entrada (descobre se ela vale para todos, um grupo ou uma campanha). */
   const openEditJoin = (msg: AutoMessage) => {
     setEditingId(msg.id);
     setEventType('join');
@@ -190,6 +216,7 @@ export default function AutoMessagesManager() {
     setDialogOpen(true);
   };
 
+  /** Abre a janela editando uma automação de retorno (campanhas se tiver campanha; senão grupos). */
   const openEditLeave = (a: ReturnAutomation) => {
     setEditingId(a.id);
     setEventType('leave');
@@ -209,6 +236,7 @@ export default function AutoMessagesManager() {
     setDialogOpen(true);
   };
 
+  /** Valida e salva a mensagem de entrada (insert se nova, update se edição). */
   const saveJoin = async () => {
     if (!tenant || !joinForm.content_text.trim()) { toast({ title: 'Preencha o texto', variant: 'destructive' }); return; }
     if (joinForm.content_type === 'image' && !joinForm.media_url) { toast({ title: 'Anexe uma imagem', variant: 'destructive' }); return; }
@@ -234,12 +262,14 @@ export default function AutoMessagesManager() {
     else { toast({ title: 'Salvo' }); setDialogOpen(false); fetchData(); }
   };
 
+  /** Valida e salva a automação de retorno; o convite sai na hora (delay_minutes sempre 0). */
   const saveLeave = async () => {
     if (!tenant) return;
     if (!leaveForm.name.trim() || leaveForm.scope_ids.length === 0 || !leaveForm.invite_message.trim() || !leaveForm.reward_message.trim()) {
       toast({ title: 'Preencha nome, escopo e mensagens', variant: 'destructive' });
       return;
     }
+    // ATENÇÃO: a janela não tem campo para escolher o cupom — coupon_code fica vazio em automações novas, e a lista "coupons" carregada no início não é usada na tela.
     const payload = {
       tenant_id: tenant.id,
       name: leaveForm.name,
@@ -260,8 +290,10 @@ export default function AutoMessagesManager() {
     else { toast({ title: 'Salvo' }); setDialogOpen(false); fetchData(); }
   };
 
+  // Botão "Criar/Salvar" chama o salvamento do tipo escolhido.
   const save = () => (eventType === 'join' ? saveJoin() : saveLeave());
 
+  // Liga/desliga direto na lista.
   const toggleJoin = async (msg: AutoMessage) => {
     await supabase.from('fe_auto_messages' as any).update({ is_active: !msg.is_active } as any).eq('id', msg.id);
     fetchData();
@@ -271,6 +303,7 @@ export default function AutoMessagesManager() {
     fetchData();
   };
 
+  // Remove (depois de confirmar); na de retorno, os convites pendentes são cancelados.
   const deleteJoin = async (id: string) => {
     if (!confirm('Remover?')) return;
     await supabase.from('fe_auto_messages' as any).delete().eq('id', id); fetchData();
@@ -280,12 +313,14 @@ export default function AutoMessagesManager() {
     await supabase.from('fe_return_automations' as any).delete().eq('id', id); fetchData();
   };
 
+  /** Texto de onde a mensagem de entrada vale (campanha, grupo ou todos). */
   const getJoinScope = (msg: AutoMessage) => {
     if (msg.campaign_id) return `Campanha: ${campaigns.find(c => c.id === msg.campaign_id)?.name || ''}`;
     if (msg.group_id) return groups.find(g => g.id === msg.group_id)?.group_name || 'Grupo';
     return 'Todos os grupos';
   };
 
+  /** Marca/desmarca um grupo ou campanha na automação de retorno. */
   const toggleScopeId = (id: string) => {
     setLeaveForm(f => ({
       ...f,
@@ -297,6 +332,7 @@ export default function AutoMessagesManager() {
 
   return (
     <div className="space-y-6">
+      {/* Título + botão "Nova Automação" */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h3 className="text-lg font-semibold text-foreground">Automações</h3>
@@ -418,6 +454,7 @@ export default function AutoMessagesManager() {
         )}
       </div>
 
+      {/* Janela de criar/editar (o tipo de evento não muda ao editar) */}
       {/* Dialog */}
       <Dialog open={dialogOpen} onOpenChange={(o) => { setDialogOpen(o); if (!o) setEditingId(null); }}>
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
@@ -441,6 +478,7 @@ export default function AutoMessagesManager() {
               </Select>
             </div>
 
+            {/* Campos da automação de entrada */}
             {eventType === 'join' && (
               <>
                 <div>
@@ -506,6 +544,7 @@ export default function AutoMessagesManager() {
               </>
             )}
 
+            {/* Campos da automação de saída/retorno */}
             {eventType === 'leave' && (
               <>
                 <div>

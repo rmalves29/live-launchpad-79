@@ -1,5 +1,10 @@
 // Loja da Live > Preço por quantidade: faixas "N peças = R$ X", produtos que entram e frete grátis a partir de X itens.
 // A regra é calculada no servidor (supabase/functions/_shared/live-qty-tiers.ts); a vitrine só mostra a mesma conta.
+// Usada na aba "Preço por quantidade" da tela Loja da Live (./Index.tsx). A configuração fica em
+// live_shop_settings.features.qtd (via hook useLiveFeatures); os produtos selecionados ficam marcados em
+// products.live_qty_tier. A cotação de teste de frete usa calculateLiveShipping (@/lib/live-shop).
+
+// ===== Seção: Tipos e ajudantes =====
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -14,12 +19,18 @@ import { useLiveFeatures } from './useLiveFeatures';
 import { calculateLiveShipping, onlyDigits, type ShippingOption } from '@/lib/live-shop';
 import { qtyPricingConfig, type QtyFreeShip, type QtyPricingConfig } from '@/lib/live-qty-tiers';
 
+/** Uma faixa do formulário (peças e valor como texto, do jeito que a pessoa digita). */
 type TierRow = { qty: string; price: string };
+/** Produto da live na lista de seleção (com a marca live_qty_tier). */
 type Prod = { id: number; code: string; name: string; live_qty_tier: boolean };
 
+/** Formata número como moeda brasileira (R$). */
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+/** Tira caracteres que quebrariam o filtro `.or()` do Supabase na busca. */
 const clean = (t: string) => t.replace(/[%,()"\\]/g, '');
 
+// ===== Seção: Componente =====
+/** Tela do preço por quantidade: tipo de preço, faixas, produtos que entram e frete grátis a partir de X itens. */
 export function QtyPricingManager() {
   const { tenant } = useTenant();
   const { features, loading, setFeature } = useLiveFeatures();
@@ -32,12 +43,14 @@ export function QtyPricingManager() {
   const [services, setServices] = useState<ShippingOption[]>([]);
   const [loadingServices, setLoadingServices] = useState(false);
 
+  // Quando a configuração salva chega (live_shop_settings.features.qtd), preenche o formulário e as faixas
   useEffect(() => {
     const c = qtyPricingConfig(features.qtd);
     setCfg({ ...c, enabled: (features.qtd as any)?.enabled === true, free_ship: { ...c.free_ship, enabled: (features.qtd as any)?.free_ship?.enabled === true } });
     if (c.tiers.length) setRows(c.tiers.map((t) => ({ qty: String(t.qty), price: String(t.price) })));
   }, [features.qtd]);
 
+  /** Lista produtos da live: com busca, procura por código/nome; sem busca, mostra só os já selecionados (até 50). */
   const loadProds = useCallback(async () => {
     if (!tenant?.id) return;
     // coluna nova (live_qty_tier) ainda fora dos tipos gerados: consulta sem tipos
@@ -49,8 +62,10 @@ export function QtyPricingManager() {
     setProds(((data as any[]) || []).map((p) => ({ ...p, live_qty_tier: p.live_qty_tier === true })));
   }, [tenant?.id, prodQ]);
 
+  // Recarrega a lista de produtos 250 ms depois de digitar na busca
   useEffect(() => { const t = setTimeout(loadProds, 250); return () => clearTimeout(t); }, [loadProds]);
 
+  /** Valida (faixas com 2+ peças e valor; frete grátis com mínimo e modalidade) e grava em live_shop_settings.features.qtd. */
   async function save(next: QtyPricingConfig, tierRows: TierRow[] = rows) {
     const tiers = tierRows
       .map((r) => ({ qty: Math.floor(Number(r.qty)), price: Math.round(Number(String(r.price).replace(',', '.')) * 100) / 100 }))
@@ -70,6 +85,7 @@ export function QtyPricingManager() {
     }
   }
 
+  /** Marca/desmarca um produto como participante do preço por quantidade (products.live_qty_tier). */
   async function toggleProd(p: Prod, on: boolean) {
     const { error } = await (supabase as any).from('products').update({ live_qty_tier: on }).eq('id', p.id).eq('tenant_id', tenant!.id);
     if (error) { toast({ title: 'Não foi possível salvar', description: error.message, variant: 'destructive' }); return; }
@@ -79,6 +95,7 @@ export function QtyPricingManager() {
   // Cotação de teste nas integrações de frete da loja: a lista de modalidades vem do que elas devolvem.
   async function loadServices() {
     const cep = onlyDigits(testCep);
+    // ATENÇÃO: há try/finally sem catch; se a cotação der erro, nenhum aviso aparece para a pessoa.
     if (cep.length !== 8 || !tenant?.id) { toast({ title: 'Informe um CEP de teste com 8 dígitos', variant: 'destructive' }); return; }
     setLoadingServices(true);
     try {
@@ -93,6 +110,7 @@ export function QtyPricingManager() {
     }
   }
 
+  /** Guarda no rascunho a modalidade escolhida para o frete grátis (transportadora integrada usa o id bruto). */
   function pickService(id: string) {
     const o = services.find((s) => s.id === id);
     if (!o) return;
@@ -106,11 +124,13 @@ export function QtyPricingManager() {
     setCfg({ ...cfg, free_ship });
   }
 
+  // Texto da modalidade atual do frete grátis
   const fs = cfg.free_ship;
   const currentLabel = fs.service_id ? `${fs.company} · ${fs.service_name}` : 'Nenhuma escolhida';
 
   return (
     <div className="space-y-4">
+      {/* Card: liga/desliga, tipo de preço, faixas, produtos que entram */}
       <Card className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -136,6 +156,7 @@ export function QtyPricingManager() {
           </select>
         </div>
 
+        {/* Faixas "N peças = R$ X" (com cálculo de ajuda ao lado) */}
         <div className="space-y-2">
           {rows.map((r, i) => (
             <div key={i} className="flex items-end gap-2">
@@ -160,6 +181,7 @@ export function QtyPricingManager() {
         <Button onClick={() => save(cfg)} disabled={saving}>Salvar</Button>
       </Card>
 
+      {/* Card: produtos selecionados (só quando "Só os produtos selecionados") */}
       {cfg.scope === 'selected' && (
         <Card className="p-4 space-y-3">
           <h3 className="font-semibold">Produtos selecionados</h3>
@@ -183,6 +205,7 @@ export function QtyPricingManager() {
         </Card>
       )}
 
+      {/* Card: frete grátis a partir de X itens (cotação de teste para escolher a modalidade) */}
       <Card className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>

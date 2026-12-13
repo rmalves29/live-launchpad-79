@@ -1,21 +1,38 @@
+/**
+ * Edge Function bling-webhook — recebe os avisos (webhooks) que o Bling manda para o Cartzy.
+ * Quem chama: o próprio Bling (URL cadastrada no aplicativo da loja); reenvios pela função webhook-retry.
+ * Dois tipos de aviso:
+ *  1) Produto e estoque: exigem assinatura válida, respondem na hora e sincronizam em segundo plano
+ *     (_shared/bling-product-sync.ts). Avisos repetidos são descartados pela tabela bling_webhook_events.
+ *  2) Pedido (criado/atualizado): acha o pedido do Cartzy e grava o código de rastreio; "Atendido" pode confirmar a postagem.
+ * Usa: tabelas orders, integration_bling, webhook_logs, bling_webhook_events, erp_stock_sync_state; API v3 do Bling.
+ * O WhatsApp com o rastreio NÃO sai daqui: é disparado por um gatilho do banco ao gravar o código.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
 import { diagnoseSignature, findIntegrationBySignature, syncProductEvent, syncStockEvent, touchErpState, validToken } from "../_shared/bling-product-sync.ts";
 import { blingAppCreds } from "../_shared/bling-app.ts";
 
+// ===== Seção: Configuração e utilitários =====
+/** Cabeçalhos CORS (inclui os cabeçalhos de assinatura do Bling). */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-bling-signature, x-bling-signature-256',
 };
 
+/** Endereço base da API v3 do Bling. */
 const BLING_API_URL = 'https://api.bling.com.br/Api/v3';
 
+/** Espera o tempo informado em milissegundos. */
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+// ===== Seção: Acesso à API do Bling (token e consulta de pedido) =====
 /**
  * Fetch with retry for Bling rate limits (429)
  */
+// Tenta até 3 vezes quando o Bling responde 429 (muitas chamadas), esperando 0,7 s, 1,4 s... entre as tentativas.
+// Devolve a resposta e o texto do corpo.
 async function blingFetchWithRetry(
   url: string,
   options: RequestInit,
@@ -37,6 +54,9 @@ async function blingFetchWithRetry(
 /**
  * Refresh Bling token if needed
  */
+// Devolve o token de acesso da loja; se vence em menos de 5 min, renova no Bling e salva em integration_bling.
+// Devolve null se não conseguiu renovar.
+// ATENÇÃO: faz o mesmo que a função de token de _shared/bling-product-sync.ts (lógica duplicada).
 async function getValidAccessToken(supabase: any, integration: any): Promise<string | null> {
   if (integration.token_expires_at) {
     const expiresAt = new Date(integration.token_expires_at);
@@ -78,6 +98,7 @@ async function getValidAccessToken(supabase: any, integration: any): Promise<str
 /**
  * Fetch full order details from Bling and extract tracking info
  */
+// Devolve o código de rastreio (do primeiro volume que tiver) e a transportadora do pedido no Bling; null se falhar.
 async function fetchBlingOrderTracking(
   blingOrderId: number,
   accessToken: string
@@ -121,6 +142,7 @@ async function fetchBlingOrderTracking(
   }
 }
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -131,6 +153,7 @@ serve(async (req) => {
   const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
   try {
+    // Lê o corpo cru (a assinatura é conferida sobre o texto exato) e converte em JSON
     const rawBody = await req.text();
     const body = JSON.parse(rawBody);
 
@@ -139,6 +162,7 @@ serve(async (req) => {
     // Respondem 2xx na hora (o Bling espera até 5 s) e processam em segundo plano.
     const resource = String(body?.event || "").split(".")[0];
     if (["product", "stock", "virtual_stock"].includes(resource)) {
+      // Assinatura não bate com nenhuma loja: registra em webhook_logs e recusa (401)
       const integ = await findIntegrationBySignature(supabase, rawBody, req.headers.get("x-bling-signature-256"), body?.companyId);
       if (!integ) {
         const diag = await diagnoseSignature(supabase, rawBody, req.headers.get("x-bling-signature-256")).catch(() => ({}));
@@ -146,6 +170,7 @@ serve(async (req) => {
         return new Response(JSON.stringify({ error: 'invalid signature' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
       const eventId = String(body?.eventId || "");
+      // Trabalho em segundo plano: evita repetir o mesmo aviso, marca a hora do último aviso e sincroniza
       const work = (async () => {
         let result = "";
         try {
@@ -167,11 +192,14 @@ serve(async (req) => {
         if (eventId) await supabase.from('bling_webhook_events').update({ result }).eq('event_id', eventId);
         console.log(`[bling-webhook] ${body.event} tenant=${integ.tenant_id} -> ${result}`);
       })();
+      // Deixa o trabalho rodando depois da resposta (se o ambiente permitir); senão espera terminar
       // @ts-ignore EdgeRuntime existe no ambiente de funções do Supabase
       if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime?.waitUntil) EdgeRuntime.waitUntil(work); else await work;
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
     
+    // ===== Seção: Avisos de PEDIDO (rastreio e postagem) =====
+    // ATENÇÃO: avisos de pedido não conferem assinatura nem a loja; a busca pelo número do pedido não filtra a loja (tenant).
     console.log('[bling-webhook] Received webhook:', JSON.stringify(body, null, 2));
 
     // Log webhook for debug
@@ -196,6 +224,7 @@ serve(async (req) => {
       eventType === 'order.created' ||
       body?.retorno?.pedidos
     ) {
+      // Formato novo manda um pedido; formato antigo manda uma lista em retorno.pedidos
       const pedidos = body?.retorno?.pedidos || [event];
       
       for (const pedido of pedidos) {
@@ -203,6 +232,7 @@ serve(async (req) => {
         const numeroLoja = pedido?.pedido?.numeroLoja || pedido?.numeroLoja;
         const situacao = pedido?.pedido?.situacao || pedido?.situacao;
         
+        // Rastreio e transportadora que já vierem no próprio aviso
         // Also check for tracking info directly in webhook payload
         const webhookTrackingCode = 
           pedido?.codigoRastreio || 
@@ -223,6 +253,7 @@ serve(async (req) => {
 
         console.log(`[bling-webhook] Processing order: blingId=${blingOrderId}, numeroLoja=${numeroLoja}, situacao=${situacao?.id || situacao}, webhookTracking=${webhookTrackingCode}, carrier=${webhookCarrier}`);
 
+        // Acha o pedido do Cartzy: primeiro pelo id do Bling; senão pelo número da loja (tira o prefixo OZ-) e já grava o vínculo
         // Find local order by bling_order_id or numeroLoja
         let localOrder = null;
         
@@ -282,6 +313,7 @@ serve(async (req) => {
             }
         }
 
+        // Rastreio: usa o que veio no aviso; se não veio, busca o pedido completo na API do Bling
         // Try to get tracking code: first from webhook payload, then from Bling API
         let trackingCode = webhookTrackingCode;
         let carrier = webhookCarrier;
@@ -326,6 +358,7 @@ serve(async (req) => {
           updates.tracking_posted = true;
         }
 
+        // Grava as mudanças no pedido (o gatilho do banco manda o WhatsApp do rastreio)
         // Apply updates
         if (Object.keys(updates).length > 0) {
           const { error: updateError } = await supabase
@@ -352,6 +385,7 @@ serve(async (req) => {
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
 
+  // Erro geral: registra em webhook_logs e responde 500
   } catch (error) {
     console.error('[bling-webhook] Error:', error);
     

@@ -1,3 +1,15 @@
+/**
+ * Tela "Pedidos Manual" (menu Pedidos): lançamento de venda avulsa (bazar) pelo telefone da cliente.
+ * Componente padrão exportado: PedidosManual.
+ * O que faz: lista os produtos ativos do tipo BAZAR ou AMBOS; em cada linha a equipe digita o telefone e a quantidade
+ * e clica em "Lançar". O lançamento reaproveita o pedido em aberto da cliente no dia (ou cria um pedido BAZAR novo),
+ * cria o carrinho se precisar, grava o item e baixa o estoque.
+ * Tabelas: products, customers (cliente bloqueada), orders, carts, cart_items e integration_whatsapp.
+ * Edge function chamada: zapi-send-message (aviso de cliente bloqueada e de limite por cliente).
+ * A mensagem de "item adicionado" no WhatsApp NÃO sai daqui: quem manda é o gatilho do banco send_whatsapp_on_item_added.
+ * Regra: se a gravação do item falhar, o pedido e o carrinho criados nesta mesma tentativa são apagados (desfazer).
+ * Tela parecida para lives: Live.tsx (lança pelo @ do Instagram ou TikTok).
+ */
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
@@ -17,6 +29,7 @@ import { normalizeForStorage, formatPhoneForDisplay } from '@/lib/phone-utils';
 import { formatCurrency } from '@/lib/utils';
 
 
+/** Produto como vem da tabela products (só os campos usados nesta tela). */
 interface Product {
   id: number;
   code: string;
@@ -32,6 +45,8 @@ interface Product {
 }
 
 
+// ===== Seção: Componente da tela =====
+/** Tela de lançamento manual. Usa o cliente supabaseTenant, que já filtra os dados pela empresa logada. */
 const PedidosManual = () => {
   const { toast } = useToast();
   const { profile } = useAuth();
@@ -56,6 +71,7 @@ const PedidosManual = () => {
     }
     return true;
   };
+  // Estados da tela: produtos, busca, telefone padrão, itens por página, telefone e quantidade por produto e lançamentos em andamento.
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -65,6 +81,8 @@ const PedidosManual = () => {
   const [quantities, setQuantities] = useState<{[key: number]: number}>({});
   const [processingIds, setProcessingIds] = useState<Set<number>>(new Set());
 
+  // ===== Seção: Busca de produtos =====
+  /** Carrega os produtos ativos de BAZAR ou AMBOS, ordenados por código, com busca por código (com ou sem "C") ou por nome. */
   const loadProducts = async () => {
     try {
       setLoading(true);
@@ -102,31 +120,45 @@ const PedidosManual = () => {
     }
   };
 
+  // Recarrega a lista quando muda a busca ou a quantidade de itens por página.
   useEffect(() => {
     loadProducts();
   }, [searchQuery, itemsPerPage]);
 
+  // ===== Seção: Campos de telefone e quantidade =====
+  /** Deixa o telefone no formato em que é salvo no banco. */
   const normalizePhone = (phone: string): string => {
     return normalizeForStorage(phone);
   };
 
+  /** Formata o telefone para mostrar na tela. */
+  // ATENÇÃO: esta função não é usada em nenhum lugar da tela (código morto).
   const formatPhone = (phone: string): string => {
     return formatPhoneForDisplay(phone);
   };
 
+  /** Guarda o telefone digitado na linha de um produto. */
   const handlePhoneChange = (productId: number, value: string) => {
     setPhones(prev => ({ ...prev, [productId]: value }));
   };
 
+  /** Guarda a quantidade digitada na linha de um produto (vazio ou inválido vira 1). */
   const handleQuantityChange = (productId: number, value: string) => {
     const qty = parseInt(value) || 1;
     setQuantities(prev => ({ ...prev, [productId]: qty }));
   };
 
+  // ===== Seção: Lançar venda =====
+  /**
+   * Lança a venda de um produto para o telefone da linha (ou o telefone padrão).
+   * Passos: valida telefone e estoque, barra cliente bloqueada, acha ou cria o pedido do dia, cria o carrinho,
+   * grava ou soma o item e baixa o estoque. Em erro, desfaz pedido/carrinho órfãos e trata o limite por cliente.
+   */
   const handleLancarVenda = async (product: Product) => {
     const phone = phones[product.id] || defaultPhone;
     const qty = quantities[product.id] || 1;
 
+    // Validações antes de gravar: telefone preenchido e estoque suficiente.
     if (!phone) {
       toast({
         title: 'Erro',
@@ -157,6 +189,7 @@ const PedidosManual = () => {
       return;
     }
 
+    // Marca o produto como "lançando" (desabilita o botão da linha).
     setProcessingIds(prev => new Set(prev).add(product.id));
 
     // Rollback tracking — limpar pedido/carrinho órfãos se o cart_items falhar
@@ -165,6 +198,7 @@ const PedidosManual = () => {
     let cartItemInserted = false;
 
     try {
+      // Cliente bloqueada: avisa na tela, manda a mensagem de restrição pelo WhatsApp da loja (se ativo) e para aqui.
       // Check if customer is blocked
       const { data: customerData } = await supabaseTenant
         .from('customers')
@@ -212,6 +246,7 @@ const PedidosManual = () => {
         return;
       }
 
+      // Preço que vale: o promocional (se maior que zero) ou o normal; subtotal = preço vezes quantidade. Data de hoje no horário de Brasília.
       const effectivePrice = (product.promotional_price && product.promotional_price > 0)
         ? product.promotional_price
         : product.price;
@@ -227,6 +262,11 @@ const PedidosManual = () => {
         today
       });
       
+      /**
+       * Acha o pedido em aberto da cliente no dia (BAZAR ou MANUAL, não pago e não cancelado) e soma o subtotal nele;
+       * se não houver, cria um pedido BAZAR com origem "manual". Se dois lançamentos tentarem criar ao mesmo tempo
+       * (erro 23505 de duplicidade), busca de novo e usa o que já existe. Devolve id do pedido, id do carrinho e se é novo.
+       */
       // Function to get or create order with retry logic
       const getOrCreateOrder = async (): Promise<{ orderId: number; cartId: number | null; isNew: boolean }> => {
         console.log('[Manual] 📦 Buscando pedido existente para:', normalizedPhone, today);
@@ -252,6 +292,7 @@ const PedidosManual = () => {
         if (existingOrders && existingOrders.length > 0) {
           const existingOrder = existingOrders[0];
           
+          // ATENÇÃO: o total novo é calculado com o valor lido antes (não é atômico); dois lançamentos simultâneos podem perder um valor.
           // Update existing order total
           const newTotal = existingOrder.total_amount + subtotal;
           
@@ -335,10 +376,12 @@ const PedidosManual = () => {
         }
       };
 
+      // Guarda o id do pedido se ele foi criado agora (para poder apagar no desfazer).
       const { orderId, cartId: initialCartId, isNew } = await getOrCreateOrder();
       let cartId = initialCartId;
       if (isNew) createdOrderId = orderId;
 
+      // Pedido sem carrinho: cria o carrinho (BAZAR se o produto é BAZAR, senão MANUAL) e liga o carrinho ao pedido.
       // Create cart if needed
       if (!cartId) {
         const cartEventType = product.sale_type === 'BAZAR' ? 'BAZAR' : 'MANUAL';
@@ -364,6 +407,8 @@ const PedidosManual = () => {
           .eq('id', orderId);
       }
 
+      // Item no carrinho: se o produto já está lá, soma a quantidade; senão insere uma linha nova.
+      // Nos dois casos grava nome, código e foto do produto (cópia para quando o produto for apagado).
       // Add product to cart
       const { data: existingCartItem, error: cartItemSearchError } = await supabaseTenant
         .from('cart_items')
@@ -424,6 +469,8 @@ const PedidosManual = () => {
         cartItemInserted = true;
       }
 
+      // Baixa o estoque usando o valor que a tela tinha carregado.
+      // ATENÇÃO: não é atômico (lê na tela e grava o resultado); dois lançamentos ao mesmo tempo podem deixar o estoque errado.
       // Update product stock in database
       const { error: stockError } = await supabaseTenant
         .from('products')
@@ -432,6 +479,7 @@ const PedidosManual = () => {
 
       if (stockError) throw stockError;
       
+      // Atualiza o estoque na tela na hora e mostra o aviso de sucesso.
       // Update stock locally for immediate feedback
       setProducts(prev => prev.map(p => 
         p.id === product.id 
@@ -454,6 +502,7 @@ const PedidosManual = () => {
 
 
 
+    // Em erro: apaga pedido/carrinho órfãos criados nesta tentativa; se o erro for de limite por cliente, avisa a cliente e para.
     } catch (error: any) {
       console.error('Error launching sale:', error);
 
@@ -480,6 +529,7 @@ const PedidosManual = () => {
         description: error?.message || 'Erro ao lançar venda',
         variant: 'destructive'
       });
+    // Sempre libera o botão da linha no fim.
     } finally {
       setProcessingIds(prev => {
         const newSet = new Set(prev);
@@ -489,6 +539,8 @@ const PedidosManual = () => {
     }
   };
 
+  // ===== Seção: Telefone padrão =====
+  /** Copia o telefone padrão para o campo de telefone de todos os produtos da lista. */
   const fillDefaultPhone = () => {
     if (!defaultPhone) return;
     const newPhones: {[key: number]: string} = {};
@@ -498,10 +550,12 @@ const PedidosManual = () => {
     setPhones(newPhones);
   };
 
+  // ===== Seção: Tela (JSX) =====
   return (
     <div className="min-h-screen bg-background">
       <div className="p-6">
         <div className="container mx-auto space-y-6">
+          {/* Título */}
           <div className="flex justify-between items-center">
             <h1 className="text-3xl font-bold">Pedidos Manual</h1>
           </div>
@@ -579,6 +633,7 @@ const PedidosManual = () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {/* Linhas: carregando, lista vazia ou um produto por linha (telefone, código, nome, variação, estoque, preço, foto e Lançar) */}
                 {loading ? (
                   <TableRow>
                     <TableCell colSpan={8} className="text-center py-8">
@@ -625,6 +680,7 @@ const PedidosManual = () => {
                           {product.stock}
                         </Badge>
                       </TableCell>
+                      {/* ATENÇÃO: a coluna Valor mostra o preço normal, mas o lançamento usa o promocional quando existe */}
                       <TableCell>{formatCurrency(product.price)}</TableCell>
                       <TableCell>
                         {product.image_url ? (

@@ -1,3 +1,16 @@
+/**
+ * TenantAuth — Tela de login de uma loja (tenant) específica.
+ *
+ * Quem usa: rota "/auth" do App.tsx quando o sistema identificou a loja pelo endereço
+ * (useTenantContext). Sem loja identificada, o App usa a tela Auth genérica.
+ *
+ * O que faz: entra com e-mail/senha (signInWithPasswordResilient, que tenta de novo se a rede falhar),
+ * confere se o usuário pertence a esta loja (tabela "profiles"), se a loja está ativa/não bloqueada
+ * e se a assinatura não venceu (tabela "tenants"). Também envia e-mail de "esqueci minha senha".
+ *
+ * Regras: super_admin entra em qualquer loja; usuário de outra loja é deslogado na hora;
+ * assinatura vencida manda para "/renovar-assinatura".
+ */
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -11,21 +24,29 @@ import { Building2, Shield, AlertTriangle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { isInvalidCredentialsError, isNetworkAuthError, signInWithPasswordResilient } from "@/lib/auth-password";
 
+/** Componente da página de login da loja. Não recebe props; lê a loja do TenantContext. */
 export default function TenantAuth() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const { tenant, loading: tenantLoading } = useTenantContext();
   
+  // Campos do formulário e mensagem de acesso negado
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
 
+  // Título da aba do navegador com o nome da loja
   useEffect(() => {
     document.title = tenant ? `Login - ${tenant.name}` : "Login - Sistema";
   }, [tenant]);
 
+  /**
+   * Faz o login e todas as checagens de acesso da loja.
+   * Se tudo estiver certo, grava "lastActivity" (controle de tempo ocioso) e vai para "/".
+   */
   const handleLogin = async () => {
+    // Sem loja carregada não dá para validar o acesso
     if (!tenant) {
       toast({ 
         title: "Erro", 
@@ -106,6 +127,7 @@ export default function TenantAuth() {
       });
       navigate("/", { replace: true });
       
+    // ===== Tratamento de erro: credencial errada, falha de rede ou erro genérico =====
     } catch (err: any) {
       console.error('[TenantAuth] Erro no login', err);
 
@@ -137,6 +159,7 @@ export default function TenantAuth() {
     }
   };
 
+  /** Envia o e-mail de redefinição de senha (link volta para /reset-password). */
   const handlePasswordReset = async () => {
     if (!email) {
       toast({ title: "Erro", description: "Por favor, insira seu e-mail.", variant: "destructive" });
@@ -156,6 +179,7 @@ export default function TenantAuth() {
     }
   };
 
+  // Enquanto a loja está sendo identificada, mostra "Carregando..."
   if (tenantLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted">
@@ -169,6 +193,7 @@ export default function TenantAuth() {
     );
   }
 
+  // Endereço não corresponde a nenhuma loja
   if (!tenant) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted">
@@ -185,6 +210,7 @@ export default function TenantAuth() {
     );
   }
 
+  // Tela normal de login
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted">
       <main className="w-full max-w-md p-4">
@@ -206,6 +232,7 @@ export default function TenantAuth() {
             <CardTitle className="text-2xl">{tenant.name}</CardTitle>
             <p className="text-muted-foreground">Entre com suas credenciais</p>
           </CardHeader>
+          {/* Campos de e-mail e senha (Enter também faz login) */}
           <CardContent className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="email">E-mail</Label>
@@ -230,10 +257,12 @@ export default function TenantAuth() {
               />
             </div>
 
+            {/* Botão de entrar */}
             <Button className="w-full" onClick={handleLogin} disabled={loading}>
               {loading ? "Entrando..." : "Entrar"}
             </Button>
 
+            {/* Link "Esqueci minha senha" */}
             <div className="text-center">
               <button
                 type="button"

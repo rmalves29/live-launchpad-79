@@ -1,20 +1,28 @@
 // Pré-cadastro da Loja da Live: validação dos dados que a cliente envia na entrada da vitrine.
 // Regras: nome com pelo menos 2 letras (não só números), celular com DDD (10 ou 11 dígitos),
 // e-mail válido e aceite LGPD obrigatório.
+//
+// Quem usa: Edge Function live-shop (vitrine da Loja da Live). Tabela usada aqui: live_leads (número da sorte).
 
+/** Versão do texto de aceite LGPD gravada junto com o lead. */
 export const LEAD_CONSENT_VERSION = 'v1';
 
+/** Dados do lead já limpos: nome, celular (só dígitos) e e-mail. */
 export type LeadInput = { name: string; phone: string; email: string };
+/** Resultado da validação: ok com o lead limpo, ou erro com mensagem para a cliente e código. */
 export type LeadResult = { ok: true; lead: LeadInput } | { ok: false; error: string; code: string };
 
+/** Deixa só os dígitos de um valor. */
 function digits(v: unknown) { return String(v ?? '').replace(/\D/g, ''); }
 
+/** Normaliza o celular: só dígitos, sem zeros à esquerda e sem o 55 do Brasil quando vier com ele. */
 export function normLeadPhone(v: unknown): string {
   let d = digits(v).replace(/^0+/, '');
   if (d.length > 11 && d.startsWith('55')) d = d.slice(2);
   return d;
 }
 
+/** Valida o corpo enviado pela cliente (nome, telefone, e-mail, consentimento) e devolve o lead limpo ou o erro. */
 // deno-lint-ignore no-explicit-any
 export function validateLead(body: any): LeadResult {
   const name = String(body?.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
@@ -27,6 +35,7 @@ export function validateLead(body: any): LeadResult {
   return { ok: true, lead: { name, phone, email } };
 }
 
+/** Configuração da roleta de prêmios: por pedido ou por valor gasto (step), com limite de giros (max) e cores. */
 export type RouletteConfig = { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number; colors?: string[]; ring?: string };
 
 /** Roleta (features.roleta). Desligada se faltar algo; "por valor" sem valor válido também desliga. */
@@ -53,6 +62,7 @@ export function liveFeatures(raw: any): { precadastro: boolean; numero_sorte: bo
   return { precadastro, numero_sorte: precadastro && f.numero_sorte === true, roleta: rouletteConfig(f.roleta) };
 }
 
+/** Faixa do número da sorte: sempre 6 dígitos. */
 export const LUCKY_MIN = 100000;
 export const LUCKY_MAX = 999999;
 
@@ -68,12 +78,14 @@ export async function assignLuckyNumber(
   phone: string,
   rand: () => number = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32,
 ): Promise<number | null> {
+  // Lê o número da sorte atual do lead (ou null)
   const current = async (): Promise<number | null> => {
     const { data } = await db.from('live_leads').select('lucky_number').eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
     return data?.lucky_number ?? null;
   };
   const existing = await current();
   if (existing != null) return existing;
+  // Até 12 tentativas: sorteia e grava só se ainda estiver vazio; número repetido (erro 23505) tenta outro
   for (let i = 0; i < 12; i++) {
     const candidate = LUCKY_MIN + Math.floor(rand() * (LUCKY_MAX - LUCKY_MIN + 1));
     const { error } = await db.from('live_leads').update({ lucky_number: candidate })

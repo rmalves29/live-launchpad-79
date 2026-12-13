@@ -1,3 +1,11 @@
+/**
+ * AfiliadoCadastro — Formulário público para virar afiliado da PLATAFORMA Cartzy (indicar novas lojas).
+ *
+ * Quem usa: rota pública "/afiliados/cadastro" do App.tsx.
+ * O que faz: envia nome, e-mail, WhatsApp, senha e chave PIX para a edge function "platform-affiliates"
+ * (action "signup"), que cria o login e o cadastro do afiliado como pendente. Depois de aprovado pelo
+ * super admin (/admin/afiliados), o afiliado entra por /auth e usa o painel em /afiliado.
+ */
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Loader2, CheckCircle } from 'lucide-react';
@@ -7,13 +15,16 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 
+/** Página de cadastro de afiliado. */
 export default function AfiliadoCadastro() {
   const [f, setF] = useState({ nome: '', email: '', telefone: '', senha: '', pix_key: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // Atualiza um campo do formulário
   const set = (k: keyof typeof f, v: string) => setF({ ...f, [k]: v });
 
+  /** Envia o cadastro; em sucesso mostra a tela de "Cadastro recebido". */
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); setError(null); setBusy(true);
     try {
@@ -26,6 +37,7 @@ export default function AfiliadoCadastro() {
     <div className="min-h-screen bg-gradient-to-br from-primary/10 via-background to-accent/10 flex items-center justify-center p-5">
       <div className="w-full max-w-md rounded-2xl border bg-card p-6 shadow-lg">
         <img src={cartzyLogo} alt="Cartzy" className="h-8 w-auto mb-6" />
+        {/* Depois de enviar: confirmação e botão para o login; antes: formulário de cadastro */}
         {done ? (
           <div className="text-center space-y-3">
             <CheckCircle className="mx-auto h-12 w-12 text-primary" />
@@ -37,6 +49,7 @@ export default function AfiliadoCadastro() {
           <form onSubmit={submit} className="space-y-4">
             <div>
               <h1 className="text-2xl font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>Seja afiliado Cartzy</h1>
+              {/* ATENÇÃO: o texto fala em 20% fixo, mas o % real vem das configurações do programa (pode ser outro) */}
               <p className="text-sm text-muted-foreground">Indique lojas e ganhe 20% de cada mensalidade paga, todo mês.</p>
             </div>
             <div><Label>Nome completo</Label><Input required value={f.nome} onChange={(e) => set('nome', e.target.value)} /></div>

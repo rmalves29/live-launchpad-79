@@ -1,3 +1,12 @@
+/**
+ * ShippingOptionsManager — Configurações > Fretes: fretes cadastrados à mão e "juntar pedidos no mesmo frete".
+ * 1) Opções de frete customizadas (tabela `custom_shipping_options`, separadas por canal "bazar" ou "live"):
+ *    nome, descrição, prazo, valor, frete grátis a partir de R$, transportadora para etiqueta e cobertura
+ *    (nacional, estados, cidade, capital, interior ou faixas de CEP). Aparecem no checkout junto com as cotações das integrações.
+ * 2) Juntar pedidos: liga/desliga (tenants.order_merge_enabled) e prazo em dias (tenants.order_merge_days).
+ *    Com pedido pago recente, o checkout oferece "Juntar com pedido anterior" (frete grátis no novo pedido).
+ * Lê `shipping_integrations` para saber se Mandae ou Melhor Envio está ativo (lista de transportadoras para etiqueta).
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -20,6 +29,7 @@ import { Textarea } from '@/components/ui/textarea';
 // Tipos de cobertura geográfica
 type CoverageType = 'national' | 'states' | 'city' | 'capital' | 'interior' | 'cep';
 
+/** Uma opção de frete da tabela `custom_shipping_options`. */
 interface ShippingOption {
   id: string;
   name: string;
@@ -37,6 +47,7 @@ interface ShippingOption {
   free_shipping_min_order: number | null;
 }
 
+/** Serviço de transportadora que pode ser ligado a um frete (para gerar etiqueta). */
 interface CarrierService {
   id: number;
   name: string;
@@ -99,6 +110,10 @@ const MANDAE_SERVICES: CarrierService[] = [
   { id: 102, name: 'Expresso', company: 'Mandae' },
 ];
 
+/**
+ * Componente da tela de fretes. Recebe o canal ('bazar' padrão ou 'live').
+ * Usa a empresa atual (tenantId).
+ */
 export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live' } = {}) => {
   const { toast } = useToast();
   const { tenantId } = useTenantContext();
@@ -109,6 +124,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
   const [orderMergeEnabled, setOrderMergeEnabled] = useState<boolean>(true);
   const [savingMergeToggle, setSavingMergeToggle] = useState(false);
   const [savingMergeDays, setSavingMergeDays] = useState(false);
+  // false quando a tabela custom_shipping_options não existe/deu erro (mostra aviso e bloqueia "Nova Opção").
   const [tableExists, setTableExists] = useState(false);
   const [activeIntegration, setActiveIntegration] = useState<string | null>(null);
   const [availableCarriers, setAvailableCarriers] = useState<CarrierService[]>([]);
@@ -132,6 +148,8 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     free_shipping_min_order: null as number | null
   });
 
+  // ===== Seção: Carregar configuração =====
+  /** Carrega integração de frete ativa, fretes do canal e configuração de juntar pedidos da empresa. */
   const loadConfig = async () => {
     if (!tenantId) return;
     
@@ -210,10 +228,13 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     }
   };
 
+  // Recarrega quando a empresa muda.
   useEffect(() => {
     loadConfig();
   }, [tenantId]);
 
+  // ===== Seção: Janela de criar/editar frete =====
+  /** Abre a janela: com a opção (editar, campos preenchidos) ou sem nada (criar, valores padrão). */
   const handleOpenDialog = (option?: ShippingOption) => {
     if (option) {
       setEditingOption(option);
@@ -253,6 +274,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     setIsDialogOpen(true);
   };
 
+  /** Escolha da transportadora para etiqueta ('none' = nenhuma / retirada local). */
   const handleCarrierChange = (value: string) => {
     if (value === 'none') {
       setFormData(prev => ({ 
@@ -272,6 +294,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     }
   };
 
+  /** Valida e grava a opção de frete (update se editando, insert se nova) e atualiza a lista na tela. */
   const handleSave = async () => {
     if (!tenantId) return;
     if (!formData.name.trim()) {
@@ -390,6 +413,8 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     }
   };
 
+  // ===== Seção: Excluir e ligar/desligar frete =====
+  /** Pede confirmação e exclui a opção de frete. */
   const handleDelete = async (option: ShippingOption) => {
     if (!confirm(`Deseja realmente excluir a opção "${option.name}"?`)) return;
 
@@ -414,6 +439,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     }
   };
 
+  /** Liga/desliga a opção de frete (is_active). */
   const handleToggleActive = async (option: ShippingOption) => {
     try {
       const { error } = await supabase
@@ -442,6 +468,8 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     }
   };
 
+  // ===== Seção: Juntar pedidos no mesmo frete =====
+  /** Liga/desliga "juntar pedidos" na empresa; volta o valor anterior se der erro. */
   const handleToggleMerge = async (enabled: boolean) => {
     if (!tenantId) return;
     const previous = orderMergeEnabled;
@@ -467,6 +495,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     }
   };
 
+  /** Grava o prazo máximo (em dias) entre pedidos que podem ser juntados. */
   const handleSaveMergeDays = async () => {
     if (!tenantId) return;
     
@@ -515,6 +544,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
     );
   }
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-6">
       {/* Alerta se tabela não existe */}
@@ -626,6 +656,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
                         : 'Se preenchido, este frete grátis só aparece no checkout quando o pedido chegar a este valor (ex.: 99,00). Em branco: sempre disponível.'}
                     </p>
                   </div>
+                  {/* Transportadora usada na etiqueta (lista depende da integração ativa) */}
                   
                   {/* Carrier selection */}
                   <div className="space-y-2">
@@ -794,6 +825,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
                     )}
                   </div>
                   
+                  {/* Chave ativo/inativo */}
                   <div className="flex items-center gap-2">
                     <Switch
                       id="is_active"
@@ -817,6 +849,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
           </div>
         </CardHeader>
         <CardContent>
+          {/* Tabela de fretes cadastrados */}
           {options.length === 0 ? (
             <Alert>
               <Info className="h-4 w-4" />

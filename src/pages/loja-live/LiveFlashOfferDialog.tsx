@@ -1,3 +1,10 @@
+/**
+ * Diálogo "Oferta relâmpago" da Loja da Live: a loja escolhe um preço menor e a duração, e a oferta
+ * entra no ar na vitrine na hora (máximo de 2 ofertas ao mesmo tempo; vale para o produto e as variações).
+ * Usado pela lista de produtos da live (./LiveProductsManager.tsx).
+ * Banco: grava na tabela `live_flash_offers` (status 'active' com starts_at/ends_at). O limite de 2 ofertas
+ * e o "um produto por vez" são garantidos pelo banco (erros max_flash_offers e 23505).
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -8,9 +15,12 @@ import { Label } from '@/components/ui/label';
 import { toast } from '@/hooks/use-toast';
 import { Loader2, Zap } from 'lucide-react';
 
+/** Produto que vai receber a oferta (dados vindos da lista de produtos). */
 export type FlashTarget = { id: number; name: string; code: string | null; price: number | null; stock: number | null; inLive: boolean };
 
+/** Durações prontas (minutos) mostradas como botões; "Outro" permite digitar. */
 const DURATIONS = [5, 10, 15, 30];
+/** Formata número como moeda brasileira (R$). */
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 // "39,90" ou "39.90" -> 39.9 ; inválido -> NaN
@@ -20,6 +30,7 @@ function parsePrice(v: string): number {
   return Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s);
 }
 
+/** Diálogo da oferta relâmpago. Recebe o produto alvo, controle de abrir/fechar e `onStarted` (chamado após disparar para recarregar a lista). */
 export function LiveFlashOfferDialog({ target, open, onOpenChange, onStarted }: {
   target: FlashTarget | null;
   open: boolean;
@@ -32,14 +43,17 @@ export function LiveFlashOfferDialog({ target, open, onOpenChange, onStarted }: 
   const [other, setOther] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Ao abrir (ou trocar de produto), limpa o formulário
   useEffect(() => {
     if (open) { setPrice(''); setMinutes(15); setOther(''); }
   }, [open, target?.id]);
 
+  // Preço normal, preço digitado e % de desconto para mostrar ao lado do campo
   const normal = target?.price ?? null;
   const p = parsePrice(price);
   const off = normal && Number.isFinite(p) && p > 0 && p < normal ? Math.round((1 - p / normal) * 100) : 0;
 
+  /** Valida preço/duração e grava a oferta em `live_flash_offers`. */
   async function start() {
     if (!tenant?.id || !target) return;
     const mins = minutes === 'other' ? Math.floor(Number(other)) : minutes;
@@ -60,6 +74,7 @@ export function LiveFlashOfferDialog({ target, open, onOpenChange, onStarted }: 
       status: 'active',
     } as any);
     setSaving(false);
+    // Traduz os erros do banco: limite de 2 ofertas (max_flash_offers) ou produto já em oferta (23505)
     if (error) {
       const full = String(error.message || '').includes('max_flash_offers');
       const dup = (error as any).code === '23505';
@@ -86,6 +101,7 @@ export function LiveFlashOfferDialog({ target, open, onOpenChange, onStarted }: 
         </DialogHeader>
 
         <div className="space-y-3">
+          {/* Campo: preço da oferta + % de desconto */}
           <div className="space-y-1">
             <Label htmlFor="fo-price">Preço da oferta (R$)</Label>
             <div className="flex items-center gap-2">
@@ -94,6 +110,7 @@ export function LiveFlashOfferDialog({ target, open, onOpenChange, onStarted }: 
             </div>
           </div>
 
+          {/* Botões de duração (5/10/15/30 min ou "Outro") */}
           <div className="space-y-1">
             <Label>Duração</Label>
             <div className="flex flex-wrap items-center gap-2">

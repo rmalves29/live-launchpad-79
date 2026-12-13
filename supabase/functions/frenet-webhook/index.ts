@@ -1,15 +1,23 @@
 // Webhook Frenet: recebe notificações de etiqueta gerada / rastreio atualizado.
 // Ao preencher melhor_envio_tracking_code, o trigger trg_send_tracking_whatsapp
 // dispara automaticamente a mensagem de "pedido enviado".
+//
+// Quem chama: a Frenet (webhook configurado no painel dela). GET responde só um "estou vivo".
+// O que faz: para cada evento, acha o pedido (pelo número "PED-<id>", pelo id do envio ou pelo código de rastreio),
+// grava rastreio, "postado", id do envio e link da etiqueta em orders, e registra tudo em webhook_logs
+// (eventos sem pedido encontrado vão como "frenet_webhook_orphan").
+// ATENÇÃO: não há conferência de assinatura/segredo do webhook e o pedido é buscado só pelo id (sem loja); qualquer um que chame pode alterar o rastreio de um pedido.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-frenet-signature, token",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
 };
 
+/** Atalho para responder JSON com CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -32,6 +40,7 @@ function pick(obj: any, keys: string[]): any {
   return undefined;
 }
 
+// ===== Seção: Entrada da função (recebe o webhook) =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -63,6 +72,7 @@ serve(async (req) => {
       const nested = pick(root, ["Data", "data", "Order", "order", "Shipment", "shipment"]) || {};
       const merged = { ...nested, ...root };
 
+      // Lê os campos do evento (número do pedido, rastreio, id do envio, link da etiqueta, status)
       const orderNumberRaw = pick(merged, [
         "OrderNumber", "orderNumber", "OrderId", "orderId", "Id", "id",
         "PlatformOrderId", "ExternalOrderId", "OrderReference", "orderReference",
@@ -115,6 +125,7 @@ serve(async (req) => {
         order = data;
       }
 
+      // Pedido não encontrado: só registra o evento "órfão"
       if (!order) {
         await supabase.from("webhook_logs").insert({
           webhook_type: "frenet_webhook_orphan",
@@ -126,6 +137,7 @@ serve(async (req) => {
         continue;
       }
 
+      // Monta só as mudanças necessárias no pedido
       const updates: Record<string, any> = {};
       if (trackingCode && trackingCode !== order.melhor_envio_tracking_code) {
         updates.melhor_envio_tracking_code = String(trackingCode);
@@ -137,6 +149,7 @@ serve(async (req) => {
       if (shipmentId && (!order.melhor_envio_shipment_id || order.melhor_envio_shipment_id.startsWith("frenet_manual_"))) {
         updates.melhor_envio_shipment_id = `frenet_${shipmentId}`;
       }
+      // Link da etiqueta: troca o aviso de "gerar etiqueta manualmente" pelo link na observação
       if (labelUrl && !(order.observation || "").includes(labelUrl)) {
         const clean = (order.observation || "").replace(/\n?\[Frenet: gerar etiqueta manualmente[^\]]*\]/g, "").trim();
         updates.observation = `${clean}\n[Frenet: ${shipmentId || order.id} | ${labelUrl}]`.trim();
@@ -146,6 +159,7 @@ serve(async (req) => {
         await supabase.from("orders").update(updates).eq("id", order.id);
       }
 
+      // Registra o evento processado
       await supabase.from("webhook_logs").insert({
         tenant_id: order.tenant_id,
         webhook_type: `frenet_${status || "update"}`,

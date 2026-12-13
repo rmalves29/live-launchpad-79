@@ -1,6 +1,13 @@
+/**
+ * Arquivo: cep-ranges.ts
+ * Quem usa: tela de opções de frete (ShippingOptionsManager) e o hook useCustomShippingOptions (checkout).
+ * Converte o texto digitado pela lojista em faixas de CEP e confere se o CEP da cliente cai nelas.
+ * Não acessa banco nem API.
+ */
 // Frete personalizado por CEP ou faixa de CEP.
 // Cada item é guardado como "INICIO-FIM" com 8 dígitos (CEP único: início = fim), ex.: "60165270-60165270", "30000000-31999999".
 
+/** Deixa só os números de um texto (tira hífen, espaço etc.). */
 const onlyDigits = (v: string) => String(v ?? '').replace(/\D/g, '');
 
 /**
@@ -12,6 +19,7 @@ export function parseCepRanges(text: string): { ranges: string[]; invalid: strin
   const ranges: string[] = [];
   const invalid: string[] = [];
   const items = String(text ?? '').split(/[\n;,]+/).map((s) => s.trim()).filter(Boolean);
+  // Para cada item: descobre o início e o fim da faixa
   for (const item of items) {
     // separador de faixa: " a ", " até ", " ate ", ou um hífen entre dois números completos (30000000-31999999)
     const parts = item.split(/\s+(?:a|at[eé])\s+/i);
@@ -29,6 +37,7 @@ export function parseCepRanges(text: string): { ranges: string[]; invalid: strin
     // prefixo de 5 dígitos: vale a faixa inteira daquele prefixo
     if (from.length === 5 && to.length === 5) { from = from + '000'; to = to + '999'; }
     if (from.length !== 8 || to.length !== 8 || Number(from) > Number(to)) { invalid.push(item); continue; }
+    // Item válido: guarda no formato "INICIO-FIM"
     ranges.push(`${from}-${to}`);
   }
   return { ranges, invalid };

@@ -1,3 +1,15 @@
+/**
+ * SendingProgressLive — cartão "Envio em Andamento" do SendFlow (e a tela de "Envio Finalizado!").
+ *
+ * Mostra o envio que está rodando no servidor: barra de progresso, produtos/tarefas feitos, enviadas,
+ * erros, "Enviando Agora"/"Próximo Envio", contagem regressiva das pausas e as últimas 10 tarefas.
+ * Botões: Pausar e Cancelar (só mudam o status no banco; o sendflow-process percebe e para) e,
+ * se o envio parecer travado, Retomar (chama onResumeJob -> na tela do SendFlow, sendflow-runner de novo).
+ *
+ * Quem usa: tela /sendflow (src/pages/sendflow/Index.tsx), com jobType="sendflow".
+ * Tabelas: sending_jobs (job e job_data com contadores/contagem regressiva gravados pelo sendflow-process)
+ * e sendflow_tasks (a fila). Atualiza por tempo real (Supabase Realtime) e, por garantia, a cada 15 s.
+ */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -8,6 +20,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
 import { useToast } from '@/hooks/use-toast';
 
+// ===== Seção: Tipos e constantes =====
+/** Uma linha de sending_jobs com os campos de progresso que o sendflow-process grava em job_data. */
 interface SendingJob {
   id: string;
   job_type: 'sendflow' | 'mass_message';
@@ -37,6 +51,7 @@ interface SendingJob {
   completed_at?: string;
 }
 
+/** Uma tarefa da fila (sendflow_tasks): 1 produto para 1 grupo. */
 interface SendFlowTask {
   id: string;
   job_id: string;
@@ -50,15 +65,19 @@ interface SendFlowTask {
   completed_at?: string;
 }
 
+/** jobType: tipo de envio a acompanhar; onResumeJob: como retomar um envio travado; onNewSend: clique em "Novo Envio". */
 interface SendingProgressLiveProps {
   jobType?: 'sendflow' | 'mass_message';
   onResumeJob?: (job: SendingJob) => void | Promise<void>;
   onNewSend?: () => void;
 }
 
+// Intervalo da consulta de garantia (15 s) e tempo sem avanço para considerar o envio travado (8 min).
 const POLL_INTERVAL_MS = 15_000; // Poll every 15 seconds
 const STUCK_THRESHOLD_MS = 8 * 60 * 1000; // 8 minutes without DB changes (allows for long product delays)
 
+// ===== Seção: Componente =====
+/** Cartão de acompanhamento do envio. Não mostra nada se não houver envio rodando nem concluído há pouco. */
 export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }: SendingProgressLiveProps) {
   const { tenant } = useTenant();
   const { toast } = useToast();
@@ -68,6 +87,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<'pause' | 'cancel' | 'resume' | null>(null);
 
+  // Contagem regressiva mostrada na tela (descontada a cada 1 s) e se está numa pausa programada.
   // Local countdown state
   const [localCountdown, setLocalCountdown] = useState(0);
   const [isWaiting, setIsWaiting] = useState(false);
@@ -76,6 +96,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
   const [isJobStuck, setIsJobStuck] = useState(false);
   const lastProgressRef = useRef<{ count: number; timestamp: number }>({ count: 0, timestamp: Date.now() });
 
+  // Desconta 1 por segundo enquanto estiver esperando.
   // Countdown timer
   useEffect(() => {
     if (!isWaiting || localCountdown <= 0) return;
@@ -85,6 +106,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     return () => clearInterval(interval);
   }, [isWaiting, localCountdown]);
 
+  // Pega a contagem regressiva gravada pelo sendflow-process em job_data (countdownSeconds).
   // Sync countdown from server
   useEffect(() => {
     if (activeJob?.job_data) {
@@ -98,6 +120,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     }
   }, [activeJob?.job_data?.countdownSeconds, activeJob?.job_data?.isWaitingForNextProduct, activeJob?.job_data?.isWaitingForNextGroup]);
 
+  /** Busca todas as tarefas do job em sendflow_tasks, em ordem; devolve a lista ou null. */
   // Fetch tasks for active job
   const fetchTasks = useCallback(async (jobId: string) => {
     const { data, error } = await supabase
@@ -124,6 +147,8 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     return data as SendingJob;
   }, []);
 
+  // Consulta de garantia a cada 15 s: atualiza job e tarefas e decide se o envio está travado
+  // (sem tarefa nova concluída há 8 min e sem estar numa pausa programada).
   // ─── Resilient Polling (every 15s) ───
   useEffect(() => {
     if (!activeJob?.id) return;
@@ -200,6 +225,8 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     }
   }, [activeJob?.id]); // Only run when job changes, not every task update
 
+  // ===== Seção: Botões Pausar / Cancelar / Retomar =====
+  /** Pausar: marca o job como "paused" no banco; o servidor para na próxima checagem. */
   const handlePauseJob = async () => {
     if (!activeJob) return;
     setActionLoading('pause');
@@ -218,6 +245,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     }
   };
 
+  /** Cancelar: marca o job como "cancelled" e as tarefas pendentes como "cancelled". */
   const handleCancelJob = async () => {
     if (!activeJob) return;
     setActionLoading('cancel');
@@ -241,6 +269,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     }
   };
 
+  /** Retomar envio travado: "toca" updated_at do job e chama onResumeJob (que dispara o servidor de novo). */
   const handleResumeStuckJob = useCallback(async () => {
     if (!activeJob || !onResumeJob) return;
     setActionLoading('resume');
@@ -261,6 +290,8 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     }
   }, [activeJob, onResumeJob, toast]);
 
+  // ===== Seção: Busca inicial e tempo real =====
+  // Ao abrir: pega o envio "running" mais recente; se não houver, um concluído nos últimos 2 min.
   // Fetch active job on mount
   useEffect(() => {
     if (!tenant?.id) return;
@@ -317,6 +348,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     fetchActiveJob();
   }, [tenant?.id, jobType, fetchTasks]);
 
+  // Tempo real em sending_jobs: envio novo/rodando vira o ativo; concluído mostra o resumo; outro status some.
   // Real-time subscription for job updates (supplement to polling)
   useEffect(() => {
     if (!tenant?.id) return;
@@ -352,6 +384,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     return () => { supabase.removeChannel(channel); };
   }, [tenant?.id, jobType, activeJob?.id]);
 
+  // Tempo real em sendflow_tasks: qualquer mudança nas tarefas do job recarrega a lista.
   // Real-time subscription for task updates (supplement to polling)
   useEffect(() => {
     if (!activeJob?.id) return;
@@ -369,6 +402,9 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     return () => { supabase.removeChannel(channel); };
   }, [activeJob?.id, fetchTasks]);
 
+  // ===== Seção: Tela de "Envio Finalizado!" =====
+  // "Puladas" = total - enviadas - erros (tarefas que não foram nem enviadas nem deram erro, ex.: canceladas).
+  // ATENÇÃO: o sendflow-process marca duplicata como "error" (janela de 60 min), não como "skipped"; o texto abaixo fala em "15 minutos" e trata puladas como duplicata, o que não bate com o servidor.
   // Completed job screen
   if (completedJob) {
     const finalSent = completedJob.job_data?.sentMessages || 0;
@@ -449,6 +485,8 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     );
   }
 
+  // ===== Seção: Cálculos do envio em andamento =====
+  // Sem envio ativo (ou carregando): não mostra nada.
   if (loading || !activeJob) return null;
 
   const completedTasks = tasks.filter(t => t.status === 'completed');
@@ -462,6 +500,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
   const processedCount = completedTasks.length + skippedTasks.length + errorTasks.length;
   const progress = totalTasks > 0 ? (processedCount / totalTasks) * 100 : 0;
 
+  // ATENÇÃO: este bloco chama setState durante a renderização (React desaconselha); funciona, mas é um ponto frágil.
   // Check completion from tasks directly (fallback if realtime missed the job update)
   if (totalTasks > 0 && processedCount === totalTasks && pendingTasks.length === 0 && !runningTask) {
     // All tasks are done but job wasn't marked completed yet — trigger completion view
@@ -485,6 +524,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
     }
   }
 
+  // Contadores, contagem regressiva, tempo decorrido e tarefa atual/próxima para mostrar.
   const sentMessages = activeJob.job_data?.sentMessages || 0;
   const errorMessages = activeJob.job_data?.errorMessages || 0;
 
@@ -508,6 +548,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
 
   const showStuckWarning = isJobStuck && onResumeJob;
 
+  // ===== Seção: Tela do envio em andamento =====
   return (
     <Card className={`animate-fade-in ${showStuckWarning ? 'border-warning bg-warning/5' : 'border-success bg-success/5'}`}>
       <CardHeader className="pb-2">
@@ -543,6 +584,7 @@ export default function SendingProgressLive({ jobType, onResumeJob, onNewSend }:
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* ATENÇÃO: o texto fala em "últimos 2 minutos", mas o aviso só aparece após 8 min sem avanço (STUCK_THRESHOLD_MS). */}
         {/* Stuck warning */}
         {showStuckWarning && (
           <div className="p-3 rounded-lg bg-warning/10 border border-warning/30">

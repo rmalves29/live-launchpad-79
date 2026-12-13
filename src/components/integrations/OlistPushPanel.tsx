@@ -3,6 +3,10 @@
  * Produto com o mesmo código no Olist só é vinculado; o resto é cadastrado como produto simples, sem estoque inicial
  * (o saldo continua vindo do Olist). Variações viram produtos simples. Também atualiza o preço dos produtos vinculados.
  */
+/*
+ * Quem usa: OlistIntegration (só aparece com a conta autorizada e ativa). Edge Function: olist-push-products
+ * (actions: count, push, prices).
+ */
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,11 +16,13 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { Loader2, Upload, Tag } from 'lucide-react';
 
+/** Painel "Produtos do Cartzy para o Olist". Recebe o tenantId (loja). */
 export default function OlistPushPanel({ tenantId }: { tenantId: string }) {
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState('');
   const stopRef = useRef(false);
 
+  /** Chama a Edge Function olist-push-products; lança erro se falhar. */
   async function call(body: Record<string, unknown>): Promise<any> {
     const { data, error } = await supabase.functions.invoke('olist-push-products', { body: { tenant_id: tenantId, ...body } });
     if (error) throw new Error((data as any)?.error || error.message || 'Erro ao falar com o servidor');
@@ -24,6 +30,7 @@ export default function OlistPushPanel({ tenantId }: { tenantId: string }) {
     return data;
   }
 
+  // Quantos produtos estão vinculados e quantos estão sem vínculo
   const { data: counts, refetch } = useQuery({
     queryKey: ['olist-push-count', tenantId],
     queryFn: async () => (await call({ action: 'count' })) as { unlinked: number; linked: number },
@@ -34,9 +41,12 @@ export default function OlistPushPanel({ tenantId }: { tenantId: string }) {
   async function loop(action: 'push' | 'prices') {
     if (action === 'push' && !window.confirm('Enviar ao Olist os produtos do Cartzy que ainda não têm vínculo? Os que já existem no Olist (mesmo código) só são vinculados.')) return;
     setBusy(action); stopRef.current = false;
+    // a = cadastrados/atualizados, b = vinculados, c = pulados; "after" é o último id processado (paginação)
+    // ATENÇÃO: "c" (pulados) é somado mas nunca aparece na tela.
     let after = 0, a = 0, b = 0, c = 0;
     const errors: string[] = [];
     try {
+      // Até 400 lotes; para quando a função diz que acabou, quando o id não avança ou quando o usuário clica em Parar
       for (let i = 0; i < 400; i++) {
         const r = await call({ action, after_id: after });
         if (action === 'push') { a += r.created || 0; b += r.linked || 0; c += r.skipped || 0; setProgress(`${a} cadastrado(s), ${b} vinculado(s)...`); }
@@ -55,6 +65,7 @@ export default function OlistPushPanel({ tenantId }: { tenantId: string }) {
     }
   }
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -73,6 +84,7 @@ export default function OlistPushPanel({ tenantId }: { tenantId: string }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
+        {/* Botões Enviar produtos / Atualizar preços / Parar */}
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => loop('push')} disabled={!!busy || !counts?.unlinked}>
             {busy === 'push' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}Enviar produtos sem vínculo

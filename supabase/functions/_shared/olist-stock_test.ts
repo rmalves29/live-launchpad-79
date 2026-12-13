@@ -1,3 +1,4 @@
+// Teste (Deno) da regra de estoque da Olist (_shared/olist-map.ts): qual saldo vale com e sem multiempresas.
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { olistItemSaldo } from "./olist-map.ts";
 

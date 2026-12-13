@@ -1,9 +1,23 @@
+/**
+ * useInstagramVendas — hook que carrega todos os dados do painel Vendas pelo Instagram e os mantém atualizados.
+ *
+ * O que faz: lê de uma vez configuração, posts de venda, sacolas (até 500), produtos ativos, comentários dos
+ * últimos 90 dias (até 5000, sem os ignorados), lives informadas pelo Instagram e resumos fechados de lives.
+ * Recarrega quando muda sacola ou comentário (Realtime, com espera de 0,8 s para juntar várias mudanças)
+ * e também a cada 1 minuto (para pegar live nova detectada pelo servidor).
+ *
+ * Quem usa: painel src/pages/instagram/Index.tsx e suas abas (LiveTab, OrdersTab, ReportsTab, OtherTabs...).
+ * Banco: instagram_sales_settings, instagram_sale_posts, instagram_sale_bags, products, instagram_live_comments,
+ *   instagram_lives, instagram_live_reports.
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import type { Bag, CommentRow, IgLiveRow, Product, SalePost, Settings, Summary } from './data';
 import { groupLives } from './data';
 
+/** Cliente do Supabase sem tipagem (tabelas do Instagram não estão nos tipos gerados). */
 const db = supabase as any;
+/** Quantos dias para trás o painel carrega comentários e lives. */
 const DAYS = 90;
 
 /** Carrega tudo que o painel usa e mantém atualizado em tempo real. */
@@ -18,6 +32,7 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
   const [reports, setReports] = useState<Map<string, Summary>>(new Map());
   const timer = useRef<number | null>(null);
 
+    /** Busca tudo em paralelo e guarda no estado. Sem configuração salva, usa padrões (todos os códigos, reserva 15 min). */
   const load = useCallback(async () => {
     if (!tenantId) return;
     const since = new Date(Date.now() - DAYS * 86_400_000).toISOString();
@@ -54,6 +69,7 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
     timer.current = window.setTimeout(load, 800);
   }, [load]);
 
+    // Liga a carga inicial, o Realtime (sacolas e comentários) e a conferência a cada 1 min; desliga ao sair
   useEffect(() => {
     if (!tenantId || !enabled) return;
     load();
@@ -67,10 +83,13 @@ export function useInstagramVendas(tenantId: string | undefined, enabled: boolea
     return () => { supabase.removeChannel(ch); window.clearInterval(poll); if (timer.current) window.clearTimeout(timer.current); };
   }, [tenantId, enabled, load, reload]);
 
+    // Produtos indexados pelo código em maiúsculas e lista de lives montada a partir de comentários + lives do Instagram
   const productsByCode = useMemo(() => new Map(products.map((p) => [p.code.toUpperCase(), p])), [products]);
   const lives = useMemo(() => groupLives(comments, igLives), [comments, igLives]);
 
+    // reload exposto = recarga imediata (load); a recarga com espera é só para o Realtime
   return { loading, settings, setSettings, posts, bags, products, productsByCode, comments, lives, reports, reload: load };
 }
 
+/** Tipo dos dados devolvidos pelo hook (usado nas abas). */
 export type IgData = ReturnType<typeof useInstagramVendas>;

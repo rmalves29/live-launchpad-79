@@ -1,3 +1,12 @@
+/**
+ * Tela "WhatsApp — Templates": a loja edita os textos das mensagens automáticas por tipo de evento
+ * (item adicionado, pedido pago, item cancelado, mensagem em massa, fluxo de envio, rastreio, cliente bloqueado,
+ * DM de cadastro no Instagram).
+ * Também configura o botão "Pagar Agora" da mensagem de item adicionado (integration_whatsapp) e liga/desliga
+ * a DM de cadastro do Instagram (integration_instagram). Na primeira abertura cria os modelos padrão que faltam.
+ * Leitura/gravação dos modelos: src/lib/whatsapp-templates (tabela whatsapp_templates).
+ * Super admin tem um botão extra que envia os modelos para aprovação na Meta (função whatsapp-official-templates).
+ */
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +21,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { deleteWhatsAppTemplate, listLatestWhatsAppTemplates, saveWhatsAppTemplate, type WhatsAppTemplateType } from "@/lib/whatsapp-templates";
 import { Plus, Trash2 } from "lucide-react";
 
+/** Um modelo de mensagem salvo da loja (tabela whatsapp_templates). */
 interface Template {
   id: number;
   tenant_id: string;
@@ -23,6 +33,10 @@ interface Template {
   updated_at: string | null;
 }
 
+// ===== Seção: Tipos de modelo (nome, descrição, variáveis e cores) =====
+/** Lista dos tipos de modelo mostrados na tela, com as variáveis aceitas e as cores do cartão. */
+// ATENÇÃO: as variáveis listadas aqui usam chave simples (ex.: {nome}), mas os modelos padrão abaixo e as funções de envio
+// que trocam o texto (cobranca-process, zapi-send-paid-order) usam chave dupla; confira o formato antes de orientar a loja.
 const TEMPLATE_TYPES = [
   {
     value: 'ITEM_ADDED',
@@ -122,6 +136,7 @@ const TEMPLATE_TYPES = [
   },
 ];
 
+/** Devolve os dados do tipo de modelo; para um tipo desconhecido devolve um padrão neutro. */
 const getTypeMeta = (type: string) =>
   TEMPLATE_TYPES.find((t) => t.value === type) ?? {
     value: type,
@@ -136,9 +151,11 @@ const getTypeMeta = (type: string) =>
     },
   };
 
+/** Componente da tela de modelos de mensagem do WhatsApp. */
 export default function WhatsappTemplates() {
   const { profile } = useAuth();
   const isSuperAdmin = profile?.role === 'super_admin';
+  // ===== Seção: Estado da tela =====
   const [templates, setTemplates] = useState<Template[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -160,12 +177,15 @@ export default function WhatsappTemplates() {
   const [savingItemBtn, setSavingItemBtn] = useState(false);
   const [whatsappIntegrationId, setWhatsappIntegrationId] = useState<number | null>(null);
 
+  // Ao abrir a tela: carrega os modelos (criando os padrão), a opção de DM do Instagram e o botão "Pagar Agora".
   useEffect(() => {
     initializeTemplates();
     loadCadastroDmFlag();
     loadItemAddedButton();
   }, []);
 
+  // ===== Seção: Botão "Pagar Agora" da mensagem de item adicionado =====
+  /** Lê da integração de WhatsApp se o botão está ligado, o texto e o link. */
   const loadItemAddedButton = async () => {
     try {
       const { data } = await supabaseTenant
@@ -183,6 +203,7 @@ export default function WhatsappTemplates() {
     }
   };
 
+  /** Salva o botão (texto até 20 caracteres); se o link vier sem http(s), completa com https. */
   const saveItemAddedButton = async () => {
     if (!whatsappIntegrationId) {
       toast.error('Configure a integração Z-API primeiro');
@@ -216,6 +237,8 @@ export default function WhatsappTemplates() {
     }
   };
 
+  // ===== Seção: DM de cadastro no Instagram =====
+  /** Lê se a loja quer mandar a DM de cadastro no Instagram. */
   const loadCadastroDmFlag = async () => {
     try {
       const { data } = await supabaseTenant
@@ -228,6 +251,7 @@ export default function WhatsappTemplates() {
     }
   };
 
+  /** Liga ou desliga a DM de cadastro no Instagram. */
   const toggleCadastroDm = async (value: boolean) => {
     setLoadingFlag(true);
     try {
@@ -244,6 +268,8 @@ export default function WhatsappTemplates() {
     }
   };
 
+  // ===== Seção: Modelos padrão e carregamento =====
+  /** Modelos criados automaticamente quando a loja ainda não tem aquele tipo. */
   const DEFAULT_TEMPLATES = [
     {
       type: 'PAID_ORDER',
@@ -267,6 +293,7 @@ export default function WhatsappTemplates() {
     },
   ];
 
+  /** Carrega os modelos; se faltar algum padrão, cria e recarrega. Já abre o primeiro modelo para edição. */
   const initializeTemplates = async () => {
     try {
       setLoading(true);
@@ -300,6 +327,7 @@ export default function WhatsappTemplates() {
     }
   };
 
+  /** Recarrega a lista de modelos e devolve a lista. */
   const loadTemplates = async () => {
     try {
       const data = await listLatestWhatsAppTemplates();
@@ -312,6 +340,7 @@ export default function WhatsappTemplates() {
     }
   };
 
+  /** Abre um modelo no editor. */
   const selectTemplate = (template: Template) => {
     setFormData({
       type: template.type,
@@ -323,12 +352,15 @@ export default function WhatsappTemplates() {
     setIsCreating(false);
   };
 
+  /** Limpa o editor para criar um modelo novo. */
   const handleNew = () => {
     setFormData({ type: '', title: '', content: '', isActive: true });
     setEditingId(null);
     setIsCreating(true);
   };
 
+  // ===== Seção: Salvar e excluir =====
+  /** Salva o modelo do editor (cria ou atualiza) e reabre o modelo salvo daquele tipo. */
   const handleSave = async () => {
     if (!formData.type || !formData.title || !formData.content) {
       toast.error('Preencha todos os campos');
@@ -355,6 +387,7 @@ export default function WhatsappTemplates() {
     }
   };
 
+  /** Exclui o modelo (todos daquele tipo) depois de confirmar. */
   const handleDelete = async (template: Template) => {
     if (!confirm('Tem certeza que deseja excluir este template?')) return;
     try {
@@ -374,9 +407,11 @@ export default function WhatsappTemplates() {
     }
   };
 
+  // Dados do tipo escolhido no editor e se o editor está aberto.
   const selectedMeta = getTypeMeta(formData.type);
   const editing = !!editingId || isCreating;
 
+  // ===== Seção: Tela =====
   if (loading) {
     return (
       <div className="container mx-auto p-6">
@@ -430,6 +465,7 @@ export default function WhatsappTemplates() {
         </div>
       </div>
 
+      {/* Duas colunas: lista de modelos e editor */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* List */}
         <div className="space-y-3">
@@ -514,6 +550,7 @@ export default function WhatsappTemplates() {
                 {editingId ? `Editar Template — ${formData.type || ''}` : 'Novo Template'}
               </h2>
 
+              {/* Campo: tipo do modelo */}
               <div className="space-y-2">
                 <Label className="text-sm">Tipo do Template</Label>
                 <Select
@@ -533,6 +570,7 @@ export default function WhatsappTemplates() {
                 </Select>
               </div>
 
+              {/* Campo: título */}
               <div className="space-y-2">
                 <Label className="text-sm">Título / Identificador</Label>
                 <Input
@@ -543,6 +581,7 @@ export default function WhatsappTemplates() {
                 />
               </div>
 
+              {/* Campo: texto da mensagem e variáveis disponíveis */}
               <div className="space-y-2">
                 <Label className="text-sm">Conteúdo da Mensagem</Label>
                 <Textarea
@@ -558,6 +597,7 @@ export default function WhatsappTemplates() {
                 )}
               </div>
 
+              {/* Só no tipo item adicionado: configuração do botão "Pagar Agora" */}
               {formData.type === 'ITEM_ADDED' && (
                 <div className="space-y-3 p-4 rounded-xl border border-[#e5e7eb] bg-[#f9fafb]">
                   <div className="flex items-center justify-between">
@@ -607,6 +647,7 @@ export default function WhatsappTemplates() {
                 </div>
               )}
 
+              {/* Chave liga/desliga: na DM do Instagram liga a DM; nos outros tipos marca o modelo como ativo */}
               {formData.type === 'DM_INSTAGRAM_CADASTRO' ? (
                 <div className="flex items-center gap-3">
                   <Switch

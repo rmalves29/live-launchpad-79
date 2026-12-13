@@ -1,14 +1,27 @@
+/**
+ * Edge function "whatsapp-official-auth-callback" — volta do login da Meta (Facebook) ao conectar a API oficial do
+ * WhatsApp (Cloud API). O endereço desta função é o "redirect" montado pela whatsapp-official-oauth-url.
+ * Passos: troca o código por token (e por token de longa duração), acha a conta WhatsApp Business (WABA) e o primeiro
+ * número, registra o número na Cloud API, inscreve o app na WABA e grava tudo em integration_whatsapp_official.
+ * No fim redireciona o navegador para a tela /whatsapp/oficial com sucesso ou erro na URL.
+ * Tela que inicia: src/components/integrations/WhatsAppOfficialIntegration.tsx. Segredos: FACEBOOK_APP_ID/SECRET.
+ * ATENÇÃO: a loja vem do parâmetro "state" sem assinatura nem conferência; quem montar o link pode ligar a conta
+ * dele a outra loja. Também registra o número com PIN fixo 000000.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Cabeçalhos CORS. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Endereço do app (para onde o navegador volta) e endereço fixo desta função usado como "redirect" na Meta. */
 const APP_URL = (Deno.env.get('PUBLIC_APP_URL') || 'https://app.cartzy.com.br').trim().replace(/\/+$/, '');
 const REDIRECT_URI = 'https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/whatsapp-official-auth-callback';
 
+/** Redireciona o navegador para a tela do WhatsApp oficial com o resultado na URL. */
 function redirect(qs: string) {
   return new Response(null, {
     status: 302,
@@ -16,10 +29,12 @@ function redirect(qs: string) {
   });
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
 
   try {
+    // Lê código, loja (state) e erro vindos da Meta
     const url = new URL(req.url);
     const code = url.searchParams.get('code');
     const tenantId = url.searchParams.get('state');

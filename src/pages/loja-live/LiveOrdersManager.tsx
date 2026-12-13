@@ -1,3 +1,12 @@
+/**
+ * Aba "Pedidos" da tela Loja da Live (./Index.tsx): lista paginada (25 por página) só dos pedidos de live,
+ * com busca (nome, celular ou nº do pedido), filtro por data do evento e por status, cards de totais
+ * (vendido, pago, quantidade, ticket médio) e botões para ver/editar o pedido.
+ * Banco (via supabaseTenant, já filtrado pela empresa): `orders`, `customers` e `cart_items` (+ `products`).
+ * Ver/editar usa os diálogos compartilhados ViewOrderDialog e EditOrderDialog.
+ */
+
+// ===== Seção: Constantes e tipos =====
 import { useCallback, useEffect, useState } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenant } from '@/hooks/useTenant';
@@ -15,15 +24,21 @@ import { Eye, Pencil, Search, X } from 'lucide-react';
 
 // Pedidos da Loja da Live: "LIVE" (pedidos feitos na live) e "INSTAGRAM_LIVE" (feitos pelo link da loja).
 const LIVE_EVENTS = ['LIVE', 'INSTAGRAM_LIVE'];
+/** Quantidade de pedidos por página na lista. */
 const PAGE_SIZE = 25;
 
+/** Filtro de status escolhido nos botões (Todos / Pagos / Pendentes / Cancelados). */
 type StatusFilter = 'all' | 'paid' | 'unpaid' | 'cancelled';
 
+/** Formata número como moeda brasileira (R$); nulo vira R$ 0,00. */
 const money = (v: number | null | undefined) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+/** Totais mostrados nos cards: valor vendido/pago e quantidade de pedidos vendidos/pagos. */
 type Stats = { sold: number; paid: number; soldN: number; paidN: number };
 const EMPTY_STATS: Stats = { sold: 0, paid: 0, soldN: 0, paidN: 0 };
 
+// ===== Seção: Componente =====
+/** Lista de pedidos da Loja da Live com filtros, totais e diálogos de ver/editar. */
 export function LiveOrdersManager() {
   const { tenant } = useTenant();
   const [stats, setStats] = useState<Stats>(EMPTY_STATS);
@@ -40,11 +55,14 @@ export function LiveOrdersManager() {
   const [viewOpen, setViewOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
 
+  // Espera 300 ms depois da digitação para buscar e volta para a página 1
   useEffect(() => {
     const t = setTimeout(() => { setDebounced(search.trim()); setPage(0); }, 300);
     return () => clearTimeout(t);
   }, [search]);
 
+  // ===== Seção: Carregar pedidos =====
+  /** Busca a página atual de pedidos (com os filtros), calcula os totais e junta dados do cliente e itens do carrinho. */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     setLoading(true);
@@ -75,6 +93,7 @@ export function LiveOrdersManager() {
       };
 
       // Totais de TODOS os pedidos do filtro (não só da página). Cancelados não entram, a não ser no filtro "Cancelados".
+      // ATENÇÃO: os totais leem no máximo 20.000 pedidos (20 páginas de 1000); acima disso os cards ficam menores que o real.
       const statsP = (async () => {
         const s = { ...EMPTY_STATS };
         for (let from = 0; from < 20000; from += 1000) {
@@ -92,6 +111,7 @@ export function LiveOrdersManager() {
         setStats(s);
       })();
 
+      // Página atual da lista (mais novos primeiro) + total para a paginação
       const { data, count, error } = await withFilters(supabaseTenant.from('orders').select('*', { count: 'exact' }))
         .order('created_at', { ascending: false })
         .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
@@ -101,6 +121,7 @@ export function LiveOrdersManager() {
       setTotal(count ?? list.length);
       if (list.length === 0) { setOrders([]); return; }
 
+      // Completa cada pedido com o cadastro do cliente (procura pelo celular como está e normalizado) e os itens do carrinho
       const phonesAll = [...new Set(list.flatMap((o) => [o.customer_phone, normalizeForStorage(o.customer_phone)]).filter(Boolean))];
       const cartIds = [...new Set(list.filter((o) => o.cart_id).map((o) => o.cart_id))];
       const [{ data: customers }, { data: items }] = await Promise.all([
@@ -134,15 +155,18 @@ export function LiveOrdersManager() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Total de páginas para os botões Anterior/Próxima
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <Card className="p-4 space-y-3">
+      {/* Título e explicação */}
       <div>
         <h3 className="font-semibold">Pedidos da live</h3>
         <p className="text-xs text-muted-foreground">Só os pedidos feitos na live e pelo link da Loja da Live. Use o olho para ver o pedido completo e o lápis para editar itens, frete e pagamento.</p>
       </div>
 
+      {/* Filtros: busca, data do evento e status */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -165,6 +189,7 @@ export function LiveOrdersManager() {
         </div>
       </div>
 
+      {/* Cards de totais (seguem os filtros) */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         {([
           ['Valor vendido', money(stats.sold), 'text-foreground'],
@@ -181,6 +206,7 @@ export function LiveOrdersManager() {
       </div>
       <p className="-mt-1 text-[11px] text-muted-foreground">Os cards seguem os filtros acima (busca, data e status) e não contam pedidos cancelados. Ticket médio = valor pago ÷ pedidos pagos.</p>
 
+      {/* Tabela de pedidos: cabeçalho + linhas (ou carregando / vazio) */}
       <div className="rounded-lg border">
         <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <span className="w-16">Pedido</span>
@@ -228,6 +254,7 @@ export function LiveOrdersManager() {
         )}
       </div>
 
+      {/* Rodapé: total e paginação */}
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span>{total} pedido(s)</span>
         <div className="flex items-center gap-2">
@@ -237,6 +264,7 @@ export function LiveOrdersManager() {
         </div>
       </div>
 
+      {/* Diálogos compartilhados de editar e ver pedido; ao salvar recarregam a lista */}
       <EditOrderDialog open={editOpen} onOpenChange={setEditOpen} order={editing} onOrderUpdated={load} />
       <ViewOrderDialog open={viewOpen} onOpenChange={setViewOpen} order={viewing} onOrderUpdated={load} />
     </Card>

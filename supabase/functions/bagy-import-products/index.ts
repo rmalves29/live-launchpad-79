@@ -6,24 +6,31 @@
 // Regras (iguais às do Bling): produto com mais de uma variação vira um produto pai + um filho por variação; o SKU da Bagy
 // vai para sku_erp; o código do sistema (code) é a próxima sequência C001, C002...; produto que já existe é só vinculado,
 // nunca sobrescrito. O estoque de cada variação é o disponível da Bagy (saldo menos reservado).
+// Quem chama: a tela de importação de produtos da Bagy no painel da loja.
+// Banco: integration_bagy (token) e products. API externa: Bagy/Dooca (lista e detalhe de produtos).
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { makeProductCodeAllocator } from "../_shared/next-product-code.ts";
 
+/** Cabeçalhos CORS para a função poder ser chamada pelo navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Endereço da API da Bagy (Dooca). */
 const BAGY = "https://api.dooca.store";
+/** Máximo de produtos importados por chamada. */
 const MAX_IMPORT = 8;
 const MAX_PAGES_PER_PREVIEW = 4; // sem filtro de estoque na API: junta algumas páginas até achar produtos
 const BULK_PAGES = 5; // "carregar tudo": páginas buscadas ao mesmo tempo em cada chamada
 
+/** Monta uma resposta JSON já com os cabeçalhos CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+/** Faz um GET na API da Bagy com o token da loja e devolve ok, status e o corpo já lido. */
 async function bagyGet(token: string, path: string): Promise<{ ok: boolean; status: number; data: any }> {
   // 429 = a Bagy pediu para esperar: tenta de novo até 2 vezes antes de desistir
   for (let attempt = 0; ; attempt++) {
@@ -34,6 +41,7 @@ async function bagyGet(token: string, path: string): Promise<{ ok: boolean; stat
   }
 }
 
+/** Normaliza a resposta da Bagy para sempre virar uma lista de produtos. */
 const listOf = (d: any): any[] => {
   if (Array.isArray(d)) return d;
   if (Array.isArray(d?.data)) return d.data;
@@ -42,11 +50,13 @@ const listOf = (d: any): any[] => {
   return [];
 };
 
+/** Traduz um erro da Bagy em mensagem amigável para a tela. */
 const errMsg = (r: { status: number; data: any }) =>
   r.status === 401 || r.status === 403
     ? "A Bagy recusou o token (401/403). Gere um novo token no painel da Bagy e salve de novo."
     : r.data?.message || r.data?.error || `Erro ${r.status} ao falar com a Bagy`;
 
+/** Converte para número; valor inválido vira 0. */
 const num = (v: any) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -55,6 +65,7 @@ const num = (v: any) => {
 // Estoque disponível da variação = saldo menos o que está reservado em pedidos abertos
 const availableOf = (v: any) => Math.max(0, Math.floor(num(v?.balance) - num(v?.reserved_balance)));
 
+/** SKU próprio de um produto ou variação (campo sku ou reference), sem espaços nas pontas. */
 const ownSku = (o: any): string => String(o?.sku || o?.reference || "").trim();
 // SKU da variação; produto de uma variação só (ou sem variações) pode trazer o SKU no próprio produto
 const skuOf = (v: any, p?: any, count = 2): string => ownSku(v) || (count <= 1 ? ownSku(p) : "");
@@ -73,6 +84,7 @@ function imageOf(obj: any): string | null {
   return first.src || first.url || first.link || first.original || first.large || first.medium || null;
 }
 
+/** Monta o rótulo da variação (cor / atributos) e separa a cor e o tamanho quando existirem. */
 function variationLabel(v: any): { label: string; color: string | null; size: string | null } {
   const color = v?.color?.name ? String(v.color.name) : null;
   const attrs = [v?.attribute, v?.attribute_secondary].filter((a) => a && a.name);
@@ -82,6 +94,7 @@ function variationLabel(v: any): { label: string; color: string | null; size: st
   return { label: parts.join(" / "), color, size };
 }
 
+// ===== Seção: Ponto de entrada HTTP =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -91,9 +104,11 @@ serve(async (req) => {
     const action = String(body.action || "preview");
     if (!tenantId) return json({ error: "tenant_id obrigatório" }, 400);
 
+    // Segurança: só o usuário da própria empresa (ou super admin) pode seguir
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
+    // Token da Bagy da empresa; sem token ou integração inativa, para aqui
     const { data: integ } = await supabase.from("integration_bagy").select("access_token, is_active").eq("tenant_id", tenantId).maybeSingle();
     if (!integ?.access_token || !integ.is_active) return json({ error: "Bagy não configurada ou inativa para esta empresa." }, 400);
     const token = integ.access_token as string;
@@ -104,6 +119,7 @@ serve(async (req) => {
       const search = String(body.search || "").trim().slice(0, 80);
       const onlyStock = body.only_stock !== false;
 
+      // Junta os produtos da página e guarda só os que passam no filtro de estoque
       const collected: any[] = [];
       let page = startPage;
       let hasMore = false;
@@ -138,6 +154,7 @@ serve(async (req) => {
         hasMore = lastPage ? endPage < lastPage : lastItems.length >= 25;
         page = endPage + 1;
       } else {
+        // Modo normal: lê páginas uma a uma até juntar uns 10 produtos ou acabar
         for (let i = 0; i < MAX_PAGES_PER_PREVIEW; i++) {
           const r = await bagyGet(token, pathFor(page));
           if (!r.ok) return json({ error: errMsg(r) }, r.status === 401 || r.status === 403 ? 401 : 400);
@@ -169,6 +186,7 @@ serve(async (req) => {
         }
       }
 
+      // Monta as linhas da prévia com o status de cada produto (novo, existe ou vinculado)
       const rows = collected.map(({ p, vars, total }) => {
         const id = Number(p.id);
         const linkedRow = byId.get(id);
@@ -186,6 +204,7 @@ serve(async (req) => {
           cartzy_id: linkedRow?.id ?? sameRow?.id ?? null,
         };
       });
+      // Se houver produto sem SKU, devolve campos de diagnóstico (sem dados de clientes)
       const semSku = rows.filter((r) => r.codigo === "—").length;
       const debug = semSku && collected[0] ? { sem_sku: semSku, produto: peek(collected[0].p), variacao: peek(collected[0].vars[0]) } : null;
       return json({ ok: true, next_page: page, has_more: hasMore, last_page: lastPage, pages_per_call: BULK_PAGES, scanned, rows, debug });
@@ -193,6 +212,7 @@ serve(async (req) => {
 
     // ======================= IMPORTAÇÃO =======================
     if (action === "import") {
+      // Lê os IDs escolhidos (no máximo 8) e o tipo de venda (BAZAR, LIVE ou AMBOS; padrão AMBOS)
       const ids: number[] = (Array.isArray(body.bagy_ids) ? body.bagy_ids : []).map(Number).filter((n: number) => Number.isFinite(n) && n > 0).slice(0, MAX_IMPORT);
       if (!ids.length) return json({ error: "Nenhum produto selecionado." }, 400);
       const saleType = ["BAZAR", "LIVE", "AMBOS"].includes(String(body.sale_type)) ? String(body.sale_type) : "AMBOS";
@@ -210,9 +230,11 @@ serve(async (req) => {
       const results: any[] = [];
       for (const id of ids) {
         try {
+          // Já vinculado a este produto da Bagy: não faz nada
           const { data: already } = await supabase.from("products").select("id").eq("tenant_id", tenantId).eq("bagy_product_id", id).is("parent_product_id", null).maybeSingle();
           if (already) { results.push({ bagy_id: id, status: "ja_vinculado", cartzy_id: already.id }); continue; }
 
+          // Busca o produto na Bagy e valida que tem nome
           const det = await bagyGet(token, `/products?ids=${id}`);
           if (!det.ok) { results.push({ bagy_id: id, status: "erro", error: errMsg(det) }); continue; }
           const p = listOf(det.data).find((x) => Number(x.id) === id);
@@ -239,9 +261,11 @@ serve(async (req) => {
             continue;
           }
 
+          // Preço do pai: o menor preço entre as variações (ou o preço do produto)
           const prices = vars.map((v) => num(v.price)).filter((n) => n > 0);
           const parentPrice = isParent ? (prices.length ? Math.min(...prices) : num(p.price)) : num(single?.price) || num(p.price);
 
+          // Cria o produto principal (simples ou pai de variações)
           const { data: parentRow, error: pErr } = await supabase.from("products").insert({
             tenant_id: tenantId,
             code: nextCode(),
@@ -257,6 +281,7 @@ serve(async (req) => {
           }).select("id").single();
           if (pErr || !parentRow) { results.push({ bagy_id: id, status: "erro", error: pErr?.message || "Falha ao criar o produto" }); continue; }
 
+          // Cria um produto filho para cada variação
           let children = 0;
           if (isParent) {
             for (const v of vars) {
@@ -289,6 +314,7 @@ serve(async (req) => {
       return json({ ok: true, results });
     }
 
+    // Nenhuma ação conhecida foi pedida
     return json({ error: "Ação inválida" }, 400);
   } catch (e) {
     console.error("[bagy-import-products]", e);

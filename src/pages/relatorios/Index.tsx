@@ -1,3 +1,13 @@
+/**
+ * Tela "Relatórios" do painel da loja (rota /relatorios, recurso relatorios).
+ * Mostra, para o período escolhido no topo (hoje, ontem, 7/30 dias, mês, ano ou personalizado)
+ * e o tipo de venda (Todos/Live/Bazar): cartões de KPI com comparação ao período anterior,
+ * gráfico de evolução diária, top produtos, taxa de conversão (pagos x pendentes), receita por
+ * grupo de WhatsApp e abas de tabela (produtos, clientes, grupos, logística e cupons). Exporta CSV.
+ * Banco: função admin_global_report (totais e série diária) e, como reserva, consultas diretas em
+ * orders, cart_items, products, customers e whatsapp_allowed_groups. Nomes dos grupos vêm da
+ * edge function zapi-proxy (ação de listar grupos). Tudo pelo cliente supabaseTenant (já filtrado pela loja).
+ */
 import { useState, useEffect, lazy, Suspense } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
@@ -31,8 +41,10 @@ import {
   BarChart, Bar, PieChart, Pie, Cell, ComposedChart, Area,
 } from 'recharts';
 
+// ATENÇÃO: este carregamento da tela do Agente IA não é usado em lugar nenhum desta tela (código morto).
 const AgenteIAContent = lazy(() => import('@/pages/agente-ia/Index'));
 
+/** Resumo de vendas de um período (pago, pendente, pedidos, produtos e ticket médio). */
 interface DailySales {
   date: string;
   total_paid: number;
@@ -42,6 +54,7 @@ interface DailySales {
   ticket_medio: number;
 }
 
+/** Linha do ranking de produtos: nome, código, quantidade vendida, receita e preço médio. */
 interface ProductSales {
   product_name: string;
   product_code: string;
@@ -50,6 +63,7 @@ interface ProductSales {
   avg_price: number;
 }
 
+/** Totais de um período separados em geral, pagos e pendentes (vendas, pedidos, produtos e ticket). */
 interface PeriodStats {
   total_sales: number;
   paid_sales: number;
@@ -65,6 +79,7 @@ interface PeriodStats {
   unpaid_avg_ticket: number;
 }
 
+/** Totais de um grupo de WhatsApp (pedidos, produtos e receita, pagos e pendentes). */
 interface WhatsAppGroupStats {
   group_name: string;
   total_orders: number;
@@ -78,6 +93,7 @@ interface WhatsAppGroupStats {
   unpaid_revenue: number;
 }
 
+/** Totais de uma cliente (pedidos, produtos, receita, datas da primeira/última compra e score do ranking). */
 interface CustomerStats {
   customer_phone: string;
   customer_name: string;
@@ -94,13 +110,17 @@ interface CustomerStats {
   score?: number;
 }
 
+/** Tela de relatórios: carrega todos os relatórios e desenha painel, gráficos e tabelas. */
 const Relatorios = () => {
   const { toast } = useToast();
   const { tenantId } = useTenantContext();
+  // ===== Seção: Estado da tela =====
+  // ATENÇÃO: a aba inicial lida da URL fica guardada mas não é usada na tela.
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') || 'overview';
   const [activeTab, setActiveTab] = useState(initialTab);
   const [loading, setLoading] = useState(false);
+  // ATENÇÃO: os resultados "vendas do período" e "estatísticas dia/mês/ano" são calculados mas não aparecem na tela.
   const [todaySales, setTodaySales] = useState<DailySales | null>(null);
   const [periodStats, setPeriodStats] = useState<{
     daily: PeriodStats;
@@ -110,6 +130,7 @@ const Relatorios = () => {
   const [topProducts, setTopProducts] = useState<ProductSales[]>([]);
   const [whatsappGroupStats, setWhatsappGroupStats] = useState<WhatsAppGroupStats[]>([]);
   const [topCustomers, setTopCustomers] = useState<CustomerStats[]>([]);
+  // Filtros de período antigos de cada bloco; hoje são preenchidos automaticamente com o período global do topo
   const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'yesterday' | 'month' | 'year' | 'custom'>('today');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -130,6 +151,7 @@ const Relatorios = () => {
   const [customersStartDate, setCustomersStartDate] = useState('');
   const [customersEndDate, setCustomersEndDate] = useState('');
   
+  // ATENÇÃO: este cache de nomes de grupos nunca é usado.
   // Cache de nomes de grupos do WhatsApp
   const [groupNamesCache, setGroupNamesCache] = useState<Map<string, string>>(new Map());
 
@@ -162,6 +184,8 @@ const Relatorios = () => {
     paid_revenue: number;
   }>>([]);
   const [couponSearch, setCouponSearch] = useState('');
+  // ===== Seção: Funções auxiliares =====
+  /** Formata valor em reais (R$). */
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('pt-BR', {
       style: 'currency',
@@ -169,6 +193,7 @@ const Relatorios = () => {
     }).format(value);
   };
 
+  /** Formata data no fuso de Brasília. */
   const formatDate = (dateString: string) => {
     return formatBrasiliaDate(dateString);
   };
@@ -191,11 +216,17 @@ const Relatorios = () => {
     return all;
   };
 
+  // ===== Seção: Carregamento de cada relatório =====
+  /**
+   * Vendas do período do bloco "vendas": soma pago/pendente, conta pedidos e produtos e calcula o ticket médio.
+   * Respeita o filtro de tipo de venda (Live/Bazar) olhando os itens de cada pedido.
+   */
   const loadTodaySales = async () => {
     try {
       let dateFilter = '';
       let endDateFilter = '';
       
+      // Converte o período escolhido em data inicial (e final, quando há)
       switch (salesFilter) {
         case 'today':
           dateFilter = getBrasiliaDateISO();
@@ -226,6 +257,7 @@ const Relatorios = () => {
           break;
       }
       
+      // Busca pedidos não cancelados dentro do período
       const buildQuery = () => {
         let query = supabaseTenant
           .from('orders')
@@ -254,6 +286,7 @@ const Relatorios = () => {
         const cartIds = orders.map(o => o.cart_id).filter(Boolean);
         
         if (cartIds.length > 0) {
+          // ATENÇÃO: as buscas de itens de carrinho desta tela não são paginadas; com muitos pedidos podem vir só as primeiras 1000 linhas.
           // Buscar cart_items com product_code (armazenado diretamente)
           const { data: cartItems } = await supabaseTenant
             .from('cart_items')
@@ -352,6 +385,7 @@ const Relatorios = () => {
     }
   };
 
+  /** Totais de hoje, do mês e do ano (separados em pagos e pendentes), respeitando o tipo de venda. */
   const loadPeriodStats = async () => {
     try {
       const todayBrasilia = getBrasiliaDate();
@@ -373,6 +407,7 @@ const Relatorios = () => {
         startOfYear: startOfYearStr
       });
 
+      // Começo de cada período no fuso de Brasília
       const { start: todayStart } = getBrasiliaDayBoundsISO(todayStr);
       const { start: tomorrowStart } = getBrasiliaDayBoundsISO(tomorrowStr);
       const { start: monthStart } = getBrasiliaDayBoundsISO(startOfMonthStr);
@@ -416,6 +451,7 @@ const Relatorios = () => {
         yearly: yearlyOrders.data?.length || 0
       });
 
+      // Soma os itens dos carrinhos informados, só dos produtos do tipo de venda escolhido
       // Helper function to get products count for given cart IDs with sale_type filter
       const getProductsCountFiltered = async (cartIds: number[]) => {
         if (cartIds.length === 0) return [];
@@ -449,6 +485,7 @@ const Relatorios = () => {
         });
       };
 
+      // Mantém só os pedidos que têm pelo menos um produto do tipo de venda escolhido (ou "AMBOS")
       // Helper to filter orders by cart_ids that have products of the correct type
       const filterOrdersBySaleType = async (orders: any[]) => {
         if (saleTypeFilter === 'ALL' || !orders || orders.length === 0) {
@@ -501,6 +538,7 @@ const Relatorios = () => {
       const yearlyCartIds = filteredYearly.map(o => o.cart_id).filter(Boolean);
 
 
+      /** Calcula os totais de um período: vendas, pedidos e produtos (geral, pagos e pendentes) e tickets médios. */
       const calculateStats = async (orders: any[], cartIds: number[]): Promise<PeriodStats> => {
         const paidOrders = orders.filter(o => o.is_paid);
         const unpaidOrders = orders.filter(o => !o.is_paid);
@@ -547,6 +585,7 @@ const Relatorios = () => {
         };
       };
 
+      // Calcula os três períodos em paralelo
       const [dailyStats, monthlyStats, yearlyStats] = await Promise.all([
         calculateStats(filteredDaily, dailyCartIds),
         calculateStats(filteredMonthly, monthlyCartIds),
@@ -568,12 +607,14 @@ const Relatorios = () => {
     }
   };
 
+  /** Top 10 produtos mais vendidos no período (agrupa itens dos carrinhos por nome + código). */
   const loadTopProducts = async () => {
     try {
       let dateFilter = '';
       let endDateFilter = '';
       const todayBras = getBrasiliaDate();
       
+      // Converte o período escolhido em datas
       switch (selectedPeriod) {
         case 'today':
           dateFilter = getBrasiliaDateISO();
@@ -710,6 +751,10 @@ const Relatorios = () => {
     }
   };
 
+  /**
+   * Totais por grupo de WhatsApp: descobre o grupo de cada pedido, troca o código do grupo pelo nome real
+   * e só conta grupos permitidos da loja (ou "Pedido Manual").
+   */
   const loadWhatsAppGroupStats = async () => {
     try {
       // Buscar grupos permitidos configurados para este tenant
@@ -963,12 +1008,17 @@ const Relatorios = () => {
     }
   };
 
+  /**
+   * Ranking de clientes do período: soma pedidos, produtos e receita por telefone,
+   * calcula um score (70% receita paga + 30% pedidos) e devolve as 50 primeiras.
+   */
   const loadTopCustomers = async () => {
     try {
       let dateFilter = '';
       let endDateFilter = '';
       const todayBrasCust = getBrasiliaDate();
 
+      // Converte o período escolhido em datas
       switch (customersFilter) {
         case 'today':
           dateFilter = getBrasiliaDateISO();
@@ -1090,6 +1140,7 @@ const Relatorios = () => {
       });
 
       // Criar mapa para agrupar estatísticas por cliente
+      // Mapa de totais por cliente (chave = telefone)
       const customerMap = new Map<string, CustomerStats>();
 
       // Coletar cart items para contar produtos
@@ -1202,6 +1253,7 @@ const Relatorios = () => {
   };
 
   // ============ NOVO: série diária para o gráfico de evolução ============
+  /** Converte o período global do topo em início e fim (ISO, fuso de Brasília); nulo se o personalizado estiver incompleto. */
   const computeGlobalRange = (): { startISO: string; endISO: string } | null => {
     const today = getBrasiliaDate();
     let startDateObj: Date | null = null;
@@ -1261,6 +1313,10 @@ const Relatorios = () => {
     return { startISO: prevStart.toISOString(), endISO: prevEnd.toISOString() };
   };
 
+  /**
+   * Busca os totais do período anterior (mesma duração) pela função admin_global_report, para as setas de variação dos KPIs.
+   * ATENÇÃO: o filtro de tipo de venda não é enviado para essa função, então a comparação ignora Live/Bazar.
+   */
   const loadPreviousPeriodStats = async (range: { startISO: string; endISO: string }) => {
     try {
       const prevRange = computePreviousRange(range);
@@ -1294,6 +1350,11 @@ const Relatorios = () => {
     }
   };
 
+  /**
+   * Carrega os KPIs do topo e a série diária do gráfico. Tenta primeiro a função admin_global_report;
+   * se ela falhar, calcula tudo direto dos pedidos.
+   * ATENÇÃO: quando a função do banco responde, o filtro de tipo de venda (Live/Bazar) não é aplicado nos KPIs e no gráfico.
+   */
   const loadDailySeries = async () => {
     try {
       const range = computeGlobalRange();
@@ -1391,6 +1452,7 @@ const Relatorios = () => {
         }
       }
 
+      // Agrupa os pedidos por dia e soma os totais gerais
       const byDay = new Map<string, { paid: number; unpaid: number; total: number; orders: number; products: number }>();
       let totalSales = 0, paidSales = 0, unpaidSales = 0;
       let paidOrdersCount = 0, unpaidOrdersCount = 0;
@@ -1430,6 +1492,7 @@ const Relatorios = () => {
         .map(([date, v]) => ({ date, ...v }));
       setDailySeries(arr);
 
+      // Separa a quantidade de produtos entre pedidos pagos e pendentes
       const paidCartIds = orders.filter((o) => o.is_paid).map((o) => o.cart_id).filter(Boolean);
       let totalProducts = 0, paidProducts = 0, unpaidProducts = 0;
       const paidSet = new Set(paidCartIds);
@@ -1478,16 +1541,19 @@ const Relatorios = () => {
     }
   };
 
+  /** Clique num botão de período: guarda a escolha e, se não for personalizado, já espalha para os blocos. */
   const handleSetGlobalPeriod = (p: GlobalPeriod) => {
     setGlobalPeriod(p);
     if (p !== 'custom') propagateGlobalPeriod(p);
   };
 
+  /** Botão "Aplicar" do período personalizado. */
   const applyCustomGlobal = () => {
     if (!globalStart || !globalEnd) return;
     propagateGlobalPeriod('custom');
   };
 
+  /** Relatório de cupons do período: pedidos, descontos e receita por código de cupom (pagos e totais). */
   const loadCouponStats = async () => {
     try {
       const range = computeGlobalRange();
@@ -1531,6 +1597,7 @@ const Relatorios = () => {
         }
       }
 
+      // Agrupa por código do cupom (em maiúsculas)
       const map = new Map<string, any>();
       for (const o of orders) {
         const code = String(o.coupon_code).toUpperCase().trim();
@@ -1560,6 +1627,7 @@ const Relatorios = () => {
     }
   };
 
+  /** Carrega todos os relatórios ao mesmo tempo e controla o "carregando". */
   const loadAllReports = async () => {
     setLoading(true);
     try {
@@ -1577,6 +1645,8 @@ const Relatorios = () => {
     }
   };
 
+  // Ao identificar a loja: espalha o período global e carrega tudo
+  // ATENÇÃO: este efeito e o de baixo rodam juntos na abertura da tela, então tudo é carregado duas vezes.
   useEffect(() => {
     if (tenantId) {
       console.log('🔄 [Relatorios] Tenant detectado:', tenantId, '. Carregando relatórios...');
@@ -1601,6 +1671,7 @@ const Relatorios = () => {
   }, [globalPeriod, globalStart, globalEnd, saleTypeFilter, tenantId]);
 
   // ============ HELPERS DE FORMATAÇÃO PARA O REDESIGN ============
+  /** Data curta (dd/mm) para os gráficos. */
   const formatShortDate = (iso: string) => {
     try {
       const d = new Date(iso + 'T12:00:00-03:00');
@@ -1609,7 +1680,9 @@ const Relatorios = () => {
       return iso;
     }
   };
+  /** Número com separador brasileiro. */
   const formatNumber = (n: number) => new Intl.NumberFormat('pt-BR').format(n);
+  /** Valor em reais resumido (ex.: R$ 1,5k) para os eixos dos gráficos. */
   const formatCompactCurrency = (v: number) => {
     if (Math.abs(v) >= 1000) {
       return 'R$ ' + (v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + 'k';
@@ -1618,6 +1691,7 @@ const Relatorios = () => {
   };
 
   // ============ EXPORT CSV ============
+  /** Gera e baixa um CSV com produtos, clientes e grupos da tela. */
   const exportCSV = () => {
     const rows: string[] = [];
     rows.push('Tipo,Item,Qtd,Receita');
@@ -1641,8 +1715,10 @@ const Relatorios = () => {
   };
 
   // ============ DERIVADOS PARA OS WIDGETS ============
+  // ATENÇÃO: o comentário ao lado diz que respeita o tipo de venda, mas isso só vale quando a função do banco falha (ver carregamento da série diária).
   const stats = globalStats; // KPIs e donut respeitam o filtro global de período + tipo de venda
   const totalOrdersAll = stats?.total_orders ?? 0;
+  // Taxa de conversão = pedidos pagos / todos os pedidos
   const conversionRate = totalOrdersAll > 0 ? (stats!.paid_orders / totalOrdersAll) * 100 : 0;
 
   // Variação percentual vs período anterior (mesma duração), pros cards de KPI.
@@ -1653,6 +1729,7 @@ const Relatorios = () => {
     return { pct: Math.abs(pct), up: pct >= 0 };
   };
 
+  // Dados prontos para cada gráfico: top 8 produtos, grupos, evolução diária e rosca pagos x pendentes
   const topProdChartData = [...topProducts]
     .sort((a, b) => (prodSort === 'qty' ? b.total_sold - a.total_sold : b.total_revenue - a.total_revenue))
     .slice(0, 8)
@@ -1679,6 +1756,7 @@ const Relatorios = () => {
     { name: 'Pendentes', value: stats?.unpaid_orders ?? 0, color: 'hsl(24, 95%, 53%)' },
   ];
 
+  // Botões de período do topo
   const periodPills: { id: GlobalPeriod; label: string }[] = [
     { id: 'today', label: 'Hoje' },
     { id: 'yesterday', label: 'Ontem' },
@@ -1691,6 +1769,7 @@ const Relatorios = () => {
 
   // recharts já importado no topo do arquivo
 
+  // ===== Seção: Tela =====
   return (
     <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       {/* ================= TOPBAR ================= */}
@@ -1701,6 +1780,7 @@ const Relatorios = () => {
             Relatórios
           </h1>
           <div className="hidden md:block w-px h-5 bg-border" />
+          {/* Botões de período */}
           <div className="flex flex-wrap gap-1.5">
             {periodPills.map((p) => (
               <button
@@ -1716,6 +1796,7 @@ const Relatorios = () => {
               </button>
             ))}
           </div>
+          {/* Datas do período personalizado */}
           {globalPeriod === 'custom' && (
             <div className="flex items-center gap-2">
               <Input type="date" value={globalStart} onChange={(e) => setGlobalStart(e.target.value)} className="h-8 w-36 text-xs" />
@@ -1726,6 +1807,7 @@ const Relatorios = () => {
           )}
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Filtro de tipo de venda (Todos / Live / Bazar) */}
           <div className="flex border border-border rounded-lg overflow-hidden">
             {(['ALL', 'LIVE', 'BAZAR'] as const).map((t) => (
               <button
@@ -1739,6 +1821,7 @@ const Relatorios = () => {
               </button>
             ))}
           </div>
+          {/* Alterna o gráfico entre valor (R$) e quantidade */}
           <div className="flex border border-border rounded-lg overflow-hidden">
             <button
               onClick={() => setMetricMode('value')}
@@ -1749,6 +1832,7 @@ const Relatorios = () => {
               className={`px-3 py-1.5 text-xs font-semibold ${metricMode === 'qty' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'}`}
             >Qtd</button>
           </div>
+          {/* Atualizar e exportar CSV */}
           <Button size="sm" variant="outline" onClick={loadAllReports} disabled={loading} className="h-8">
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : null}
             Atualizar
@@ -1923,6 +2007,7 @@ const Relatorios = () => {
 
       {/* ================= TABLE SECTION COM ABAS ================= */}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
+        {/* Botões das abas da tabela */}
         <div className="flex border-b-2 border-border/60 px-3">
           {([
             { id: 'produtos', label: '🏆 Produtos' },
@@ -1943,6 +2028,7 @@ const Relatorios = () => {
           ))}
         </div>
 
+        {/* Aba Produtos: top 10 com barra de participação */}
         {tableTab === 'produtos' && (
           <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
             <Table>
@@ -1986,6 +2072,7 @@ const Relatorios = () => {
           </div>
         )}
 
+        {/* Aba Clientes: ranking por score */}
         {tableTab === 'clientes' && (
           <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
             <Table>
@@ -2032,6 +2119,7 @@ const Relatorios = () => {
           </div>
         )}
 
+        {/* Aba Grupos: totais por grupo de WhatsApp */}
         {tableTab === 'grupos' && (
           <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
             <Table>
@@ -2072,6 +2160,7 @@ const Relatorios = () => {
           </div>
         )}
 
+        {/* Aba Logística: produtos no período, tempo médio de envio e detalhamento diário */}
         {tableTab === 'logistica' && (
           <div className="overflow-x-auto max-h-[420px] overflow-y-auto p-4 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2125,7 +2214,9 @@ const Relatorios = () => {
           </div>
         )}
 
+        {/* Aba Cupons: busca, totais e exportação por cupom */}
         {tableTab === 'cupons' && (() => {
+          // Cupons filtrados pela busca e totais somados
           const filtered = couponStats.filter(c =>
             !couponSearch.trim() || c.code.toLowerCase().includes(couponSearch.toLowerCase().trim())
           );
@@ -2138,6 +2229,7 @@ const Relatorios = () => {
             total_revenue: acc.total_revenue + c.total_revenue,
           }), { orders: 0, paid_orders: 0, discount: 0, paid_discount: 0, paid_revenue: 0, total_revenue: 0 });
 
+          /** Gera e baixa o CSV (separado por ponto e vírgula) dos cupons informados. */
           const exportCouponsCSV = (rowsData: typeof filtered, filename: string) => {
             const lines: string[] = [];
             lines.push('Cupom;Pedidos;Pedidos Pagos;Desconto Total;Desconto Pago;Receita Total;Receita Paga');
@@ -2233,6 +2325,7 @@ const Relatorios = () => {
         })()}
       </div>
 
+      {/* Aviso do filtro de tipo de venda ativo */}
       {saleTypeFilter !== 'ALL' && (
         <Badge variant="outline" className="w-fit">
           Filtrando por: {saleTypeFilter === 'BAZAR' ? 'Bazar' : 'Live'}

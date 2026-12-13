@@ -3,6 +3,8 @@
  * Manda Bem, Frete Barato...). O número é somado ao prazo de cada serviço cotado no checkout e na live.
  * Não mexe no preço nem nos fretes cadastrados à mão (esses têm o prazo que você escreveu).
  */
+// Grava na tabela `tenant_shipping_prazo` (uma linha por empresa, coluna extra_delivery_days, de 0 a 60).
+// Depois de salvar, limpa o cache local do lib/shipping-days para a próxima cotação já usar o valor novo.
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,6 +16,7 @@ import { useTenantContext } from '@/contexts/TenantContext';
 import { supabase } from '@/integrations/supabase/client';
 import { clearExtraDeliveryDays } from '@/lib/shipping-days';
 
+/** Componente do cartão. Não recebe props; usa a empresa atual (tenantId). */
 export function ShippingExtraDays() {
   const { tenantId } = useTenantContext();
   const { toast } = useToast();
@@ -21,6 +24,7 @@ export function ShippingExtraDays() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Carrega o número de dias salvo da empresa (0 se não houver).
   useEffect(() => {
     if (!tenantId) return;
     let off = false;
@@ -32,6 +36,7 @@ export function ShippingExtraDays() {
     return () => { off = true; };
   }, [tenantId]);
 
+  /** Valida (número inteiro de 0 a 60), grava (upsert por tenant_id), limpa o cache e avisa. */
   const save = async () => {
     if (!tenantId) return;
     const n = Math.floor(Number(days));

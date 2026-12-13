@@ -1,11 +1,19 @@
+/**
+ * Arquivo: fe-carousel.ts
+ * Quem usa: editores do Fluxo de Envio (CarouselCardsEditor e MessageComposer).
+ * Regras e validações do carrossel de produtos e da "mensagem com botão": limites de texto,
+ * montagem dos cartões a partir do catálogo e checagem dos links https. Não acessa banco.
+ */
 // Regras do carrossel de produtos do Fluxo de Envio (só UazAPI).
 // Formato salvo em fe_messages.carousel_cards e enviado para fe-send-message.
 
+/** Limites do carrossel: de 2 a 10 cartões e tamanho máximo de cada texto. */
 export const CAROUSEL_MIN_CARDS = 2;
 export const CAROUSEL_MAX_CARDS = 10;
 export const CAROUSEL_LIMITS = { title: 60, description: 100, button_text: 20 } as const;
 export const CAROUSEL_DEFAULT_BUTTON = 'Comprar';
 
+/** Um cartão do carrossel (o que fica salvo em fe_messages.carousel_cards). */
 export interface CarouselCard {
   title: string;
   description: string;
@@ -16,6 +24,7 @@ export interface CarouselCard {
   product_id?: number | null;
 }
 
+/** Dados mínimos de um produto do catálogo para virar cartão. */
 export interface CarouselProduct {
   id: number;
   name: string;
@@ -24,10 +33,12 @@ export interface CarouselProduct {
   image_url?: string | null;
 }
 
+/** Cartão em branco (com o botão padrão "Comprar"). */
 export const emptyCarouselCard = (): CarouselCard => ({
   title: '', description: '', button_text: CAROUSEL_DEFAULT_BUTTON, image_url: '', product_url: '', product_id: null,
 });
 
+/** Formata número como dinheiro brasileiro (R$ 1.234,56). */
 const brl = (n: number) => `R$ ${n.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
 
 /** Preço que vale para a cliente: o promocional quando existe, senão o normal. */
@@ -49,6 +60,7 @@ export function cardFromProduct(p: CarouselProduct): CarouselCard {
   };
 }
 
+/** Confere se o texto é um link https válido (sem espaços e com domínio). */
 export function isHttpsUrl(value: string | null | undefined): boolean {
   const v = (value || '').trim();
   if (!/^https:\/\//i.test(v) || /\s/.test(v)) return false;
@@ -113,6 +125,7 @@ export function validateCarousel(cards: CarouselCard[]): string | null {
 export const BUTTON_TEXT_MAX = CAROUSEL_LIMITS.button_text;
 export const BUTTON_DEFAULT_TEXT = CAROUSEL_DEFAULT_BUTTON;
 
+/** Monta o cartão único da mensagem com botão (texto do botão, link e foto opcional). */
 export function buildButtonCard(buttonText: string, url: string, imageUrl?: string | null): CarouselCard {
   return { title: '', description: '', button_text: (buttonText || '').trim(), image_url: (imageUrl || '').trim(), product_url: (url || '').trim(), product_id: null };
 }

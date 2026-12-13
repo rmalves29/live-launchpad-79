@@ -1,14 +1,27 @@
+/**
+ * Edge Function: bagy-sync
+ * Integração de pedidos e estoque entre o Cartzy e a Bagy (API Dooca). O corpo traz tenant_id e action.
+ * Ações: test_connection (testa o token), restore_stock (devolve estoque de pedido cancelado/excluído),
+ *        export_order (envia um pedido para a Bagy), export_pending_orders (envia em lote os pagos ainda não enviados),
+ *        sync_stock (manda o estoque do Cartzy para a Bagy) e sync_products (desativada).
+ * Quem chama: a tela de integração Bagy e o fluxo de pedidos (cancelamento/exclusão chamam restore_stock).
+ * Banco: integration_bagy, orders, cart_items, products. Sempre responde com status 200; o resultado vem em success.
+ * ATENÇÃO: só a ação restore_stock confere quem está chamando; as demais aceitam qualquer tenant_id.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 
+/** Cabeçalhos CORS para a função poder ser chamada pelo navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+/** Endereço da API da Bagy (Dooca). */
 const BAGY_API = "https://api.dooca.store";
 
+/** Chama a API da Bagy com o token da loja; devolve o corpo em JSON ou lança erro se a resposta não for de sucesso. */
 async function bagyFetch(
   path: string,
   token: string,
@@ -31,6 +44,7 @@ async function bagyFetch(
   return data;
 }
 
+/** Busca a integração Bagy da empresa; devolve null se não existir ou se estiver sem token. */
 async function getIntegration(supabase: any, tenant_id: string) {
   const { data: integration, error } = await supabase
     .from("integration_bagy")
@@ -43,11 +57,13 @@ async function getIntegration(supabase: any, tenant_id: string) {
   return integration;
 }
 
+// ===== Seção: Ponto de entrada HTTP =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Lê tenant_id, action e (quando houver) order_id; os dois primeiros são obrigatórios
   try {
     const body = await req.json();
     const { tenant_id, action, order_id } = body;
@@ -63,6 +79,7 @@ Deno.serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Carrega a integração da empresa; sem token, nenhuma ação funciona
     const integration = await getIntegration(supabase, tenant_id);
     if (!integration) {
       return new Response(
@@ -99,11 +116,13 @@ Deno.serve(async (req) => {
     if (action === "restore_stock") {
       const guard = await authorizeTenantCaller(req, supabase, tenant_id);
       if (!guard.ok) return guardResponse(guard, corsHeaders);
+      // Atalho para responder em JSON (sempre status 200)
       const reply = (payload: Record<string, unknown>) =>
         new Response(JSON.stringify(payload), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
       if (!order_id) return reply({ success: false, error: "order_id é obrigatório para restore_stock" });
 
+      // Busca o pedido da empresa e confere as condições para devolver
       const { data: order } = await supabase
         .from("orders")
         .select("id, cart_id, is_cancelled, is_paid, bagy_order_id, bagy_stock_restored_at")
@@ -127,6 +146,7 @@ Deno.serve(async (req) => {
         .select("id");
       if (!claimed || claimed.length === 0) return reply({ success: true, skipped: "ja_devolvido" });
 
+      // Carrega os itens do carrinho do pedido (com os dados do produto)
       let items: any[] = [];
       if (order.cart_id) {
         const { data: cartItems } = await supabase
@@ -136,6 +156,7 @@ Deno.serve(async (req) => {
         items = cartItems || [];
       }
 
+      // Devolve o estoque na Bagy (soma a quantidade de cada item)
       const ok = items.length === 0 ? true : await syncStockForItems(items, token, 1);
       if (!ok) {
         // a Bagy falhou: libera a reserva para a devolução poder ser tentada de novo
@@ -154,6 +175,7 @@ Deno.serve(async (req) => {
         );
       }
 
+      // Busca o pedido da empresa; recusa se não existir ou se já foi exportado
       const { data: order, error: orderErr } = await supabase
         .from("orders")
         .select("*")
@@ -175,6 +197,7 @@ Deno.serve(async (req) => {
         );
       }
 
+      // Carrega os itens do carrinho do pedido
       let items: any[] = [];
       if (order.cart_id) {
         const { data: cartItems } = await supabase
@@ -191,6 +214,7 @@ Deno.serve(async (req) => {
         );
       }
 
+      // Converte os itens para o formato da Bagy (referência = SKU ERP, ou o código do item/produto)
       const bagyItems = items.map((item: any) => ({
         name: item.product_name || item.products?.name || "Produto",
         reference: item.products?.sku_erp || item.product_code || item.products?.code || "",
@@ -198,6 +222,7 @@ Deno.serve(async (req) => {
         price: item.unit_price || 0,
       }));
 
+      // Monta o pedido da Bagy: cliente, itens, total e status (pago ou pendente)
       const bagyOrder: any = {
         customer: {
           name: order.customer_name || "Cliente",
@@ -208,6 +233,7 @@ Deno.serve(async (req) => {
         status: order.is_paid ? "paid" : "pending",
       };
 
+      // Endereço de entrega só vai quando o pedido tem CEP
       if (order.customer_cep) {
         bagyOrder.shipping_address = {
           zip_code: order.customer_cep,
@@ -222,6 +248,7 @@ Deno.serve(async (req) => {
 
       console.log("[bagy-sync] Exportando pedido:", JSON.stringify(bagyOrder, null, 2));
 
+      // Cria o pedido na Bagy, grava o ID devolvido e, se o estoque estiver sincronizado, abate o estoque
       try {
         const bagyResponse = await bagyFetch("/orders", token, {
           method: "POST",
@@ -241,6 +268,7 @@ Deno.serve(async (req) => {
           await syncStockForItems(items, token);
         }
 
+        // Marca a data da última sincronização da integração
         await supabase
           .from("integration_bagy")
           .update({ last_sync_at: new Date().toISOString() })
@@ -266,6 +294,8 @@ Deno.serve(async (req) => {
     // ===================== EXPORT PENDING ORDERS (manual bulk) =====================
     if (action === "export_pending_orders") {
       try {
+        // Pega até 50 pedidos pagos, não exportados e sem marcação de cancelado, do mais antigo para o mais novo
+        // ATENÇÃO: o filtro aceita só pedidos com cancelado vazio (nulo); um pedido com cancelado igual a falso fica de fora.
         const { data: pendingOrders, error: pendingErr } = await supabase
           .from("orders")
           .select("id")
@@ -288,6 +318,7 @@ Deno.serve(async (req) => {
         let exported = 0;
         let errors = 0;
 
+        // Exporta um por um (mesma lógica do export_order, repetida aqui)
         for (const pending of pendingOrders) {
           try {
             // Reuse export_order logic inline
@@ -392,6 +423,7 @@ Deno.serve(async (req) => {
     // ===================== SYNC STOCK =====================
     if (action === "sync_stock") {
       try {
+        // Produtos do Cartzy que têm código
         const { data: products } = await supabase
           .from("products")
           .select("id, code, name, stock, sku_erp, bagy_variation_id")
@@ -405,10 +437,12 @@ Deno.serve(async (req) => {
           );
         }
 
+        // Lista os produtos da Bagy (até 20 páginas) e monta o mapa SKU -> variação
         const bagyProducts = await fetchAllBagyProducts(token);
 
         const bagySkuMap = buildBagySkuMap(bagyProducts);
 
+        // Para cada produto do Cartzy, descobre a variação correspondente na Bagy e prepara o novo saldo
         const stockUpdates: { variation_id: number; balance: number }[] = [];
         let matched = 0;
         let unmatched = 0;
@@ -436,6 +470,7 @@ Deno.serve(async (req) => {
           );
         }
 
+        // Envia os saldos para a Bagy em lotes de 150
         const batchSize = 150;
         for (let i = 0; i < stockUpdates.length; i += batchSize) {
           const batch = stockUpdates.slice(i, i + batchSize);
@@ -467,6 +502,7 @@ Deno.serve(async (req) => {
 
     // ===================== SYNC PRODUCTS (Bagy → Cartzy) =====================
     if (action === "sync_products") {
+      // ATENÇÃO: tudo abaixo do retorno desta ação é código morto (nunca roda); ficou do comportamento antigo.
       // Desativado: criava produtos com o SKU da Bagy como código do sistema. Use o painel "Importar produtos da Bagy" (bagy-import-products).
       return new Response(
         JSON.stringify({ success: false, error: "Use o painel \"Importar produtos da Bagy\" para escolher e importar produtos." }),
@@ -575,6 +611,7 @@ Deno.serve(async (req) => {
 
 // ===================== Helper functions =====================
 
+/** Lista todos os produtos da Bagy, 50 por página, até no máximo 20 páginas. */
 async function fetchAllBagyProducts(token: string) {
   let bagyProducts: any[] = [];
   let page = 1;
@@ -591,6 +628,7 @@ async function fetchAllBagyProducts(token: string) {
   return bagyProducts;
 }
 
+/** Monta um mapa SKU (referência) -> variação da Bagy (ID e saldo atual), usando as variações e a referência do produto. */
 function buildBagySkuMap(bagyProducts: any[]) {
   const bagySkuMap = new Map<string, { variation_id: number; current_balance: number }>();
   for (const bp of bagyProducts) {
@@ -614,6 +652,7 @@ function buildBagySkuMap(bagyProducts: any[]) {
   return bagySkuMap;
 }
 
+// ATENÇÃO: se o mesmo produto aparecer em dois itens do pedido, os dois cálculos partem do mesmo saldo e só um deles vale.
 // delta = -1 abate o estoque (venda exportada); delta = +1 devolve (pedido cancelado). Retorna false se a Bagy falhou.
 async function syncStockForItems(items: any[], token: string, delta: 1 | -1 = -1): Promise<boolean> {
   try {
@@ -632,10 +671,12 @@ async function syncStockForItems(items: any[], token: string, delta: 1 | -1 = -1
     let bagySkuMap: ReturnType<typeof buildBagySkuMap> | null = null;
     const needSku = items.some((i: any) => !currentById.has(Number(i.products?.bagy_variation_id)));
     if (needSku) {
+      // ATENÇÃO: aqui só os primeiros 250 produtos da Bagy são consultados para achar pelo SKU.
       const res = await bagyFetch("/products?limit=250", token);
       bagySkuMap = buildBagySkuMap(res?.data || []);
     }
 
+    // Calcula o novo saldo de cada item (nunca abaixo de zero)
     const stockUpdates: { variation_id: number; balance: number }[] = [];
     for (const item of items) {
       const qty = item.qty || 1;
@@ -649,6 +690,7 @@ async function syncStockForItems(items: any[], token: string, delta: 1 | -1 = -1
       if (bagy) stockUpdates.push({ variation_id: bagy.variation_id, balance: Math.max(0, bagy.current_balance + delta * qty) });
     }
 
+    // Envia todos os novos saldos para a Bagy de uma vez
     if (stockUpdates.length > 0) {
       await bagyFetch("/stocks", token, {
         method: "PUT",

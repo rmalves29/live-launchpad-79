@@ -1,3 +1,11 @@
+/**
+ * FrenetIntegration — cartão "Integração de Envio - Frenet" (Integrações > Frenet).
+ * Usado por: TenantIntegrationsPage.tsx.
+ * O que faz: guarda o token da Frenet e o CEP de origem na tabela `shipping_integrations` (linha provider = 'frenet'),
+ * liga/desliga a integração, valida o CEP no ViaCEP e lista os serviços de frete da conta pela Edge Function
+ * `frenet-labels` (action list_services) para a loja escolher quais oferecer (salvos em enabled_services, JSON em texto).
+ * Duas telas: modo "ver" (integração já existe) e modo "editar" (formulário; é o único modo quando ainda não existe).
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -11,10 +19,12 @@ import { useToast } from '@/hooks/use-toast';
 import { Loader2, AlertCircle, Package, Truck, Search } from 'lucide-react';
 import ShippingServiceSelector from '@/components/integrations/ShippingServiceSelector';
 
+/** Propriedades: id da loja (tenant). */
 interface Props {
   tenantId: string;
 }
 
+/** Linha da tabela `shipping_integrations` usada aqui (access_token = token da Frenet). */
 interface IntegrationData {
   id: string;
   tenant_id: string | null;
@@ -26,12 +36,15 @@ interface IntegrationData {
   enabled_services: any;
 }
 
+/** Serviço de frete devolvido pela Frenet (código, descrição e transportadora). */
 interface FrenetService {
   ServiceCode: string;
   ServiceDescription: string;
   Carrier?: string;
 }
 
+// ===== Seção: Componente, estado e carregamento =====
+/** Cartão da Frenet: formulário de token/CEP, interruptor de ativo e seleção de serviços. */
 export default function FrenetIntegration({ tenantId }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -42,6 +55,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
   const [loadingServices, setLoadingServices] = useState(false);
   const [savingServices, setSavingServices] = useState(false);
 
+  // Lê a integração Frenet da loja.
   const { data: integration, isLoading } = useQuery({
     queryKey: ['frenet-integration', tenantId],
     queryFn: async () => {
@@ -57,6 +71,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
     enabled: !!tenantId,
   });
 
+  // Quando a integração chega, preenche o formulário e os serviços ligados (enabled_services pode vir como texto JSON ou objeto).
   useEffect(() => {
     if (integration) {
       setFormData({
@@ -74,6 +89,8 @@ export default function FrenetIntegration({ tenantId }: Props) {
     }
   }, [integration]);
 
+  // ===== Seção: Ações =====
+  /** Confere no ViaCEP se o CEP existe e mostra o endereço num aviso (não grava nada). */
   const searchCEP = async (cep: string) => {
     const clean = cep.replace(/\D/g, '');
     if (clean.length !== 8) {
@@ -86,6 +103,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
     toast({ title: 'CEP válido', description: `${d.logradouro}, ${d.localidade} - ${d.uf}` });
   };
 
+  /** Busca na Frenet (função `frenet-labels`, action list_services) os serviços disponíveis na conta. */
   const listServices = async () => {
     setLoadingServices(true);
     try {
@@ -103,6 +121,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
     }
   };
 
+  // Salva token e CEP: update se a integração já existe, insert se é nova. Sempre grava is_active = true.
   const saveMutation = useMutation({
     mutationFn: async () => {
       const dataToSave = {
@@ -130,6 +149,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
     onError: (e: Error) => toast({ title: 'Erro', description: e.message, variant: 'destructive' }),
   });
 
+  // Liga/desliga a integração (coluna is_active).
   const toggleActive = useMutation({
     mutationFn: async (active: boolean) => {
       if (!integration) return;
@@ -139,6 +159,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['frenet-integration', tenantId] }),
   });
 
+  /** Grava quais serviços de frete ficam ligados (enabled_services em texto JSON). */
   const saveEnabledServices = async () => {
     setSavingServices(true);
     try {
@@ -156,6 +177,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
     }
   };
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -194,6 +216,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Modo ver (integração já salva) ou formulário de edição */}
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>
@@ -214,6 +237,7 @@ export default function FrenetIntegration({ tenantId }: Props) {
               </Button>
             </div>
 
+            {/* Seleção dos serviços (só depois de clicar em "Carregar Serviços") */}
             {integration.is_active && services.length > 0 && (
               <div className="mt-4 space-y-3">
                 <ShippingServiceSelector

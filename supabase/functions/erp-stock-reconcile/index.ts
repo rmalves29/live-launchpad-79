@@ -13,6 +13,10 @@
 //
 // Chamadas aceitas: agendador (x-olist-cron-secret) / service role → todas as lojas;
 // usuário logado com { tenant_id, erp } → "Conferir agora" só daquela loja.
+// Quem chama: pg_cron (job "erp-stock-reconcile", minutos 7, 22, 37 e 52 de cada hora) e o botão "Conferir agora"
+// do painel de saúde do estoque (components/integrations/ErpStockHealthPanel.tsx).
+// Usa: tabelas products, integration_bling / integration_olist / integration_bagy, erp_stock_sync_state (onde parou,
+// pausas e erros); funções do banco erp_unlinked_count e olist_cron_authorized; APIs do Bling, Olist e Bagy (Dooca).
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -21,10 +25,13 @@ import { blingGet, depositBalances, effectiveDepositId, pendingQty, touchErpStat
 import { olistRequest } from "../_shared/olist.ts";
 import { olistItemSaldo, stockDepositIds } from "../_shared/olist-map.ts";
 
+// ===== Seção: Configuração e limites de tempo/chamadas =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador (inclui o cabeçalho secreto do agendador). */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-olist-cron-secret",
 };
+/** Monta a resposta JSON com os cabeçalhos CORS e o status HTTP informado. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
@@ -35,13 +42,18 @@ const BLING_LINK_CALLS = 2;      // buscas por código para ligar produtos
 const OLIST_PAGES = 6;           // páginas de 100 (a Olist aceita 60 leituras/min)
 const BAGY_PAGES = 6;
 
+/** Converte para número (inválido vira 0). */
 const num = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+/** Converte para texto sem espaços nas pontas (vazio se não houver valor). */
 const norm = (v: any) => String(v ?? "").trim();
 
+/** Um produto conferido: id no Cartzy (pid), estoque atual no Cartzy e saldo lido no ERP. */
 type Entry = { pid: number; stock: number; saldo: number };
+/** Contexto de uma rodada de uma loja: cliente do banco, loja, ERP, estado salvo e hora-limite para parar. */
 type Ctx = { supabase: any; tenantId: string; erp: "bling" | "olist" | "bagy"; state: any; deadline: number };
 
 // ---------- comum: aplica os saldos lidos do ERP ----------
+/** Dos ids informados, devolve quais são produtos pai (têm variações filhas), que não recebem estoque. */
 async function parentsAmong(supabase: any, tenantId: string, ids: number[]): Promise<Set<number>> {
   const out = new Set<number>();
   if (!ids.length) return out;
@@ -50,8 +62,13 @@ async function parentsAmong(supabase: any, tenantId: string, ids: number[]): Pro
   return out;
 }
 
+/** Erro especial que pausa a conferência da loja (trava de segurança contra zerar estoque). */
 class PausedError extends Error {}
 
+/**
+ * Aplica os saldos do ERP no Cartzy: ignora produtos pai, desconta o que o Cartzy já reservou e o ERP não sabe,
+ * e grava o novo estoque só onde mudou. Devolve quantos produtos foram alterados.
+ */
 async function applyEntries(ctx: Ctx, entries: Entry[]): Promise<number> {
   const { supabase, tenantId, erp, state } = ctx;
   if (!entries.length) return 0;
@@ -69,6 +86,7 @@ async function applyEntries(ctx: Ctx, entries: Entry[]): Promise<number> {
     }
   }
 
+  // Grava o estoque novo só nos produtos em que o valor mudou
   let changed = 0;
   const now = new Date().toISOString();
   for (const t of targets) {
@@ -80,6 +98,10 @@ async function applyEntries(ctx: Ctx, entries: Entry[]): Promise<number> {
 }
 
 // ---------- Bling ----------
+/**
+ * Bling: 1) liga produtos sem vínculo pelo código; 2) lê o saldo do depósito em partes de 100 e aplica.
+ * Devolve os dados para salvar no estado (onde parou, contagens, erro e se completou a volta).
+ */
 async function reconcileBling(ctx: Ctx, integ: any): Promise<Record<string, any>> {
   const { supabase, tenantId } = ctx;
   const token = await validToken(supabase, integ);
@@ -136,8 +158,10 @@ async function reconcileBling(ctx: Ctx, integ: any): Promise<Record<string, any>
 }
 
 // ---------- Olist ----------
+/** Olist: lê o estoque em páginas de 100 (somando depósitos extras se multiempresa), liga pelo SKU e aplica o saldo. */
 async function reconcileOlist(ctx: Ctx, integ: any): Promise<Record<string, any>> {
   const { supabase, tenantId } = ctx;
+  // Sem depósito escolhido: usa o depósito padrão da Olist (ou o único que existir)
   let depId = num(integ.deposit_id);
   let depSource = "escolhido";
   if (!depId) {
@@ -167,6 +191,7 @@ async function reconcileOlist(ctx: Ctx, integ: any): Promise<Record<string, any>
 }
 
 // ---------- Bagy ----------
+/** Bagy: lê os produtos em páginas, pega o saldo de cada variação (saldo menos reservado), liga pelo SKU e aplica. */
 async function reconcileBagy(ctx: Ctx, integ: any): Promise<Record<string, any>> {
   const token = integ.access_token as string;
   let page = Math.max(1, num(ctx.state.cursor) || 1);
@@ -194,12 +219,15 @@ async function reconcileBagy(ctx: Ctx, integ: any): Promise<Record<string, any>>
 }
 
 // Olist/Bagy: acha o produto do Cartzy pelo id do ERP ou, se não ligado, pelo SKU (único); liga e aplica o saldo.
+/** Devolve quantos produtos foram alterados (changed) e quantos foram ligados ao ERP nesta chamada (linked). */
 async function matchAndApply(ctx: Ctx, rows: Array<{ ext: number; sku: string; saldo: number }>, col: "olist_product_id" | "bagy_variation_id") {
   const { supabase, tenantId } = ctx;
   if (!rows.length) return { changed: 0, linked: 0 };
+  // Produtos já ligados pelo id do ERP
   const byExt = new Map<number, any>();
   const { data: ligados } = await supabase.from("products").select(`id, stock, sku_erp, ${col}`).eq("tenant_id", tenantId).in(col, rows.map((r) => r.ext));
   for (const p of ligados || []) byExt.set(num(p[col]), p);
+  // Para os não ligados: procura pelo SKU (sem diferenciar maiúsculas)
   const skus = [...new Set(rows.filter((r) => !byExt.has(r.ext) && r.sku).map((r) => r.sku))];
   const bySku = new Map<string, any[]>();
   if (skus.length) {
@@ -208,6 +236,7 @@ async function matchAndApply(ctx: Ctx, rows: Array<{ ext: number; sku: string; s
   }
   let linked = 0;
   const entries: Entry[] = [];
+  // Liga só se o SKU bate com exatamente UM produto que ainda não está ligado
   for (const r of rows) {
     let p = byExt.get(r.ext);
     if (!p && r.sku) {
@@ -223,7 +252,9 @@ async function matchAndApply(ctx: Ctx, rows: Array<{ ext: number; sku: string; s
   return { changed, linked };
 }
 
+// ===== Seção: Execução por loja e lista de lojas =====
 // ---------- uma loja / um ERP ----------
+/** Roda a conferência de uma loja num ERP, respeitando pausa e tempo; salva o resultado em erp_stock_sync_state. */
 async function runOne(supabase: any, tenantId: string, erp: "bling" | "olist" | "bagy", integ: any, runDeadline: number) {
   const { data: state } = await supabase.from("erp_stock_sync_state").select("*").eq("tenant_id", tenantId).eq("erp", erp).maybeSingle();
   const st = state || {};
@@ -233,6 +264,7 @@ async function runOne(supabase: any, tenantId: string, erp: "bling" | "olist" | 
   let res: Record<string, any>;
   try {
     res = erp === "bling" ? await reconcileBling(ctx, integ) : erp === "olist" ? await reconcileOlist(ctx, integ) : await reconcileBagy(ctx, integ);
+  // Erro: se for a trava de segurança, pausa a loja; senão só guarda a mensagem de erro
   } catch (e) {
     if (e instanceof PausedError) {
       await touchErpState(supabase, tenantId, erp, { paused_reason: e.message, last_run_at: now });
@@ -241,6 +273,7 @@ async function runOne(supabase: any, tenantId: string, erp: "bling" | "olist" | 
     await touchErpState(supabase, tenantId, erp, { last_error: String((e as any)?.message || e).slice(0, 300), last_run_at: now });
     return { tenantId, erp, error: String((e as any)?.message || e) };
   }
+  // Sucesso: salva onde parou, quantos produtos sem vínculo restam e limpa a pausa
   const { fullCycle, ...patch } = res;
   const { data: unl } = await supabase.rpc("erp_unlinked_count", { p_tenant: tenantId, p_erp: erp });
   await touchErpState(supabase, tenantId, erp, {
@@ -254,6 +287,7 @@ async function runOne(supabase: any, tenantId: string, erp: "bling" | "olist" | 
   return { tenantId, erp, ...patch, fullCycle };
 }
 
+/** Monta a lista de lojas/ERPs ativos para conferir (todas ou só uma). Devolve em ordem de quem rodou há mais tempo. */
 async function loadIntegrations(supabase: any, only?: { tenant_id: string; erp?: string }) {
   const jobs: Array<{ tenantId: string; erp: "bling" | "olist" | "bagy"; integ: any }> = [];
   const want = (e: string) => !only?.erp || only.erp === e;
@@ -279,6 +313,7 @@ async function loadIntegrations(supabase: any, only?: { tenant_id: string; erp?:
   return jobs;
 }
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -297,6 +332,7 @@ serve(async (req) => {
     }
   }
 
+  // Usuário logado: precisa informar a loja e ter permissão nela ("Conferir agora")
   let only: { tenant_id: string; erp?: string } | undefined;
   if (!system) {
     const tenantId = norm(body.tenant_id);
@@ -308,6 +344,7 @@ serve(async (req) => {
     only = { tenant_id: norm(body.tenant_id), erp: ["bling", "olist", "bagy"].includes(body.erp) ? body.erp : undefined };
   }
 
+  // Roda loja por loja até perto do tempo máximo; o que sobrar fica para a próxima rodada
   const deadline = started + RUN_BUDGET_MS;
   const jobs = await loadIntegrations(supabase, only);
   const out: any[] = [];

@@ -2,6 +2,11 @@
  * OBS Studio: o Cartzy controla o OBS pela WebSocket do próprio OBS (a conexão sai deste navegador para o OBS desta máquina).
  * Aqui se configura a conexão, se troca de cena e se define o pop-up que aparece na live quando um pedido é lançado.
  */
+/*
+ * Quem usa: tela de Integrações (TenantIntegrationsPage). A conexão e as ações no OBS ficam no ObsContext (useObs);
+ * este arquivo só monta a tela. A configuração (host, porta, senha, pop-up, oferta relâmpago) é guardada pelo
+ * próprio ObsContext. Do banco, só lê a tabela products (busca de produto para a oferta relâmpago).
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,6 +20,7 @@ import { toast } from 'sonner';
 import { Loader2, Plug, Unplug, RefreshCw, MonitorPlay, Send, AlertTriangle, Zap } from 'lucide-react';
 import { useObs, fillTemplate, fillFlash, DEFAULT_OBS_CONFIG } from '@/contexts/ObsContext';
 
+/** Texto e cor do selo de status da conexão com o OBS. */
 const STATUS_BADGE = {
   desconectado: { text: 'Desconectado', cls: 'bg-muted text-muted-foreground' },
   conectando: { text: 'Conectando…', cls: 'bg-amber-500 text-white hover:bg-amber-500' },
@@ -22,12 +28,16 @@ const STATUS_BADGE = {
   erro: { text: 'Erro', cls: 'bg-destructive text-destructive-foreground hover:bg-destructive' },
 } as const;
 
+/** Classe CSS dos <select> da tela. */
 const selectCls = 'h-10 w-full rounded-md border bg-background px-3 text-sm';
 
+// ===== Seção: Componente principal =====
+/** Tela de configuração do OBS. tenantId é opcional (sem ele, a busca de produtos não aparece). */
 export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
   const obs = useObs();
   const { config, status } = obs;
   const connected = status === 'conectado';
+  // Estado local: botão ocupado, fontes/itens do OBS, mensagem livre, busca de produto e dados da oferta
   const [busy, setBusy] = useState(false);
   const [textInputs, setTextInputs] = useState<string[]>([]);
   const [items, setItems] = useState<string[]>([]);
@@ -37,10 +47,12 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
   const [pResults, setPResults] = useState<Array<{ id: number; name: string; code: string | null; price: number }>>([]);
   const [offer, setOffer] = useState({ produto: '', codigo: '', de: '', por: '', seconds: '' });
 
+  // Atalhos para alterar a configuração geral, a do pop-up e a da oferta relâmpago
   const set = (patch: Partial<typeof config>) => obs.setConfig({ ...config, ...patch });
   const setPopup = (patch: Partial<typeof config.popup>) => obs.setConfig({ ...config, popup: { ...config.popup, ...patch } });
   const setFlash = (patch: Partial<typeof config.flash>) => obs.setConfig({ ...config, flash: { ...config.flash, ...patch } });
 
+  /** Conecta ao OBS com a configuração atual. */
   async function connect() {
     setBusy(true);
     const ok = await obs.connect(config);
@@ -68,7 +80,9 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
     obs.sceneItems(scene).then((l) => setFlashItems(l.map((i) => i.name))).catch(() => setFlashItems([]));
   }, [connected, config.flash.sceneName, obs.currentScene]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ===== Seção: Busca de produto e oferta relâmpago =====
   // busca de produtos do Cartzy para preencher a oferta
+  // (espera 250 ms depois de digitar; tira % , ( ) para não quebrar o filtro .or)
   useEffect(() => {
     const q = pSearch.trim();
     if (!tenantId || q.length < 2) { setPResults([]); return; }
@@ -81,17 +95,20 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
     return () => clearTimeout(t);
   }, [pSearch, tenantId]);
 
+  /** Converte os campos da oferta (aceita vírgula no preço) no formato que o ObsContext espera. */
   const offerData = () => {
     const por = Number(String(offer.por).replace(',', '.'));
     const de = Number(String(offer.de).replace(',', '.'));
     return { produto: offer.produto.trim(), codigo: offer.codigo.trim(), por, de: de > 0 ? de : undefined, seconds: offer.seconds ? Number(offer.seconds) : undefined };
   };
+  /** Lança a oferta relâmpago no OBS (exige produto e preço "por"). */
   async function launchOffer() {
     const o = offerData();
     if (!o.produto || !(o.por > 0)) { toast.error('Informe o produto e o preço da oferta.'); return; }
     try { await obs.flashOffer(o); toast.success('Oferta relâmpago no ar.'); } catch (e: any) { toast.error(e?.message || 'Não foi possível enviar ao OBS'); }
   }
 
+  /** Envia um texto de teste para o pop-up do OBS (exige fonte de texto escolhida). */
   async function test(text: string) {
     if (!config.popup.textInput) { toast.error('Escolha a fonte de texto do OBS primeiro.'); return; }
     toast.message('Enviando ao OBS…');
@@ -100,6 +117,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
 
   const badge = STATUS_BADGE[status];
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
       <Card>
@@ -114,6 +132,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {/* Passo a passo para ativar a WebSocket no OBS */}
           <div className="rounded-md border p-3 text-sm space-y-1">
             <p className="font-medium">No OBS (versão 28 ou mais nova):</p>
             <ol className="list-decimal pl-5 text-muted-foreground space-y-0.5">
@@ -125,6 +144,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
             <p className="text-xs text-muted-foreground pt-1">Funciona no Chrome e no Edge. O Safari bloqueia esse tipo de conexão.</p>
           </div>
 
+          {/* Endereço, porta e senha da WebSocket */}
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor="obs_host">Endereço</Label>
@@ -139,6 +159,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
               <Input id="obs_pass" type="password" value={config.password} onChange={(e) => set({ password: e.target.value })} disabled={connected} autoComplete="off" placeholder="(sem senha)" />
             </div>
           </div>
+          {/* Lembrar senha e conectar sozinho */}
           <div className="flex flex-wrap gap-6">
             <label className="flex items-center gap-2 text-sm"><Switch checked={config.remember} onCheckedChange={(v) => set({ remember: v })} />Lembrar a senha neste computador</label>
             <label className="flex items-center gap-2 text-sm"><Switch checked={config.autoConnect} onCheckedChange={(v) => set({ autoConnect: v })} />Conectar sozinho ao abrir o Cartzy</label>
@@ -148,6 +169,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
             <Alert variant="destructive"><AlertTriangle className="h-4 w-4" /><AlertDescription>{obs.error}</AlertDescription></Alert>
           )}
 
+          {/* Botão Conectar / Desconectar */}
           <div className="flex gap-2">
             {!connected ? (
               <Button onClick={connect} disabled={busy || status === 'conectando'}>
@@ -162,6 +184,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
 
       {connected && (
         <>
+          {/* Troca de cena */}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Cenas</CardTitle>
@@ -178,6 +201,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
             </CardContent>
           </Card>
 
+          {/* Configuração do pop-up de pedido lançado */}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Pop-up na live</CardTitle>
@@ -237,6 +261,7 @@ export default function ObsIntegration({ tenantId }: { tenantId?: string }) {
             </CardContent>
           </Card>
 
+          {/* Configuração e lançamento da oferta relâmpago */}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base"><Zap className="h-4 w-4" /> Oferta relâmpago na live</CardTitle>

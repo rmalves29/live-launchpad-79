@@ -1,3 +1,14 @@
+/**
+ * Edge Function create-payment — gera o link de pagamento do checkout (Pix, cartão, boleto) para um ou vários pedidos.
+ * Quem chama: checkout público (pages/pedidos/PublicCheckout.tsx), Loja da Live (pages/live/LiveShop.tsx) e a função live-shop.
+ * O que faz: valida os dados, salva cliente e endereço, recalcula no servidor cupom/promoção/desconto Pix e frete
+ * (_shared/cobranca-pedidos.ts), grava o total em cada pedido e cria o link no gateway da PRÓPRIA loja.
+ * Gateway usado (o primeiro ativo): InfinitePay (repassa para create-infinitepay-payment) > Pagar.me > Mercado Pago.
+ * Nunca usa o token global da plataforma (_shared/tenant-mp-token.ts). Também trata "Pagar na retirada" (sem link).
+ * Usa: tabelas orders, customers, tenants, integration_infinitepay, integration_mp, integration_pagarme;
+ * APIs do Pagar.me (paymentlinks) e do Mercado Pago (preferences). O aviso de pago volta por mp-webhook / pagarme-webhook.
+ * Limite anti-abuso: 60 chamadas a cada 60 segundos.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { paymentReturnUrl } from "../_shared/payment-return.ts";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
@@ -7,6 +18,8 @@ import { resolvePixDiscount } from "../_shared/pix-discount.ts";
 import { getActiveTenantMpToken, missingPaymentProviderResponse } from "../_shared/tenant-mp-token.ts";
 import { carregarPedidosParaCobranca, calcularDescontoDoServidor, repartirCobranca, itensDaCobranca } from "../_shared/cobranca-pedidos.ts";
 
+// ===== Seção: Configuração e utilitários =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -22,6 +35,7 @@ const BR_STATE_MAP: Record<string, string> = {
   "rio grande do norte":"RN","rio grande do sul":"RS","rondonia":"RO","rondônia":"RO","roraima":"RR",
   "santa catarina":"SC","sao paulo":"SP","são paulo":"SP","sergipe":"SE","tocantins":"TO",
 };
+/** Converte o nome do estado (ex.: "Minas Gerais") na sigla de 2 letras (ex.: "MG"). */
 function normalizeBrState(state: string | null | undefined): string {
   const raw = String(state || "").trim();
   if (!raw) return "";
@@ -31,6 +45,8 @@ function normalizeBrState(state: string | null | undefined): string {
 }
 
 
+// ===== Seção: Tipos do corpo da chamada =====
+/** Um item do carrinho como a tela envia (nome, código, quantidade e preço unitário). */
 type CartItem = {
   product_name: string;
   product_code: string;
@@ -38,6 +54,7 @@ type CartItem = {
   unit_price: number;
 };
 
+/** Endereço de entrega da cliente. */
 type AddressData = {
   cep: string;
   street: string;
@@ -48,6 +65,7 @@ type AddressData = {
   state: string;
 };
 
+/** Frete escolhido no checkout (null = retirada). */
 type ShippingData = {
   service_id: string;
   service_name: string;
@@ -56,6 +74,7 @@ type ShippingData = {
   delivery_time: string;
 } | null;
 
+/** Corpo da chamada: loja, um ou mais pedidos, itens, dados da cliente, endereço, frete, cupom e forma de pagamento. */
 type CreatePaymentRequest = {
   tenant_id: string;
   tenant_slug?: string;
@@ -79,15 +98,18 @@ type CreatePaymentRequest = {
   pix_discount?: number;
 };
 
+/** Confere se o texto tem formato de UUID (id da loja). */
 function isUuid(v: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 }
 
+/** Converte texto ou número em número; se não der, devolve o valor reserva. */
 function toNumber(n: unknown, fallback = 0) {
   const v = typeof n === "string" ? Number(n) : typeof n === "number" ? n : NaN;
   return Number.isFinite(v) ? v : fallback;
 }
 
+/** Monta a anotação de frete que vai na observação do pedido (ex.: "[FRETE] Correios - PAC | R$ 20.00 | Prazo: ..."). */
 function buildFreightNote(shipping: ShippingData, shippingCost: number) {
   if (!shipping || !shipping.service_name) return "[FRETE] Retirada";
   const price = toNumber(shipping.price, shippingCost);
@@ -95,6 +117,8 @@ function buildFreightNote(shipping: ShippingData, shippingCost: number) {
   return `[FRETE] ${shipping.company_name || "Transportadora"} - ${shipping.service_name} | R$ ${price.toFixed(2)}${prazo}`;
 }
 
+// Devolve a lista de parcelas permitidas: sempre 1x; depois até o teto da loja (máx. 12), parando quando a parcela
+// fica abaixo de R$ 5 ou do valor mínimo configurado.
 // Monta configuração de parcelamento para Pagar.me
 function buildInstallmentsConfig(
   totalAmountCents: number,
@@ -134,6 +158,9 @@ function buildInstallmentsConfig(
 }
 
 
+// ===== Seção: Validação dos dados recebidos =====
+/** Confere e limpa o corpo da chamada (tamanhos máximos, números, endereço completo). Devolve os dados ou o erro. */
+// ATENÇÃO: o @ do Instagram enviado pela cliente não é copiado aqui, então a gravação do Instagram mais abaixo nunca acontece.
 function validate(body: any): { ok: true; data: CreatePaymentRequest } | { ok: false; error: string } {
   if (!body || typeof body !== "object") return { ok: false, error: "Body inválido" };
   if (!body.tenant_id || typeof body.tenant_id !== "string" || !isUuid(body.tenant_id)) {
@@ -205,10 +232,12 @@ function validate(body: any): { ok: true; data: CreatePaymentRequest } | { ok: f
   };
 }
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   // Detect origin dynamically from request headers
+  // Endereço do app para onde a cliente volta depois de pagar
   const requestOrigin = req.headers.get("origin") || req.headers.get("referer")?.replace(/\/[^/]*$/, "") || "";
   const appBaseUrl = (Deno.env.get("PUBLIC_APP_URL") || requestOrigin || "https://app.cartzy.com.br").trim().replace(/\/+$/, "");
 
@@ -236,6 +265,7 @@ serve(async (req) => {
 
     const sb = createClient(supabaseUrl, serviceKey);
 
+    // Medidor de tempo (para os logs) e ajudante que deixa tarefas rodando depois da resposta
     const t0 = Date.now();
     const lap = (label: string) => console.log(`[create-payment][timing] ${label}: ${Date.now() - t0}ms`);
     // Tarefa que não precisa bloquear a resposta: segue rodando depois que o cliente já recebeu o link.
@@ -281,6 +311,7 @@ serve(async (req) => {
       return missingPaymentProviderResponse({ ...corsHeaders, "Content-Type": "application/json" });
     }
 
+    // ===== Seção: Desconto Pix, cliente e total dos pedidos =====
     // === BLINDAGEM SERVIDOR: recalcular desconto PIX a partir das integrações ativas ===
     // Ignoramos qualquer valor enviado pelo frontend — fonte de verdade é o backend.
     let pixDiscountPercent = 0;
@@ -324,6 +355,7 @@ serve(async (req) => {
         { onConflict: "tenant_id,phone" },
       ));
 
+    // ATENÇÃO: os pedidos são atualizados só pelo id, sem conferir se são da loja informada nem se estão em aberto.
     // 2) Persistir endereço + frete no(s) pedido(s)
     const freightNote = buildFreightNote(payload.shippingData, payload.shippingCost);
     // Fase 1 (21/11/2026): pedidos, itens, cupom e promoção vêm do banco e a conta é do servidor (_shared/cobranca-pedidos.ts).
@@ -344,6 +376,7 @@ serve(async (req) => {
     });
     const cobranca = itensDaCobranca(orderCtxs, parcelas, payload.cartItems);
 
+    // Monta a atualização de cada pedido: tira as anotações antigas e grava as novas (frete, Pix, cupom, junção, retirada)
     const orderUpdates: PromiseLike<unknown>[] = [];
     for (let i = 0; i < orderCtxs.length; i++) {
       const ctx = orderCtxs[i];
@@ -410,6 +443,8 @@ serve(async (req) => {
     await Promise.all(orderUpdates);
     lap("pedidos gravados");
 
+    // ===== Seção: Pagar na retirada =====
+    // Só vale se a loja ligou a opção e o frete escolhido é Retirada; senão desfaz a marca e avisa a cliente
     if (isPickupPay) {
       // A chave é do dono da loja (Configurações > Fretes) e só vale para frete Retirada.
       const { data: tn } = await sb.from("tenants").select("pay_on_pickup_enabled, pay_on_pickup_available").eq("id", payload.tenant_id).maybeSingle();
@@ -430,6 +465,8 @@ serve(async (req) => {
       });
     }
 
+    // ===== Seção: Escolha do gateway e forma de pagamento =====
+    // ATENÇÃO: a ordem abaixo cita "App Max", mas esse gateway não existe neste código.
     // 3) Determinar qual integração de pagamento usar (dados já lidos no início)
     // Prioridade: InfinitePay > App Max > Pagar.me > Mercado Pago
 
@@ -460,6 +497,7 @@ serve(async (req) => {
       return { ok: true };
     };
 
+    // InfinitePay ativa: repassa tudo para a função create-infinitepay-payment e devolve a resposta dela
     if (infinitepayIntegration?.is_active && infinitepayIntegration?.handle) {
       const enforced = enforcePaymentMethod(
         infinitepayIntegration.enable_pix,
@@ -509,9 +547,11 @@ serve(async (req) => {
       return missingPaymentProviderResponse({ ...corsHeaders, "Content-Type": "application/json" });
     }
 
+    // Referência que vai para o Mercado Pago (o aviso de pagamento usa para achar loja e pedidos)
     // Reutilizar orderIds já declarado na linha 185
     const externalReference = `tenant:${payload.tenant_id};orders:${orderIds.join(",")}`;
 
+    // ===== Seção: Pagar.me =====
     // ==== PAGAR.ME ====
     if (usePagarme) {
       console.log("[create-payment] Using Pagar.me for tenant:", payload.tenant_id);
@@ -533,6 +573,7 @@ serve(async (req) => {
       const now = new Date();
       const boletoDueAt = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString();
 
+      // Confere o CPF (todos os números iguais ou dígitos verificadores errados = inválido)
       // Validar CPF antes de enviar ao Pagar.me
       const cpfDigits = (payload.customerData.cpf || "").replace(/\D/g, "");
       if (cpfDigits && cpfDigits.length === 11) {
@@ -593,6 +634,7 @@ serve(async (req) => {
       // query string (?tenant_id=...) configurada na URL do webhook na Pagar.me.
       const pagarmeOrderCode = `orders:${orderIds.join(",")}`.slice(0, 52);
 
+      // Corpo do link: tipo pedido, expira em 2 horas, 1 pagamento, cartão/boleto/Pix, dados da cliente e itens
       const pagarmeBody: Record<string, any> = {
         type: "order",
         order_code: pagarmeOrderCode,
@@ -655,6 +697,7 @@ serve(async (req) => {
       // Trava método de pagamento (PIX-only ou Cartão-only) conforme escolha do cliente
       applyPaymentMethodLock("pagarme", pagarmeBody, payload.payment_method);
 
+      // Cria o link na Pagar.me (sandbox ou produção) e trata erro de credencial
       const baseUrl = pagarmeIntegration.environment === 'sandbox'
         ? "https://sdx-api.pagar.me/core/v5"
         : "https://api.pagar.me/core/v5";
@@ -683,6 +726,7 @@ serve(async (req) => {
         });
       }
 
+      // Salva o link nos pedidos em segundo plano e devolve o link para a tela
       // Pegar URL do link de pagamento
       const checkoutUrl = pagarmeJson?.url;
 
@@ -700,6 +744,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Mercado Pago =====
     // ==== MERCADO PAGO ====
     console.log("[create-payment] Using Mercado Pago for tenant:", payload.tenant_id);
     
@@ -718,6 +763,7 @@ serve(async (req) => {
     // Webhook URL for payment notifications (inclui tenant_id para resolver token correto)
     const webhookUrl = `${supabaseUrl}/functions/v1/mp-webhook?tenant_id=${payload.tenant_id}`;
 
+    // Preferência do Mercado Pago: itens, referência, cliente, aviso de pagamento e páginas de volta
     const preferenceBody: Record<string, any> = {
       items,
       external_reference: externalReference,
@@ -773,6 +819,7 @@ serve(async (req) => {
     applyPaymentMethodLock("mercado_pago", preferenceBody, payload.payment_method);
 
 
+    // Cria a preferência no Mercado Pago com o token da loja
     const mpRes = await fetch("https://api.mercadopago.com/checkout/preferences", {
       method: "POST",
       headers: {
@@ -808,6 +855,7 @@ serve(async (req) => {
       JSON.stringify({ init_point: initPoint, sandbox_init_point: sandboxInitPoint, provider: "mercado_pago" }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
+  // Erro inesperado: responde 500
   } catch (e) {
     console.log("[create-payment] Unexpected error", e);
     return new Response(JSON.stringify({ error: "Erro interno" }), {

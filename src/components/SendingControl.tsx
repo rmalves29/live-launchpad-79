@@ -1,3 +1,12 @@
+/**
+ * SendingControl — cartão que aparece quando a loja tem um envio PAUSADO ou AGENDADO
+ * (tabela sending_jobs), com os botões "Continuar de Onde Parou" e "Cancelar".
+ *
+ * Quem usa: tela /sendflow (src/pages/sendflow/Index.tsx), com jobType="sendflow".
+ * Ao continuar: muda o job para "running" e chama onResume(job) — na tela do SendFlow isso chama
+ * useBackendSendFlow.resumeSendFlowJob, que dispara o sendflow-runner no servidor.
+ * Ao cancelar: só muda o status do job para "cancelled".
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,6 +18,7 @@ import { toast } from 'sonner';
 import { useTenant } from '@/hooks/useTenant';
 import { formatBrasiliaDateTime } from '@/lib/date-utils';
 
+/** Uma linha de sending_jobs (envio em massa). */
 interface SendingJob {
   id: string;
   job_type: 'sendflow' | 'mass_message';
@@ -23,20 +33,27 @@ interface SendingJob {
   scheduled_at?: string;
 }
 
+/** jobType: qual tipo de envio procurar; onResume: o que fazer depois de marcar o job como "running". */
 interface SendingControlProps {
   jobType: 'sendflow' | 'mass_message';
   onResume?: (job: SendingJob) => void;
 }
 
+/** Cartão de envio pausado/agendado. Não mostra nada se não houver. */
 export default function SendingControl({ jobType, onResume }: SendingControlProps) {
   const { tenant } = useTenant();
   const [pendingJob, setPendingJob] = useState<SendingJob | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // Ao abrir (ou trocar de loja/tipo), procura envio pausado ou agendado.
   useEffect(() => {
     checkPendingJob();
   }, [tenant?.id, jobType]);
 
+  /**
+   * Busca o envio pausado mais recente; se não houver, o agendado mais recente.
+   * ATENÇÃO: um agendamento pausado pela lista de agendados também aparece aqui como "Envio Pausado"; o "Continuar" daqui envia na hora, sem esperar o horário agendado.
+   */
   const checkPendingJob = async () => {
     if (!tenant?.id) return;
 
@@ -77,6 +94,7 @@ export default function SendingControl({ jobType, onResume }: SendingControlProp
     }
   };
 
+  /** "Continuar de Onde Parou": marca o job como "running" e chama onResume para disparar o servidor. */
   const handleResume = async () => {
     if (!pendingJob || !onResume) return;
 
@@ -101,6 +119,7 @@ export default function SendingControl({ jobType, onResume }: SendingControlProp
     }
   };
 
+  /** "Cancelar": marca o job como "cancelled". */
   const handleCancel = async () => {
     if (!pendingJob) return;
 
@@ -123,8 +142,10 @@ export default function SendingControl({ jobType, onResume }: SendingControlProp
     }
   };
 
+  // Sem envio pausado/agendado: não mostra nada.
   if (!pendingJob) return null;
 
+  // Dados para mostrar: se é agendado, % de progresso, nome do tipo e data agendada (horário de Brasília).
   const isScheduled = pendingJob.status === 'scheduled';
   const progress = pendingJob.total_items > 0 
     ? (pendingJob.processed_items / pendingJob.total_items) * 100 
@@ -152,6 +173,7 @@ export default function SendingControl({ jobType, onResume }: SendingControlProp
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Barra de progresso (só para envio pausado) */}
         {!isScheduled && (
           <div>
             <div className="flex justify-between text-sm mb-2">
@@ -164,6 +186,7 @@ export default function SendingControl({ jobType, onResume }: SendingControlProp
           </div>
         )}
 
+        {/* Texto: data do agendamento ou aviso de envio pausado */}
         <div className="text-sm text-muted-foreground">
           {isScheduled ? (
             <>
@@ -182,6 +205,7 @@ export default function SendingControl({ jobType, onResume }: SendingControlProp
           )}
         </div>
 
+        {/* Botões: Continuar (só pausado) e Cancelar */}
         <div className="flex gap-2">
           {!isScheduled && (
             <Button

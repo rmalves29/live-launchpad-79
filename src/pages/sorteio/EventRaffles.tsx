@@ -1,3 +1,12 @@
+/**
+ * Tela "Sorteios" por evento (rota /live-sorteios, recurso live_sorteios).
+ * Aba Sorteio: a loja escolhe tipo (Live/Bazar) e data, vê quantas clientes participam e abre a roleta.
+ * Aba Sorteados: histórico de sorteios com filtros, abrir pedido e excluir registro.
+ * O sorteio é feito no banco pelas funções sorteio_evento_lista, sorteio_evento_participantes,
+ * sorteio_evento_sortear e sorteio_evento_excluir; o histórico vem da tabela event_raffle_draws.
+ * Os filtros ficam na URL (dá para recarregar a página sem perder a escolha).
+ * A animação fica na janela EventRaffleModal.
+ */
 import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -23,8 +32,10 @@ import {
 } from '@/lib/sorteio-evento';
 import EventRaffleModal from './EventRaffleModal';
 
+/** Evento encontrado numa data: código do evento, total de clientes e quantas pagaram. */
 interface EventoDaData { event_type: string; clientes: number; clientes_pagos: number }
 
+/** Um sorteio já feito (linha de event_raffle_draws): ganhador, pedidos dele e situação do pagamento. */
 interface Sorteado {
   id: string;
   created_at: string;
@@ -41,8 +52,10 @@ interface Sorteado {
   payment_status: string;
 }
 
+/** Atalho para chamar uma função do banco (RPC) pelo cliente do Supabase da loja. */
 const rpc = (fn: string, args: Record<string, unknown>) => (supabaseTenant.raw as any).rpc(fn, args);
 
+/** Traduz o erro do servidor para uma mensagem amigável em português. */
 function mensagemErro(e: any): string {
   const m = String(e?.message || '');
   if (m.includes('SEM_PARTICIPANTES')) return 'Não há participantes para sortear neste evento.';
@@ -51,11 +64,13 @@ function mensagemErro(e: any): string {
   return m || 'Tente novamente.';
 }
 
+/** Tela de sorteios por evento, com as abas Sorteio e Sorteados. */
 export default function EventRaffles() {
   const { tenantId } = useTenantContext();
   const { toast } = useToast();
   const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
+  /** Grava/apaga parâmetros na URL (valor vazio ou nulo remove o parâmetro). */
   const set = (patch: Record<string, string | null>) =>
     setSp((prev) => {
       const next = new URLSearchParams(prev);
@@ -63,6 +78,7 @@ export default function EventRaffles() {
       return next;
     }, { replace: true });
 
+  // Aba aberta (vem da URL)
   const aba = sp.get('aba') === 'sorteados' ? 'sorteados' : 'sorteio';
 
   // ---- Aba Sorteio -------------------------------------------------------
@@ -73,6 +89,7 @@ export default function EventRaffles() {
   const excluirSorteados = sp.get('excluir') === '1';
   const mascarar = sp.get('mascarar') === '1';
 
+  // Busca os eventos (lives/bazares) que tiveram pedido na data escolhida
   const eventosQ = useQuery({
     queryKey: ['sorteio-eventos', tenantId, data],
     enabled: !!tenantId && !!data,
@@ -82,11 +99,13 @@ export default function EventRaffles() {
       return (rows || []) as EventoDaData[];
     },
   });
+  // Só os eventos do tipo escolhido; se houver só um, ele é escolhido automaticamente
   const eventosDoTipo = useMemo(() => (eventosQ.data || []).filter((e) => tipoDoEvento(e.event_type) === tipo), [eventosQ.data, tipo]);
   const evento = eventosDoTipo.length === 1
     ? eventosDoTipo[0].event_type
     : (eventosDoTipo.some((e) => e.event_type === eventoEscolhido) ? eventoEscolhido : '');
 
+  // Busca a lista de participantes do evento conforme as opções (só pagos, tirar já sorteadas)
   const participantesQ = useQuery({
     queryKey: ['sorteio-participantes', tenantId, evento, data, somentePagos, excluirSorteados],
     enabled: !!tenantId && !!data && !!evento,
@@ -112,6 +131,7 @@ export default function EventRaffles() {
     setModal({ id: null, ganhador: null, participantes });
   };
 
+  /** "Novo sorteio" na janela: volta a roleta para a espera, ou fecha se não sobrou ninguém. */
   const novoSorteio = () => {
     if (total === 0) {
       setModal(null);
@@ -121,12 +141,17 @@ export default function EventRaffles() {
     setModal({ id: null, ganhador: null, participantes });
   };
 
+  /**
+   * "Iniciar sorteio": pede ao servidor para sortear e entrega o ganhador para a roleta.
+   * Reaproveita o mesmo identificador de pedido se as opções não mudaram (evita sorteio duplicado).
+   */
   const sortear = async () => {
     if (!tenantId || !evento || !data || sorteando) return;
     const chave = [tenantId, evento, data, somentePagos, excluirSorteados].join('|');
     if (!pedidoRef.current || pedidoRef.current.chave !== chave) pedidoRef.current = { chave, requestId: crypto.randomUUID() };
     setSorteando(true);
     try {
+      // Chama o sorteio no servidor
       const { data: row, error } = await rpc('sorteio_evento_sortear', {
         _tenant_id: tenantId, _event_type: evento, _event_date: data, _somente_pagos: somentePagos,
         _excluir_sorteados: excluirSorteados, _request_id: pedidoRef.current.requestId,
@@ -135,6 +160,7 @@ export default function EventRaffles() {
       const r = (Array.isArray(row) ? row[0] : row) as Sorteado;
       if (!r?.id) throw new Error('O servidor não devolveu o resultado do sorteio.');
       pedidoRef.current = null;
+      // Acha o ganhador na lista já carregada; se não achar, monta com os dados que o servidor devolveu
       const ganhador: Participante = participantes.find((p) => p.chave === r.winner_key) || {
         chave: r.winner_key, phone: r.winner_phone, instagram: r.winner_instagram, tiktok: r.winner_tiktok,
         name: r.winner_name, order_ids: r.order_ids || [], payment_status: r.payment_status,
@@ -143,6 +169,7 @@ export default function EventRaffles() {
       setModal((m) => ({ id: r.id, ganhador, participantes: m?.participantes.length ? m.participantes : [ganhador] }));
       qc.invalidateQueries({ queryKey: ['sorteio-participantes'] });
       qc.invalidateQueries({ queryKey: ['sorteio-sorteados'] });
+    // Erro: se não há mais participantes, descarta o pedido e recarrega a lista
     } catch (e: any) {
       const semGente = String(e?.message || '').includes('SEM_PARTICIPANTES');
       if (semGente) { pedidoRef.current = null; qc.invalidateQueries({ queryKey: ['sorteio-participantes'] }); }
@@ -161,12 +188,14 @@ export default function EventRaffles() {
   const fPedido = sp.get('pedido') || '';
   const temFiltro = !!(fDe || fAte || fEvento || fTel || fArroba || fPedido);
 
+  // Busca o histórico de sorteios (até 300), aplicando os filtros da aba Sorteados
   const sorteadosQ = useQuery({
     queryKey: ['sorteio-sorteados', tenantId, fDe, fAte, fEvento, fTel, fArroba, fPedido],
     enabled: !!tenantId && aba === 'sorteados',
     queryFn: async () => {
       let q: any = (supabaseTenant.raw as any).from('event_raffle_draws').select('*').eq('tenant_id', tenantId)
         .is('deleted_at', null); // excluídos ficam guardados no banco, fora da listagem
+      // Filtros: período, evento, telefone, @ (Instagram ou TikTok) e número do pedido
       if (fDe) q = q.gte('created_at', getBrasiliaDayBoundsISO(fDe).start);
       if (fAte) q = q.lte('created_at', getBrasiliaDayBoundsISO(fAte).end);
       if (fEvento) q = q.eq('event_type', fEvento);
@@ -196,6 +225,7 @@ export default function EventRaffles() {
       cancelText: 'Cancelar',
       variant: 'destructive',
     });
+    // Pede a exclusão ao servidor e recarrega histórico e participantes
     if (!ok) return;
     setExcluindo(s.id);
     try {
@@ -218,12 +248,14 @@ export default function EventRaffles() {
   // Abrir o pedido clicado (mesma janela usada nas outras telas).
   const [pedidoAberto, setPedidoAberto] = useState<any>(null);
   const [abrindoPedido, setAbrindoPedido] = useState<number | null>(null);
+  /** Abre o pedido clicado: busca o pedido, os dados da cliente e os itens do carrinho, e mostra na janela de pedido. */
   const abrirPedido = async (id: number) => {
     setAbrindoPedido(id);
     try {
       const { data: o, error } = await supabaseTenant.from('orders').select('*').eq('id', id).maybeSingle();
       if (error) throw error;
       if (!o) throw new Error('Pedido não encontrado.');
+      // Busca em paralelo a cliente (pelo telefone do pedido) e os itens do carrinho do pedido
       const [{ data: c }, { data: itens }] = await Promise.all([
         supabaseTenant.from('customers')
           .select('phone, name, cpf, street, number, complement, neighborhood, city, state, cep, instagram, bling_contact_id')
@@ -242,23 +274,29 @@ export default function EventRaffles() {
     }
   };
 
+  // Título mostrado na janela do sorteio (nome do evento + data)
   const tituloEvento = evento && data ? `${nomeEvento(evento)} · ${formatBrasiliaDate(data)}` : '';
 
+  // ===== Seção: Tela =====
   return (
     <div className="container mx-auto max-w-[1600px] space-y-6 py-6">
+      {/* Cabeçalho da página */}
       <div>
         <h1 className="text-2xl font-bold">Sorteios</h1>
         <p className="mt-1 text-sm text-muted-foreground">Sorteie entre as clientes de uma Live ou de um Bazar. Cada cliente tem uma chance.</p>
       </div>
 
+      {/* Abas Sorteio / Sorteados */}
       <Tabs value={aba} onValueChange={(v) => set({ aba: v === 'sorteados' ? 'sorteados' : null })}>
         <TabsList>
           <TabsTrigger value="sorteio">Sorteio</TabsTrigger>
           <TabsTrigger value="sorteados">Sorteados</TabsTrigger>
         </TabsList>
 
+        {/* ===== Aba Sorteio ===== */}
         <TabsContent value="sorteio" className="mt-4">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            {/* Cartão Evento: tipo, data, escolha do evento e opções */}
             <Card className="lg:col-span-2">
               <CardHeader>
                 <CardTitle className="text-lg">Evento</CardTitle>
@@ -282,6 +320,7 @@ export default function EventRaffles() {
                   </div>
                 </div>
 
+                {/* Situação da busca de eventos e escolha quando há mais de um evento na data */}
                 {data && eventosQ.isLoading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Buscando eventos…</p>}
                 {data && eventosQ.isError && <p className="text-sm text-destructive">Não foi possível buscar os eventos: {mensagemErro(eventosQ.error)}</p>}
                 {data && eventosQ.isSuccess && eventosDoTipo.length === 0 && (
@@ -306,6 +345,7 @@ export default function EventRaffles() {
                   <p className="text-sm">Evento: <b>{nomeEvento(eventosDoTipo[0].event_type)}</b> · {formatBrasiliaDate(data)}</p>
                 )}
 
+                {/* Quem participa: só pagos ou todas */}
                 <div className="space-y-2">
                   <Label>Quem participa</Label>
                   <RadioGroup value={somentePagos ? 'pagos' : 'todos'} onValueChange={(v) => set({ pagos: v === 'todos' ? '0' : null })} className="gap-2">
@@ -320,6 +360,7 @@ export default function EventRaffles() {
                   </RadioGroup>
                 </div>
 
+                {/* Opções: tirar já sorteadas e esconder parte do telefone */}
                 <div className="space-y-3">
                   <div className="flex items-start gap-2">
                     <Checkbox id="sorteio-excluir" checked={excluirSorteados} onCheckedChange={(v) => set({ excluir: v === true ? '1' : null })} className="mt-0.5" />
@@ -335,6 +376,7 @@ export default function EventRaffles() {
               </CardContent>
             </Card>
 
+            {/* Cartão Participantes: contador e botão de abrir o sorteio */}
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-lg"><Users className="h-5 w-5" />Participantes</CardTitle>
@@ -362,6 +404,7 @@ export default function EventRaffles() {
           </div>
         </TabsContent>
 
+        {/* ===== Aba Sorteados ===== */}
         <TabsContent value="sorteados" className="mt-4">
           <Card>
             <CardHeader>
@@ -369,6 +412,7 @@ export default function EventRaffles() {
               <CardDescription>Todos os sorteios feitos, com os dados completos.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {/* Filtros do histórico */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
                 <div className="space-y-1">
                   <Label htmlFor="f-de">Sorteado de</Label>
@@ -407,11 +451,13 @@ export default function EventRaffles() {
                 </Button>
               )}
 
+              {/* Situação do carregamento do histórico */}
               {sorteadosQ.isLoading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Carregando…</p>}
               {sorteadosQ.isError && <p className="text-sm text-destructive">Não foi possível carregar o histórico: {mensagemErro(sorteadosQ.error)}</p>}
               {sorteadosQ.isSuccess && sorteadosQ.data.length === 0 && (
                 <p className="py-8 text-center text-sm text-muted-foreground">{temFiltro ? 'Nenhum sorteio com esses filtros.' : 'Nenhum sorteio feito ainda.'}</p>
               )}
+              {/* Tabela do histórico de sorteados */}
               {sorteadosQ.isSuccess && sorteadosQ.data.length > 0 && (
                 <div className="overflow-x-auto">
                   <Table>
@@ -474,6 +520,7 @@ export default function EventRaffles() {
         </TabsContent>
       </Tabs>
 
+      {/* Janela da roleta do sorteio */}
       <EventRaffleModal
         open={!!modal}
         participantes={modal?.participantes || []}
@@ -487,6 +534,7 @@ export default function EventRaffles() {
         onNovoSorteio={novoSorteio}
         onClose={() => setModal(null)}
       />
+      {/* Diálogos de confirmação e de visualização do pedido */}
       {confirmDialogElement}
       <ViewOrderDialog open={!!pedidoAberto} onOpenChange={(o) => { if (!o) setPedidoAberto(null); }} order={pedidoAberto} />
     </div>

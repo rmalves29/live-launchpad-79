@@ -6,26 +6,33 @@
 //           o produto "pai" de variações não é enviado.
 //   prices  até 20 produtos vinculados por chamada (cursor after_id): atualiza preço e preço promocional no Tiny.
 // Ritmo: a Olist limita a 60 requisições por minuto, então cada chamada é pequena e o painel repete até acabar.
+// Quem chama: a tela Integrações > Olist ERP (botões de enviar produtos e atualizar preços), repetindo até "done".
+// Tabelas: integration_olist (confere se está ativa) e products. Envio ao Tiny: _shared/olist-push.ts.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { linkOrCreateOlistProduct, pushOlistPrice } from "../_shared/olist-push.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+// Ajudantes: número seguro e pausa em milissegundos
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Entre os ids recebidos, devolve os que são "pai" de variações (têm produtos filhos apontando para eles). */
 async function parentIdsAmong(supabase: any, tenantId: string, ids: number[]): Promise<Set<number>> {
   if (!ids.length) return new Set();
   const { data } = await supabase.from("products").select("parent_product_id").eq("tenant_id", tenantId).in("parent_product_id", ids).limit(5000);
   return new Set((data || []).map((r: any) => Number(r.parent_product_id)));
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -41,12 +48,14 @@ Deno.serve(async (req) => {
     const action = String(body.action ?? "");
     const afterId = Math.max(0, Math.floor(num(body.after_id)));
 
+    // Contagem de produtos ativos com e sem vínculo
     if (action === "count") {
       const base = () => supabase.from("products").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).eq("is_active", true);
       const [semVinculo, comVinculo] = await Promise.all([base().is("olist_product_id", null), base().not("olist_product_id", "is", null)]);
       return json({ success: true, unlinked: semVinculo.count || 0, linked: comVinculo.count || 0 });
     }
 
+    // Envia/vincula até 15 produtos sem vínculo a partir do cursor
     if (action === "push") {
       const { data: rows } = await supabase.from("products").select("id, code, sku_erp, name")
         .eq("tenant_id", tenantId).eq("is_active", true).is("olist_product_id", null).gt("id", afterId).order("id").limit(15);
@@ -68,6 +77,7 @@ Deno.serve(async (req) => {
       return json({ success: true, created, linked, skipped, errors: errors.slice(0, 10), next_after_id: last, done: done || list.length === 0 });
     }
 
+    // Atualiza preço e promoção no Tiny de até 20 produtos vinculados a partir do cursor
     if (action === "prices") {
       const { data: rows } = await supabase.from("products").select("id, olist_product_id, price, promotional_price")
         .eq("tenant_id", tenantId).eq("is_active", true).not("olist_product_id", "is", null).gt("id", afterId).order("id").limit(20);

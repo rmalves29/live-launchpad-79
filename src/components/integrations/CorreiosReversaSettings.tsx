@@ -2,6 +2,10 @@
  * Logística reversa nos Correios (mesmo modelo do Troca Fácil).
  * Com o código do serviço de reversa do contrato preenchido, toda remessa criada pela tela de Etiquetas
  * sai como logística reversa. Vazio = PAC / SEDEX / Mini Envios normais.
+ *
+ * Usado por: CorreiosIntegration.tsx (tela Integrações > Correios).
+ * Onde fica: tabela `shipping_integrations` (provider = 'correios'), JSON `service_codes`, chave `Reversa`
+ * (código com 5 dígitos; chave ausente = desligado). Quem usa o código é a Edge Function que cria as remessas dos Correios.
  */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,16 +16,19 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, Undo2 } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface Props {
   tenantId: string;
 }
 
+/** Cartão "Logística reversa" com o campo do código do serviço e o botão Salvar. */
 export default function CorreiosReversaSettings({ tenantId }: Props) {
   const { toast } = useToast();
   const [codigo, setCodigo] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Ao abrir: lê o código de reversa salvo no JSON service_codes.
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -38,6 +45,10 @@ export default function CorreiosReversaSettings({ tenantId }: Props) {
     return () => { alive = false; };
   }, [tenantId]);
 
+  /**
+   * Valida (4 ou 5 dígitos, ou vazio) e grava o código completando com zeros à esquerda até 5 dígitos.
+   * Relê o service_codes antes de gravar para não apagar outras chaves (ex.: AutoRemessa). Vazio remove a chave.
+   */
   async function save() {
     const limpo = codigo.replace(/\D/g, '');
     if (limpo && (limpo.length < 4 || limpo.length > 5)) {

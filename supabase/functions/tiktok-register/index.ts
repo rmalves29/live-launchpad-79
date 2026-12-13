@@ -1,19 +1,27 @@
 // Cadastro público do @ do TikTok (página /t/:slug/cadastro-tiktok, link da bio).
 // Liga o @ ao telefone, passa os pedidos guardados no @ para o telefone dela e manda o resumo
 // pelo WhatsApp da empresa conectado no Cartzy. Limite de 20 cadastros por hora por IP.
+//
+// Edge function "tiktok-register". Quem chama: página pública src/pages/tenant/CadastroTikTok.tsx.
+// Quem faz o cadastro e a troca dos pedidos é a função do banco tiktok_register_customer; o limite por IP é a
+// função rate_limit_hit. Tabelas lidas para o resumo: orders, cart_items. WhatsApp via função zapi-send-message.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
 
+/** Formata número como valor em reais (ex.: R$ 49,90). */
 const money = (v: number) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   if (req.method !== 'POST') return json({ success: false, error: 'Método não permitido' }, 405);
@@ -23,6 +31,7 @@ Deno.serve(async (req) => {
   const supabase = createClient(url, serviceKey);
 
   try {
+    // Limite de 20 cadastros por hora por IP
     const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
     const { data: allowed } = await supabase.rpc('rate_limit_hit', { p_key: `reg_tt:${ip}`, p_max: 20, p_window_seconds: 3600 } as any);
     if (allowed === false) return json({ success: false, error: 'Muitas tentativas. Tente novamente mais tarde.' });
@@ -33,6 +42,7 @@ Deno.serve(async (req) => {
     const phone = String(body?.phone || '').slice(0, 30);
     if (!slug || !tiktok || !phone) return json({ success: false, error: 'Preencha o @ e o telefone' });
 
+    // Liga o @ ao telefone e devolve os pedidos que estavam guardados no @
     const { data: result, error } = await supabase.rpc('tiktok_register_customer', {
       p_tenant_slug: slug, p_tiktok: tiktok, p_phone: phone,
     });

@@ -1,7 +1,10 @@
+// Testes (Deno) da agenda de reuniões dos afiliados (affiliate-agenda.ts): grade padrão, último horário do dia,
+// fim de semana, limite de 14 dias, horários ocupados e formatação em horário de Brasília.
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { DEFAULT_AGENDA, formatBrt, isValidSlot, listSlots } from "./affiliate-agenda.ts";
 
 // segunda 03/11/2026 08:00 em Brasília = 11:00 UTC
+// "Agora" fixo usado em todos os testes, para o resultado não depender do dia em que o teste roda.
 const NOW = new Date("2026-11-03T11:00:00Z");
 
 Deno.test("padrão: seg–sex 09:00–18:00, 30 min, antecedência 2h → primeiro horário 10:00 de hoje", () => {

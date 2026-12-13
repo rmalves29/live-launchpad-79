@@ -1,11 +1,20 @@
+/**
+ * Edge function "tracking-posted-sync" — confere se as etiquetas com rastreio já foram postadas na transportadora.
+ * Quem chama: cron (configurado numa migration do banco); aceita filtrar por loja e/ou pedido.
+ * Para cada pedido (até 50, criados nos últimos 15 dias, com rastreio e ainda não postados) descobre a transportadora
+ * e chama a função de etiquetas dela (correios-labels, mandae-labels, mandabem-labels, superfrete-labels,
+ * frenet-labels, melhor-envio-labels), que marca o pedido como postado. Tabelas: orders, shipping_integrations.
+ */
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Máximo de pedidos conferidos por rodada. */
 const BATCH_LIMIT = 50;
 
 // Reconciliação de postagem: consulta o status das etiquetas que ainda não foram
@@ -13,6 +22,7 @@ const BATCH_LIMIT = 50;
 // integração correspondente, que grava tracking_posted = true quando a
 // transportadora confirmar a postagem. O trigger trg_send_tracking_whatsapp
 // dispara o WhatsApp automaticamente nesse momento.
+// ===== Seção: Entrada da função =====
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -22,6 +32,7 @@ serve(async (req: Request) => {
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
     const supabase = createClient(supabaseUrl, serviceKey);
 
+    // Filtros opcionais vindos no corpo (loja e pedido)
     let filterTenantId: string | null = null;
     let filterOrderId: number | null = null;
     try {
@@ -74,6 +85,7 @@ serve(async (req: Request) => {
 
     const results: any[] = [];
 
+    // ===== Seção: Para cada pedido, escolhe a função da transportadora e chama =====
     for (const order of orders) {
       const shipmentId: string = order.melhor_envio_shipment_id || "";
 
@@ -124,6 +136,7 @@ serve(async (req: Request) => {
         if (fnName === "correios-labels") bearer = serviceKey;
       }
 
+      // Chama a função da transportadora; o resultado de cada pedido só vai para o log e para a resposta
       try {
         const resp = await fetch(`${supabaseUrl}/functions/v1/${fnName}`, {
           method: "POST",

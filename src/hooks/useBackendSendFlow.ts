@@ -1,9 +1,21 @@
+/**
+ * useBackendSendFlow — hook que INICIA, RETOMA, PAUSA e CANCELA envios do SendFlow.
+ *
+ * Quem usa: a tela /sendflow (src/pages/sendflow/Index.tsx) — startSendFlowJob ao clicar em "Enviar"
+ * e resumeSendFlowJob ao clicar em "Retomar".
+ * Tabelas: sending_jobs (o envio) e sendflow_tasks (a fila: 1 linha por produto x grupo).
+ * Funções do servidor: zapi-proxy (status do WhatsApp, serve Z-API e uazapi) e sendflow-runner
+ * (que chama o motor sendflow-process). Envio agendado não chama o servidor aqui: quem dispara
+ * na hora é o sendflow-check-scheduled (pg_cron).
+ * Fluxo completo: cabeçalho de supabase/functions/sendflow-process/index.ts.
+ */
 import { useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenant } from '@/hooks/useTenant';
 import { useToast } from '@/hooks/use-toast';
 
+/** Configuração do envio guardada em sending_jobs.job_data (lida pelo sendflow-process). */
 export interface SendFlowJobData {
   productIds: number[];
   groupIds: string[];
@@ -17,20 +29,27 @@ export interface SendFlowJobData {
   errorMessages?: number;
 }
 
+/** Produto mínimo para gerar a fila (id + código, que vai em sendflow_tasks.product_code). */
 interface TaskGenerationProduct {
   id: number;
   code: string;
 }
 
+/** Grupo mínimo para gerar a fila (id do grupo + nome, que vai em sendflow_tasks.group_name). */
 interface TaskGenerationGroup {
   id: string;
   name: string;
 }
 
+/** Hook: devolve { startSendFlowJob, resumeSendFlowJob, pauseSendFlowJob, cancelSendFlowJob }. */
 export const useBackendSendFlow = () => {
   const { tenant } = useTenant();
   const { toast } = useToast();
 
+  /**
+   * Cria a fila em sendflow_tasks: para cada produto (na ordem escolhida) e cada grupo, 1 tarefa "pending"
+   * com número de ordem (sequence). Insere de 500 em 500. Devolve true se deu certo.
+   */
   // Generate sendflow_tasks in the DB for a given job
   const generateTasks = useCallback(async (
     jobId: string,
@@ -94,6 +113,11 @@ export const useBackendSendFlow = () => {
     return true;
   }, []);
 
+  /**
+   * Começa um envio: confere o WhatsApp, cria o job em sending_jobs ("running" ou "scheduled"),
+   * gera a fila e, se não for agendado, chama sendflow-runner. Mostra aviso (toast) do resultado.
+   * Devolve o id do job, ou null se algo falhou.
+   */
   // Start a new SendFlow job with task queue
   const startSendFlowJob = useCallback(async (
     jobData: SendFlowJobData,
@@ -212,6 +236,7 @@ export const useBackendSendFlow = () => {
     }
   }, [tenant?.id, toast, generateTasks]);
 
+  /** Retoma um envio: volta o job para "running" e chama sendflow-runner para continuar a fila. */
   // Resume a paused job
   const resumeSendFlowJob = useCallback(async (jobId: string): Promise<boolean> => {
     if (!tenant?.id) return false;
@@ -240,6 +265,7 @@ export const useBackendSendFlow = () => {
     }
   }, [tenant?.id, toast]);
 
+  /** Pausa o envio (status "paused"); o sendflow-process percebe e para. Hoje a tela não chama esta função. */
   // Pause job
   const pauseSendFlowJob = useCallback(async (jobId: string): Promise<boolean> => {
     try {
@@ -256,6 +282,10 @@ export const useBackendSendFlow = () => {
     }
   }, [toast]);
 
+  /**
+   * Cancela o envio e as tarefas ainda pendentes. Hoje a tela não chama esta função
+   * (o SendingProgressLive faz o mesmo direto no banco).
+   */
   // Cancel job
   const cancelSendFlowJob = useCallback(async (jobId: string): Promise<boolean> => {
     try {

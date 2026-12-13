@@ -1,7 +1,16 @@
+/**
+ * TermsOfUse — Página pública "Termos de Uso" do Cartzy.
+ *
+ * Quem usa: rota "/termos-de-uso" do App.tsx (aberta sem login, sem o menu do sistema).
+ * O que faz: só mostra texto jurídico fixo dentro do LegalLayout. Dados da empresa, e-mail,
+ * WhatsApp e data da última atualização vêm de "@/components/legal/legalInfo" (LEGAL).
+ * Para mudar o texto dos termos, edite o JSX abaixo; não há banco de dados envolvido.
+ */
 import type { ReactNode } from "react";
 import LegalLayout from "@/components/legal/LegalLayout";
 import { LEGAL, identificacaoEmpresa } from "@/components/legal/legalInfo";
 
+// ===== Seção: Mini-componentes de formatação do texto (título, parágrafo, lista, negrito) =====
 const H2 = ({ children }: { children: ReactNode }) => (
   <h2 className="text-lg font-semibold text-primary mt-9 mb-2.5 pb-1.5 border-b-2 border-primary/10">{children}</h2>
 );
@@ -9,6 +18,7 @@ const P = ({ children }: { children: ReactNode }) => <p className="mb-3.5 leadin
 const UL = ({ children }: { children: ReactNode }) => <ul className="list-disc ml-6 mb-3.5 space-y-2">{children}</ul>;
 const B = ({ children }: { children: ReactNode }) => <strong className="text-primary/90">{children}</strong>;
 
+/** Trecho reutilizado com o e-mail e o WhatsApp de contato do Cartzy. */
 const Contato = () => (
   <>
     <a href={`mailto:${LEGAL.EMAIL}`}>{LEGAL.EMAIL}</a> ou pelo WhatsApp{" "}
@@ -16,12 +26,15 @@ const Contato = () => (
   </>
 );
 
+/** Página dos Termos de Uso (texto estático, seção por seção). */
 const TermsOfUse = () => {
   return (
     <LegalLayout current="terms">
+      {/* Título e data da última atualização */}
       <h1 className="text-3xl font-bold text-primary mb-2 max-sm:text-xl">Termos de Uso</h1>
       <p className="text-sm text-muted-foreground mb-8">Última atualização: {LEGAL.ATUALIZADO_EM}</p>
 
+      {/* Introdução e aceite dos termos */}
       <P>
         Estes Termos de Uso ("Termos") regem a contratação e o uso da plataforma <B>{identificacaoEmpresa()}</B> ("Cartzy",
         "nós"), disponível em <a href={LEGAL.APP}>app.cartzy.com.br</a> e <a href={LEGAL.SITE}>cartzy.com.br</a>. O Cartzy é

@@ -4,6 +4,9 @@
 // Respostas de lojas abordadas antes pelo número da OrderZap continuam sendo lidas (as duas caixas).
 // Autenticação: cabeçalho x-agent-key = segredo PROSPECT_AGENT_KEY (definido pelo Rafael nos Secrets).
 // Ações: status, send, replies, opt_out.
+// Tabelas: integration_whatsapp (instância do Jarvis), prospect_leads (lojas abordadas e quem pediu para sair),
+// whatsapp_messages (mensagens enviadas e respostas recebidas). WhatsApp pela UazAPI (_shared/uazapi-api.ts).
+// Regras: até DAILY_CAP primeiras mensagens por dia, nada das 20h às 8h (Brasília), nunca para quem pediu para sair.
 import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
@@ -12,14 +15,18 @@ import {
 } from "../_shared/uazapi-api.ts";
 import { JARVIS_TENANT_ID } from "../_shared/jarvis-agenda.ts";
 
+/** Nome da etiqueta colocada na conversa de cada loja abordada. */
 const LABEL_NAME = "lead";
 const DAILY_CAP = Number(Deno.env.get("PROSPECT_AGENT_DAILY_CAP") || 50); // primeiras mensagens por dia
 const QUIET_START = 20, QUIET_END = 8; // horário de Brasília: não envia das 20h às 8h
 
+/** Monta resposta JSON (sem CORS: só o agente local chama). */
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
+/** Deixa só os dígitos. */
 const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
+/** Só dígitos e põe o DDI 55 quando vier só com DDD (10 ou 11 dígitos). */
 function normalizePhone(p: unknown): string {
   let d = digits(p);
   if (d && !d.startsWith("55") && (d.length === 10 || d.length === 11)) d = "55" + d;
@@ -32,20 +39,24 @@ function phoneKey(p: unknown): string {
   if (d.length === 11 && d[2] === "9") d = d.slice(0, 2) + d.slice(3);
   return d;
 }
+/** Compara dois textos em tempo constante (para a chave secreta não vazar por tempo de resposta). */
 function safeEqual(a: string, b: string): boolean {
   if (!a || !b || a.length !== b.length) return false;
   let r = 0;
   for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
+/** Hora atual (0 a 23) no horário de Brasília. */
 function brtHour(d = new Date()): number {
   return Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "numeric", hourCycle: "h23" }).format(d));
 }
+/** Início do dia de hoje (meia-noite de Brasília) em texto ISO. */
 function brtDayStartIso(d = new Date()): string {
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(d); // AAAA-MM-DD
   return new Date(`${day}T00:00:00-03:00`).toISOString();
 }
 
+// ===== Seção: Entrada e autenticação (chave do agente) =====
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "use POST" }, 405);
   const expected = Deno.env.get("PROSPECT_AGENT_KEY") || "";
@@ -60,6 +71,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "");
 
+    // ===== Seção: Conexão do WhatsApp do Jarvis =====
     // ---------- conexão do WhatsApp do Jarvis (botão no painel) ----------
     if (action.startsWith("wa_")) {
       const { data: integ } = await admin.from("integration_whatsapp")
@@ -67,6 +79,7 @@ Deno.serve(async (req) => {
       if (!integ?.uazapi_url) return json({ success: false, error: "Configuração do WhatsApp do Jarvis não encontrada no Cartzy" });
       const jcfg = integ.uazapi_token ? { url: integ.uazapi_url, token: integ.uazapi_token } : null;
       const webhookUrl = `${Deno.env.get("SUPABASE_URL")}/functions/v1/uazapi-webhook`;
+      // Situação da conexão (atualiza o número conectado se mudou)
       if (action === "wa_status") {
         if (!jcfg) return json({ success: true, created: false, connected: false, status: "sem_instancia" });
         const st = await getInstanceStatus(jcfg);
@@ -90,6 +103,7 @@ Deno.serve(async (req) => {
         }
         return json({ success: true, connected: !!st.connected, phone: st.user?.phone || null });
       }
+      // Cria a instância na UazAPI (se ainda não existe) e aponta o webhook para o Cartzy
       if (action === "wa_create") {
         if (jcfg) return json({ success: true, created: true, already: true });
         if (!integ.uazapi_admin_token) return json({ success: false, error: "Falta o token de administrador da UazAPI para criar a instância" });
@@ -100,6 +114,7 @@ Deno.serve(async (req) => {
         return json({ success: true, created: true, webhook: hk.success });
       }
       if (!jcfg) return json({ success: false, error: "Crie a conexão primeiro" });
+      // Gera o QR Code (ou código de pareamento pelo telefone) para conectar
       if (action === "wa_qr") {
         const r = await connectInstance(jcfg, body.phone ? normalizePhone(body.phone) : undefined);
         if (r.error) return json({ success: false, error: r.error });
@@ -110,11 +125,13 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "ação de WhatsApp inválida" }, 400);
     }
 
+    // ===== Seção: Ações de prospecção =====
     const { cfg, error: cfgErr } = await getUazapiConfig(admin, JARVIS_TENANT_ID);
     if (!cfg && action !== "replies" && action !== "opt_out") {
       return json({ success: false, error: cfgErr || "WhatsApp do Jarvis não conectado: crie a conexão no painel do Jarvis", retry: true });
     }
 
+    /** Quantas primeiras mensagens o agente já mandou hoje. */
     const sentToday = async () => {
       const { count } = await admin.from("prospect_leads").select("id", { count: "exact", head: true })
         .gte("enviado_em", brtDayStartIso()).eq("fonte", "agente");
@@ -126,6 +143,7 @@ Deno.serve(async (req) => {
       return json({ success: true, whatsapp: st, sent_today: await sentToday(), daily_cap: DAILY_CAP, quiet_hours: `${QUIET_START}h-${QUIET_END}h` });
     }
 
+    // Envia uma mensagem: confere horário, se pediu para sair, se já recebeu e o limite diário; simula digitação e envia
     if (action === "send") {
       // kind: "first" (primeira abordagem, conta no limite diário) | "reply" (resposta a quem já respondeu)
       const kind = body.kind === "reply" ? "reply" : "first";
@@ -139,6 +157,7 @@ Deno.serve(async (req) => {
       if (!isTest && (h >= QUIET_START || h < QUIET_END)) return json({ success: false, error: "fora do horário de envio (8h às 20h)", retry: true });
 
       const key = phoneKey(phone);
+      // ATENÇÃO: lê todos os leads sem limite; se a tabela passar do limite padrão de linhas do Supabase, a checagem de duplicado pode falhar.
       const { data: known } = await admin.from("prospect_leads").select("id, whatsapp, status");
       const same = (known || []).filter((l: any) => phoneKey(l.whatsapp) === key);
       if (same.some((l: any) => l.status === "descartado")) return json({ success: false, error: "contato pediu para não receber mensagens" });
@@ -160,6 +179,7 @@ Deno.serve(async (req) => {
       });
       if (!sent.success) return json({ success: false, error: `envio: ${sent.error}` });
 
+      // Primeira abordagem: grava/atualiza o lead e coloca a etiqueta na conversa
       if (kind === "first" && !isTest) {
         const lead = {
           handle: String(body.handle || "").slice(0, 80) || null,
@@ -182,6 +202,7 @@ Deno.serve(async (req) => {
       return json({ success: true, message_id: sent.messageId ?? null });
     }
 
+    // Lista as respostas recebidas (nas duas caixas: Jarvis e OrderZap) só dos números abordados
     if (action === "replies") {
       // Respostas recebidas no WhatsApp da OrderZap, só de números que o agente abordou.
       const since = body.since ? new Date(body.since) : new Date(Date.now() - 24 * 3600e3);
@@ -208,6 +229,7 @@ Deno.serve(async (req) => {
       return json({ success: true, replies: out });
     }
 
+    // Marca o número como "pediu para sair" (cria o lead se não existir)
     if (action === "opt_out") {
       const key = phoneKey(body.phone);
       if (key.length < 10) return json({ success: false, error: "phone inválido" }, 400);

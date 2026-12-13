@@ -7,12 +7,15 @@
 // Variáveis (secrets da função):
 //   META_PIXEL_ID, META_CAPI_TOKEN, META_TEST_EVENT_CODE (opcional, só em teste)
 //   GA4_MEASUREMENT_ID, GA4_API_SECRET
+// Quem usa: assinar-site e asaas-webhook (cadastro e pagamento da assinatura do site).
 
+/** Gera o hash SHA-256 (hexadecimal) do texto já sem espaços nas pontas e em minúsculas, como a Meta exige. */
 export async function sha256(v: string): Promise<string> {
   const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v.trim().toLowerCase()));
   return Array.from(new Uint8Array(h)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Dados da pessoa usados para casar o evento com o anúncio (telefone, nome e e-mail vão com hash). */
 export interface UsuarioConversao {
   phone?: string; // 55DDDNUMERO
   firstName?: string;
@@ -24,6 +27,7 @@ export interface UsuarioConversao {
   fbc?: string;
 }
 
+/** Um evento para a Meta: nome, id (igual ao do Pixel), página de origem, pessoa e dados extras. */
 export interface EventoMeta {
   nome: string; // Lead | Schedule | Subscribe | Purchase | LeadQualificado
   eventId: string;
@@ -33,6 +37,7 @@ export interface EventoMeta {
   actionSource?: "website" | "system_generated" | "chat";
 }
 
+/** Envia o evento para a Meta Conversions API (espera até 5s); sem pixel/token configurado não faz nada. */
 export async function enviarMeta(ev: EventoMeta): Promise<void> {
   const pixel = Deno.env.get("META_PIXEL_ID");
   const token = Deno.env.get("META_CAPI_TOKEN");
@@ -75,6 +80,7 @@ export async function enviarMeta(ev: EventoMeta): Promise<void> {
   }
 }
 
+/** Envia o evento para o GA4 (Measurement Protocol); sem id do cliente inventa um aleatório. Sem configuração não faz nada. */
 export async function enviarGa4(opts: {
   clientId?: string;
   userId?: string;

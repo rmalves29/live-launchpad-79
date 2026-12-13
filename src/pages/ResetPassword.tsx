@@ -1,3 +1,9 @@
+/**
+ * Arquivo: pages/ResetPassword.tsx (rota /reset-password)
+ * Tela aberta pelo link do e-mail "Esqueci minha senha" (enviado em pages/Auth.tsx).
+ * Espera o Supabase validar o link (tokens no # da URL), deixa digitar a nova senha (mín. 6 caracteres),
+ * salva com supabase.auth.updateUser, desloga e volta para /auth.
+ */
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -10,6 +16,7 @@ import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle } from "lucide-react";
 import cartzyLogo from "@/assets/cartzy-logo.png";
 
+/** Tela de definir nova senha. */
 export default function ResetPassword() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -19,6 +26,7 @@ export default function ResetPassword() {
   const { toast } = useToast();
   const navigate = useNavigate();
 
+  // Ao abrir: confere o link de recuperação e libera o formulário quando a sessão de recuperação existir
   useEffect(() => {
     // Supabase redireciona com tokens no hash (#access_token=...&type=recovery)
     // O client detecta e cria sessão automaticamente (detectSessionInUrl).
@@ -59,6 +67,7 @@ export default function ResetPassword() {
     };
   }, []);
 
+  /** Valida as senhas digitadas e salva a nova senha. */
   const handleSubmit = async () => {
     if (password.length < 6) {
       toast({ title: "Senha muito curta", description: "Use pelo menos 6 caracteres.", variant: "destructive" });
@@ -90,6 +99,7 @@ export default function ResetPassword() {
           <span className="text-xs text-muted-foreground mt-1">Redefinir Senha</span>
         </div>
 
+        {/* Aviso de link inválido/expirado */}
         {error && (
           <Alert variant="destructive" className="mb-4">
             <AlertTriangle className="h-4 w-4" />
@@ -103,6 +113,7 @@ export default function ResetPassword() {
           </Alert>
         )}
 
+        {/* Formulário da nova senha (aparece depois que o link é validado) */}
         {!error && (
           <Card>
             <CardHeader>

@@ -2,6 +2,11 @@
 // Esta página SÓ MOSTRA a situação: quem confirma o pagamento é o aviso (webhook) do gateway, nunca o navegador.
 // Pedido da Loja da Live (live=1): espera a confirmação; com roleta, abre a roleta aqui e depois volta à vitrine;
 // sem roleta, mostra "Pagamento aprovado" e volta à vitrine em 3 segundos.
+// Rota pública /pagamento/retorno (src/App.tsx). Parâmetros da URL: status (success/failure/pending),
+// tenant (slug da loja), live=1 (pedido da Loja da Live) e order (id do pedido). Para acompanhar o pedido usa
+// a API pública da vitrine (`liveApi("roulette_watch")` -> função `live-shop`) e o localStorage gravado pela vitrine.
+
+// ===== Seção: Constantes e ajudantes =====
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { CheckCircle, Clock, XCircle, ShoppingBag, Loader2 } from "lucide-react";
@@ -9,22 +14,31 @@ import { liveApi } from "@/lib/live-shop";
 import RouletteSpin from "@/pages/live/RouletteSpin";
 import "@/pages/live/live-shop.css";
 
+/** Tempo até voltar sozinho para a vitrine depois do "aprovado". */
 const REDIRECT_MS = 3000;
+/** Tempo máximo esperando a confirmação do gateway antes de desistir e seguir. */
 const WAIT_MS = 60_000;
+/** Intervalo entre as consultas da situação do pedido. */
 const POLL_MS = 3000;
 
+/** Lê um valor JSON do localStorage (se não der, devolve o padrão). */
 function readLS<T>(key: string, fallback: T): T {
   try { const raw = localStorage.getItem(key); return raw ? (JSON.parse(raw) as T) : fallback; } catch { return fallback; }
 }
+/** Grava um valor JSON no localStorage (null apaga a chave); ignora erro de armazenamento. */
 function writeLS(key: string, value: unknown) {
   try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(value)); } catch { /* segue */ }
 }
 
+/** Fases da tela: confirmando, mostrando a roleta, aprovado (volta à vitrine) ou só a mensagem fixa. */
 type Phase = "checking" | "roulette" | "approved" | "static";
 
+// ===== Seção: Componente =====
+/** Tela de volta do pagamento: mostra a situação e, para pedidos da Loja da Live, acompanha a confirmação e a roleta. */
 const Retorno = () => {
   const [params] = useSearchParams();
   const navigate = useNavigate();
+  // Lê os parâmetros da URL e monta os links de volta (vitrine da live ou catálogo)
   const status = (params.get("status") || "").toLowerCase();
   const tenantSlug = params.get("tenant");
   const fromLive = params.get("live") === "1" && !!tenantSlug;
@@ -38,6 +52,7 @@ const Retorno = () => {
   const phone = watch?.phone || (tenantSlug ? String(readLS<string | null>(`live_phone_${tenantSlug}`, null) || "") : "");
   const canWatch = fromLive && (status === "success" || status === "pending") && !!orderId && phone.length >= 10;
 
+  // Fase inicial: acompanha se for pedido da live com pedido+celular conhecidos; senão mostra direto o resultado
   const [phase, setPhase] = useState<Phase>(canWatch ? "checking" : fromLive && status === "success" ? "approved" : "static");
   const [spin, setSpin] = useState<{ prizes: string[]; wheel: string[]; colors?: string[]; ring?: string } | null>(null);
   const started = useRef(Date.now());
@@ -47,6 +62,7 @@ const Retorno = () => {
     if (phase !== "checking" || !tenantSlug) return;
     let stop = false;
     let timer: number | undefined;
+    // Consulta a situação; ao confirmar pago, abre a roleta se houver giros ainda não vistos, senão segue para "aprovado"
     const tick = async () => {
       if (stop) return;
       if (Date.now() - started.current > WAIT_MS) { setPhase("approved"); return; }
@@ -60,6 +76,7 @@ const Retorno = () => {
         else setPhase("approved");
         return;
       }
+      // Erro da API (exceto limite de requisições) encerra a espera; senão consulta de novo em 3 s
       if (r && !r.ok && r.code !== "RATE_LIMITED") { setPhase("approved"); return; }
       timer = window.setTimeout(tick, POLL_MS);
     };
@@ -75,6 +92,7 @@ const Retorno = () => {
     return () => window.clearTimeout(t);
   }, [phase, fromLive, liveLink, navigate]);
 
+  // ===== Seção: Textos por status =====
   const statusConfig: Record<string, { title: string; desc: string; icon: typeof CheckCircle; color: string; bg: string }> = {
     success: {
       title: "Pagamento aprovado! ✅",
@@ -99,6 +117,8 @@ const Retorno = () => {
 
   useEffect(() => { document.title = `${config.title} | Pagamento`; }, [config.title]);
 
+  // ===== Seção: Telas =====
+  // Tela da roleta (pedido da live pago com giros); ao fechar volta à vitrine
   if (phase === "roulette" && spin && tenantSlug) {
     return (
       <div className="ls-root" style={{ minHeight: "100vh" }}>
@@ -117,6 +137,7 @@ const Retorno = () => {
     );
   }
 
+  // Tela "Confirmando seu pagamento…" enquanto espera o gateway
   if (phase === "checking") {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -130,6 +151,7 @@ const Retorno = () => {
     );
   }
 
+  // Tela padrão: ícone, título e texto do status + botão de voltar (e "Tentar novamente" se falhou fora da live)
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
       <div className="max-w-md w-full">

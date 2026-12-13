@@ -1,14 +1,19 @@
 // Olist ERP (API v3): volta do login. Troca o código por tokens e grava. Público (a Olist redireciona o navegador para cá).
 // O "state" é um código de uso único guardado no banco (10 min): sem ele válido, nada é gravado.
+// Quem chama: o navegador do lojista, redirecionado pela Olist depois do login iniciado em olist-oauth (ação authorize).
+// Tabela: integration_olist (lê o state, grava access_token/refresh_token e o próximo horário de renovação).
+// Ao final volta o navegador para a tela /integracoes com olist=success ou olist=error.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { OLIST_TOKEN_URL, REFRESH_EVERY_MS } from "../_shared/olist.ts";
 
+/** Endereço público do site (PUBLIC_BASE_URL), garantindo que comece com http(s). */
 function baseUrl() {
   let b = Deno.env.get("PUBLIC_BASE_URL") || "https://hxtbsieodbtzgcvvkeqx.lovableproject.com";
   if (!b.startsWith("http://") && !b.startsWith("https://")) b = `https://${b}`;
   return b;
 }
+/** Redireciona o navegador de volta para /integracoes com o resultado (e o motivo do erro, cortado em 160 letras). */
 function back(result: "success" | "error", reason?: string) {
   const u = new URL("/integracoes", baseUrl());
   u.searchParams.set("olist", result);
@@ -16,8 +21,10 @@ function back(result: "success" | "error", reason?: string) {
   return Response.redirect(u.toString(), 302);
 }
 
+// ===== Seção: Entrada da volta do login =====
 Deno.serve(async (req) => {
   try {
+    // Lê o código e o state que a Olist mandou na URL
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabase = createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     const url = new URL(req.url);
@@ -38,6 +45,7 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (!row?.client_id || !row.client_secret) return back("error", "Link de autorização expirado. Clique em Autorizar de novo.");
 
+    // Troca o código de autorização pelos tokens na Olist
     const resp = await fetch(OLIST_TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
@@ -57,6 +65,7 @@ Deno.serve(async (req) => {
       return back("error", data?.error_description || data?.error || "A Olist recusou o código de autorização");
     }
 
+    // Grava os tokens e deixa a integração ativa, zerando contadores de falha
     const nowIso = new Date().toISOString();
     const { error } = await supabase
       .from("integration_olist")

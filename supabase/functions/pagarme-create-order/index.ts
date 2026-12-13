@@ -1,13 +1,23 @@
+/**
+ * pagarme-create-order — cobra no cartão de crédito (à vista) a compra de um plano do Cartzy por uma empresa.
+ * Quem chama: a tela de planos/assinatura, com os dados do plano, do cartão e do titular (Body abaixo) e o login do usuário.
+ * Usa a conta Pagar.me do próprio Cartzy (PAGARME_ORDERZAP_API_KEY), não a da loja.
+ * Se a cobrança for aprovada na hora, soma os dias do plano à validade da empresa (tenants.subscription_ends_at e plan_type).
+ * ATENÇÃO: preço e dias do plano vêm do navegador e não são conferidos com uma tabela de planos no servidor.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+/** Endereço base da API v5 da Pagar.me. */
 const PAGARME_API = "https://api.pagar.me/core/v5";
 
+/** Dados que a tela envia: empresa, plano (id, nome, dias, preço), cartão, titular e endereço de cobrança. */
 interface Body {
   tenant_id: string;
   plan_id: string;
@@ -35,6 +45,7 @@ interface Body {
   };
 }
 
+/** Monta resposta JSON com CORS (esta função sempre responde 200, com success true/false). */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -42,14 +53,17 @@ function json(body: unknown, status = 200) {
   });
 }
 
+/** Monta o cabeçalho de autenticação Basic da Pagar.me a partir da chave secreta. */
 function authHeader(secret: string) {
   return "Basic " + btoa(`${secret}:`);
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   try {
+    // Confere o login: um cliente com o token do usuário (para ler quem é) e outro com service role (para o banco)
     const authH = req.headers.get("Authorization");
     if (!authH) return json({ success: false, error: "Não autenticado" }, 200);
 
@@ -72,6 +86,7 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "Dados incompletos" }, 200);
     }
 
+    // Só o usuário da própria empresa ou o super admin pode comprar para ela
     const { data: profile } = await supabase
       .from("profiles")
       .select("tenant_id, role")
@@ -82,6 +97,7 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "Sem permissão" }, 200);
     }
 
+    // Preço em centavos, precisa ser maior que zero
     const priceCents = Math.round(Number(body.plan_price) * 100);
     if (!Number.isFinite(priceCents) || priceCents <= 0) {
       return json({ success: false, error: "Preço inválido" }, 200);
@@ -93,6 +109,7 @@ Deno.serve(async (req) => {
     const document = body.holder_document.replace(/\D/g, "");
     const phoneDigits = (body.holder_phone || "").replace(/\D/g, "");
 
+    // ===== Seção: Monta e envia o pedido à Pagar.me =====
     const payload: Record<string, unknown> = {
       code: `orderzap-${body.tenant_id}-${body.plan_id}-${Date.now()}`,
       customer: {
@@ -173,10 +190,12 @@ Deno.serve(async (req) => {
       );
     }
 
+    // ===== Seção: Resultado =====
     const charge = result?.charges?.[0];
     const chargeStatus = charge?.status;
     const paid = chargeStatus === "paid" || result?.status === "paid";
 
+    // Pago: estende a validade a partir do fim atual (se ainda válido) ou de hoje
     if (paid) {
       const { data: tenant } = await supabase
         .from("tenants")

@@ -1,3 +1,10 @@
+/**
+ * MandaBemIntegration — cartão de configuração da transportadora Manda Bem (tela de Integrações, TenantIntegrationsPage).
+ * Salva API ID (client_id), API Token (access_token) e CEP de origem na tabela shipping_integrations (provider 'mandabem').
+ * Também liga/desliga a integração, escolhe os serviços (PAC, SEDEX, Mini Envios) em enabled_services
+ * e faz uma cotação de teste pela Edge Function mandabem-shipping (CEP de destino fixo 01310-100).
+ * Valida o CEP de origem consultando o ViaCEP (viacep.com.br).
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -11,16 +18,19 @@ import { useToast } from '@/hooks/use-toast';
 import { Loader2, AlertCircle, Package, Truck } from 'lucide-react';
 import ShippingServiceSelector from '@/components/integrations/ShippingServiceSelector';
 
+/** Serviços do Manda Bem que a loja pode ligar/desligar (chave salva em enabled_services). */
 const MANDA_BEM_SERVICES = [
   { key: 'PAC', name: 'PAC', description: 'Correios – econômico' },
   { key: 'SEDEX', name: 'SEDEX', description: 'Correios – rápido' },
   { key: 'PACMINI', name: 'Mini Envios', description: 'Correios – até 300g' },
 ];
 
+/** Props: loja (tenantId). */
 interface MandaBemIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela shipping_integrations para o Manda Bem. */
 interface IntegrationData {
   id: string;
   tenant_id: string | null;
@@ -33,6 +43,8 @@ interface IntegrationData {
   enabled_services?: string | null;
 }
 
+// ===== Seção: Componente principal =====
+/** Cartão da integração Manda Bem. Mostra o resumo (se já configurada) ou o formulário. */
 export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -46,6 +58,8 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
   const [savingServices, setSavingServices] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  // ===== Seção: Carregamento =====
+  // Busca a configuração do Manda Bem desta loja
   const { data: integration, isLoading } = useQuery({
     queryKey: ['mandabem-integration', tenantId],
     queryFn: async () => {
@@ -61,6 +75,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     enabled: !!tenantId,
   });
 
+  // Preenche o formulário e os serviços ligados com o que está salvo (enabled_services vem como texto JSON)
   useEffect(() => {
     if (!integration) return;
     setFormData({
@@ -77,6 +92,8 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     } catch { /* json inválido */ }
   }, [integration]);
 
+  // ===== Seção: Ações =====
+  /** Confere se o CEP existe no ViaCEP e mostra o endereço num aviso (não salva nada). */
   const searchCEP = async (cep: string) => {
     try {
       const cleanCep = cep.replace(/\D/g, '');
@@ -96,6 +113,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     }
   };
 
+  /** Salva as credenciais: atualiza a linha existente ou cria uma nova (sempre ativa e sem sandbox). */
   const saveMutation = useMutation({
     mutationFn: async () => {
       const dataToSave = {
@@ -131,6 +149,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     },
   });
 
+  /** Liga/desliga a integração (is_active). */
   const toggleActiveMutation = useMutation({
     mutationFn: async (isActive: boolean) => {
       if (!integration) return;
@@ -149,6 +168,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     },
   });
 
+  /** Salva quais serviços (PAC, SEDEX, Mini Envios) ficam ativos. */
   const saveEnabledServices = async () => {
     setSavingServices(true);
     try {
@@ -166,6 +186,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     }
   };
 
+  /** Cotação de teste pela Edge Function mandabem-shipping para conferir se as credenciais funcionam. */
   const testQuote = async () => {
     setTesting(true);
     try {
@@ -186,6 +207,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
     }
   };
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -199,6 +221,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
   return (
     <Card>
       <CardHeader>
+        {/* Título + chave liga/desliga */}
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
@@ -224,6 +247,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Integração já configurada: resumo, botões e escolha de serviços; senão, formulário */}
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>
@@ -274,6 +298,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
             }}
             className="space-y-4"
           >
+            {/* Campos API ID e API Token */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="mb_client_id">API ID *</Label>
@@ -298,6 +323,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
               </div>
             </div>
 
+            {/* CEP de origem com botão Validar */}
             <div className="space-y-2">
               <Label htmlFor="mb_cep">CEP de Origem *</Label>
               <div className="flex gap-2">
@@ -321,6 +347,7 @@ export default function MandaBemIntegration({ tenantId }: MandaBemIntegrationPro
               </AlertDescription>
             </Alert>
 
+            {/* Botões Salvar / Cancelar */}
             <div className="flex gap-2">
               <Button
                 type="submit"

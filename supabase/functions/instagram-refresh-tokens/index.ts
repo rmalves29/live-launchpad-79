@@ -1,7 +1,10 @@
 // Renova os tokens de longa duração do Instagram (validade ~60 dias) antes de vencerem.
 // Executado diariamente via pg_cron. Pode ser chamado manualmente: { "tenant_id": "...", "force": true }
+// Tabela: integration_instagram (token, validade, data da última renovação e último erro de cada loja).
+// Devolve um resumo: quantos foram renovados, pulados (ainda longe de vencer) e com falha.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -9,10 +12,12 @@ const corsHeaders = {
 
 const REFRESH_WINDOW_DAYS = 20; // renova quando faltarem menos de 20 dias (ou validade desconhecida)
 
+/** Esconde o token de acesso dentro de um texto antes de ir para o log. */
 function redact(text: string) {
   return text.replace(/access_token=[^&\s"]+/g, 'access_token=[REDACTED]');
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
@@ -26,6 +31,7 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
 
+  // Integrações ativas com token (só a loja pedida, se vier tenant_id)
   let query = supabase
     .from('integration_instagram')
     .select('id, tenant_id, instagram_username, access_token, token_expires_at')
@@ -45,6 +51,7 @@ Deno.serve(async (req) => {
   const limitMs = REFRESH_WINDOW_DAYS * 24 * 3600 * 1000;
 
   for (const row of rows || []) {
+    // Pula quem ainda tem mais de 20 dias de validade (a não ser que "force" venha ligado)
     const expiresAt = row.token_expires_at ? new Date(row.token_expires_at).getTime() : null;
     if (!force && expiresAt && expiresAt - Date.now() > limitMs) {
       results.push({ tenant_id: row.tenant_id, username: row.instagram_username, status: 'skipped' });
@@ -52,6 +59,7 @@ Deno.serve(async (req) => {
     }
 
     try {
+      // Pede o token renovado ao Instagram e grava a nova validade; em erro, guarda a mensagem na integração
       const url = `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(row.access_token!)}`;
       const res = await fetch(url);
       const json = await res.json().catch(() => ({}));
@@ -80,6 +88,7 @@ Deno.serve(async (req) => {
     }
   }
 
+  // Resumo da execução
   const summary = {
     refreshed: results.filter((r) => r.status === 'refreshed').length,
     skipped: results.filter((r) => r.status === 'skipped').length,

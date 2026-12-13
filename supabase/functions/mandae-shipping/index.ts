@@ -1,18 +1,30 @@
+/**
+ * mandae-shipping: cota o frete na Mandaê para um CEP de destino.
+ *
+ * Quem chama: o cálculo de frete do sistema (src/lib/shipping-utils.ts).
+ * Recebe tenant_id, to_postal_code e a lista de produtos (peso, medidas, valor e quantidade).
+ * Tabela: shipping_integrations (token da loja, provider mandae, sandbox, CEP de origem e serviços ligados).
+ * API externa: rota postalcodes/CEP/rates da Mandaê v2 (ou sandbox). As respostas passam pelo cache de cotação (withQuoteCache).
+ * Devolve as opções de frete no formato padrão do sistema (id, nome, preço, prazo, provider mandae).
+ */
 import { withQuoteCache } from "../_shared/shipping-quote-cache.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS da resposta. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada principal (com cache de cotação) =====
 serve(withQuoteCache("mandae", async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+        // Validações: loja e CEP de destino obrigatórios.
     const { tenant_id, to_postal_code, products } = await req.json();
     
     console.log("[mandae-shipping] Request received:", { tenant_id, to_postal_code, products_count: products?.length });
@@ -76,6 +88,7 @@ serve(withQuoteCache("mandae", async (req) => {
       );
     }
 
+        // Sem produtos usa um pacote padrão (0,3 kg, R$ 50, 2x16x20 cm); com produtos soma peso e valor e pega as maiores medidas.
     // Calcular dimensões e peso total
     let totalWeight = 0;
     let totalValue = 0;
@@ -113,6 +126,7 @@ serve(withQuoteCache("mandae", async (req) => {
       ? "https://sandbox.api.mandae.com.br/v2" 
       : "https://api.mandae.com.br/v2";
 
+        // Dados enviados para a cotação.
     const requestBody = {
       postalCode: cleanCep,
       declaredValue: totalValue,
@@ -152,6 +166,7 @@ serve(withQuoteCache("mandae", async (req) => {
 
     const shippingData = JSON.parse(responseText);
 
+        // Serviços que a loja desligou (por nome) ficam de fora da lista.
     // Parse enabled_services filter
     let enabledServices: Record<string, boolean> | null = null;
     try {
@@ -162,6 +177,7 @@ serve(withQuoteCache("mandae", async (req) => {
       }
     } catch (err) { console.warn("[mandae-shipping] erro ignorado:", (err as any)?.message ?? err); }
 
+        // Mantém só opções com preço e converte para o formato padrão das opções de frete.
     const services = shippingData.shippingServices || shippingData || [];
     
     const validOptions = (Array.isArray(services) ? services : [])

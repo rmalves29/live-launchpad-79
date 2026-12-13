@@ -1,12 +1,22 @@
+/**
+ * omie-sync-products — traz os produtos do Omie ERP para o Cartzy (todas as páginas, 50 por página).
+ * Quem chama: a tela de integração do Omie (botão de sincronizar produtos), com { tenant_id }.
+ * O que faz: para cada produto do Omie, atualiza o produto do Cartzy com o mesmo código (nome, preço, estoque, ativo)
+ * ou cria um novo como BAZAR. Tabelas: integration_omie (chaves, empresa, last_sync_at) e products.
+ * ATENÇÃO: a função não confere se quem chama é usuário da loja; usa a chave service role com o tenant_id recebido.
+ */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Endereço base da API do Omie. */
 const OMIE_API_URL = 'https://app.omie.com.br/api/v1';
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -25,6 +35,7 @@ Deno.serve(async (req) => {
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Chaves do Omie da loja (integração precisa estar ativa)
     const { data: integration, error: intError } = await supabase
       .from('integration_omie')
       .select('*')
@@ -52,6 +63,7 @@ Deno.serve(async (req) => {
     let totalPages = 1;
     const pageSize = 50;
 
+    // ===== Seção: Leitura página a página do Omie =====
     while (page <= totalPages) {
       const params: any = { 
         pagina: page, 
@@ -81,9 +93,11 @@ Deno.serve(async (req) => {
         throw new Error(`Erro Omie: ${omieData.faultstring}`);
       }
 
+      // Total de páginas informado pelo Omie e os produtos desta página
       totalPages = omieData.total_de_paginas || 1;
       const products = omieData.produto_servico_cadastro || [];
 
+      // Para cada produto: acha pelo código no Cartzy e atualiza, ou cria
       for (const prod of products) {
         const code = prod.codigo || prod.codigo_produto?.toString() || `OMIE-${prod.codigo_produto_integracao}`;
         const name = prod.descricao || 'Produto sem nome';
@@ -129,6 +143,7 @@ Deno.serve(async (req) => {
       page++;
     }
 
+    // Registra a hora da última sincronização
     await supabase
       .from('integration_omie')
       .update({ last_sync_at: new Date().toISOString() })

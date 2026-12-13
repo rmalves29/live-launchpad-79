@@ -1,3 +1,9 @@
+/**
+ * Janela "Links recorrentes" da tela de Empresas (só super_admin).
+ * Cria, lista e desativa links de assinatura mensal no cartão de crédito da Pagar.me (conta do Cartzy),
+ * usados para cobrar o plano das lojas. Tudo passa pela Edge Function `pagarme-recurring-links`
+ * (ações 'list', 'create' e 'deactivate'); esta tela não acessa tabelas direto.
+ */
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Link, Loader2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -7,11 +13,13 @@ import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
 
+/** Um link recorrente como a função devolve: nome, valor, número de ciclos, URL e situação na Pagar.me. */
 interface RecurringLink {
   id: string; name: string; price: number; cycles: number; url: string; created_at: string;
   pagarme_link_id: string; status: string;
 }
 
+/** Monta o texto de erro juntando a mensagem principal e os detalhes da Pagar.me (plano, link criado). */
 function errorMessage(data: Record<string, unknown>) {
   const parts = [String(data.error ?? 'Não foi possível completar a operação')];
   if (data.pagarme_error !== undefined) parts.push(JSON.stringify(data.pagarme_error, null, 2));
@@ -20,6 +28,7 @@ function errorMessage(data: Record<string, unknown>) {
   return parts.join('\n');
 }
 
+/** Chama a função `pagarme-recurring-links`; lança erro com a mensagem detalhada se falhar. Devolve os dados. */
 async function invoke(body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke('pagarme-recurring-links', { body });
   if (error) {
@@ -34,6 +43,7 @@ async function invoke(body: Record<string, unknown>) {
   return data;
 }
 
+/** Componente da janela (botão "Links recorrentes" + conteúdo). Não recebe nada. */
 export function RecurringLinksDialog() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -44,11 +54,13 @@ export function RecurringLinksDialog() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // Travas contra clique duplo e contra resposta antiga chegando depois de fechar/reabrir a janela.
   const savingRef = useRef(false);
   const generationRef = useRef(0);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
   const deactivatingRef = useRef(false);
 
+  // Ao abrir a janela, carrega a lista de links (ignora a resposta se a janela já foi fechada).
   useEffect(() => {
     const generation = ++generationRef.current;
     if (!open) return;
@@ -64,6 +76,7 @@ export function RecurringLinksDialog() {
     return () => { generationRef.current++; };
   }, [open]);
 
+  // Botão "Gerar link": valida nome, valor e ciclos, cria o link e recarrega a lista.
   const generate = async (event: React.FormEvent) => {
     event.preventDefault();
     if (savingRef.current) return;
@@ -89,6 +102,7 @@ export function RecurringLinksDialog() {
     }
   };
 
+  // Botão "Desativar": cancela o link na Pagar.me e recarrega a lista.
   const deactivate = async (item: RecurringLink) => {
     if (deactivatingRef.current) return;
     deactivatingRef.current = true;
@@ -109,12 +123,14 @@ export function RecurringLinksDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild><Button variant="outline"><Link className="h-4 w-4 mr-2" />Links recorrentes</Button></DialogTrigger>
+      {/* A janela não fecha clicando fora nem com Esc, para não perder o que foi digitado */}
       <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col overflow-hidden" onInteractOutside={(e) => e.preventDefault()} onPointerDownOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle>Links recorrentes</DialogTitle>
           <DialogDescription>Assinaturas Pagar.me · cartão de crédito · cobrança mensal</DialogDescription>
         </DialogHeader>
         <div className="overflow-y-auto min-h-0 space-y-6 py-2">
+          {/* Formulário para gerar um link novo */}
           <form onSubmit={generate} className="space-y-4">
             <div className="space-y-2"><Label htmlFor="recurring-name">Nome</Label><Input id="recurring-name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={255} disabled={saving} /></div>
             <div className="grid grid-cols-2 gap-4">
@@ -124,6 +140,7 @@ export function RecurringLinksDialog() {
             <Button type="submit" disabled={saving || loading}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Link className="mr-2 h-4 w-4" />}Gerar link</Button>
           </form>
           {error && <Alert variant="destructive"><AlertDescription className="whitespace-pre-wrap break-words">{error}</AlertDescription></Alert>}
+          {/* Lista dos links gerados, com copiar e desativar */}
           <section className="space-y-3">
             <h3 className="font-semibold">Links gerados</h3>
             {loading ? <Loader2 className="h-5 w-5 animate-spin" aria-label="Carregando links" /> : links.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum link gerado.</p> : links.map((item) => (

@@ -1,3 +1,9 @@
+/**
+ * ThermalReceipt — monta e imprime o "romaneio térmico" de pedidos (impressora de cupom, papel estreito).
+ * Quem usa: src/components/ViewOrderDialog.tsx (um pedido) e src/pages/pedidos/Index.tsx (vários de uma vez).
+ * Tamanho do papel, margens, fonte e nome da empresa vêm de getPrinterConfig (src/components/PrinterSettings).
+ * Gera um HTML, abre numa janela nova e chama a impressão do navegador. Não grava nada no banco.
+ */
 import { useRef } from 'react';
 import { getPrinterConfig } from '@/components/PrinterSettings';
 import { formatCurrency, formatCPF } from '@/lib/utils';
@@ -5,6 +11,7 @@ import { formatPhoneForDisplay } from '@/lib/phone-utils';
 import { formatBrasiliaDate } from '@/lib/date-utils';
 import { formatPaymentMethodWithInstallments } from '@/lib/payment-method-utils';
 
+/** Dados do pedido usados no romaneio: cliente, itens (com localização na prateleira), pagamento e observação. */
 interface ReceiptOrder {
   id: number;
   tenant_order_number?: number;
@@ -43,11 +50,14 @@ interface ReceiptOrder {
   }[];
 }
 
+// ATENÇÃO: esta interface (e o import de useRef) não é usada — o arquivo só exporta as funções de impressão.
 interface ThermalReceiptProps {
   order: ReceiptOrder;
   companyName?: string;
 }
 
+// ===== Seção: Montagem do HTML de um romaneio =====
+/** Monta o HTML de UM romaneio. Frete = total do pedido menos a soma dos produtos (nunca negativo). */
 const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => {
   const config = getPrinterConfig();
   const name = config.companyNameOverride || companyName || 'Minha Empresa';
@@ -76,6 +86,7 @@ const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => 
     return { label, price, deadline };
   };
 
+  // ATENÇÃO: nomes, endereço e observação entram no HTML sem "escapar" caracteres especiais (um "<" no texto vira HTML na impressão).
   const shippingInfo = parseShipping(order.observation);
 
   // Build HTML for thermal printing
@@ -88,6 +99,7 @@ const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => 
     if (!a && !b) return 0; if (!a) return 1; if (!b) return -1;
     return a.localeCompare(b, 'pt-BR', { numeric: true });
   });
+  // HTML de cada item (código, nome, localização, tamanho, cor, quantidade e valor).
   const itemsHtml = itemsSorted.map(item => {
     const pName = item.product?.name || item.product_name || 'Produto';
     const pCode = item.product?.code || item.product_code || '-';
@@ -108,6 +120,7 @@ const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => 
     `;
   }).join('');
 
+  // CPF formatado e observação do pedido sem as linhas de frete (o frete aparece em bloco próprio).
   const cpfFormatted = customer?.cpf ? formatCPF(customer.cpf.replace(/\D/g, '')) : null;
 
   const obsText = order.observation
@@ -117,6 +130,7 @@ const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => 
         .trim()
     : '';
 
+  // HTML final do romaneio: cabeçalho, cliente, itens, subtotal, pagamento, quantidade, entrega/frete e total.
   return `
   <div class="receipt" style="width:${widthPx}px;">
     <div class="center bold" style="font-size:${fs + 2}px; padding:8px 0; border-bottom:2px solid #000;">
@@ -191,6 +205,8 @@ const buildReceiptHtml = (order: ReceiptOrder, companyName?: string): string => 
   </div>`;
 };
 
+// ===== Seção: Página de impressão e funções exportadas =====
+/** Embrulha um ou mais romaneios numa página HTML completa, com o CSS do papel térmico. */
 const buildPrintPage = (receiptsHtml: string, config: ReturnType<typeof getPrinterConfig>) => {
   const widthPx = Math.round(config.paperWidth * 3.78);
   const fs = config.fontSize;
@@ -243,6 +259,7 @@ const buildPrintPage = (receiptsHtml: string, config: ReturnType<typeof getPrint
 </html>`;
 };
 
+/** Imprime o romaneio de um pedido numa janela nova (se o navegador bloquear o pop-up, não faz nada). */
 export const printThermalReceipt = (order: ReceiptOrder, companyName?: string) => {
   const config = getPrinterConfig();
   const receiptHtml = buildReceiptHtml(order, companyName);
@@ -259,6 +276,7 @@ export const printThermalReceipt = (order: ReceiptOrder, companyName?: string) =
   };
 };
 
+/** Imprime vários romaneios de uma vez, com uma linha de corte entre eles. */
 export const printMultipleThermalReceipts = (orders: ReceiptOrder[], companyName?: string) => {
   if (orders.length === 0) return;
   

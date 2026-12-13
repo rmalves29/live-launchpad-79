@@ -1,3 +1,14 @@
+/**
+ * BlingBulkAddressSync — cartão "Atualizar Cadastro de Clientes no Bling" (dentro da integração Bling).
+ *
+ * O que faz: reenvia ao Bling o cadastro (nome, endereço) do cliente dos pedidos pagos e não cancelados,
+ * um pedido por vez com pausa de 1,5 s entre eles (para não sobrecarregar o Bling). Dá para filtrar por
+ * período (dia de Brasília) ou atualizar só um pedido pelo ID. Mostra progresso e resumo (ok, erro, não encontrado).
+ *
+ * Quem usa: src/components/integrations/BlingIntegration.tsx.
+ * Banco: lê orders pelo supabaseTenant (cliente já filtrado pela loja atual).
+ * Edge Function: "sync-address-bling" (com force: true) para cada pedido.
+ */
 import { useState } from 'react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -16,12 +27,15 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { getBrasiliaDayBoundsISO, toBrasiliaDateISO } from '@/lib/date-utils';
 
+/** Pausa entre um pedido e outro no envio em massa (1,5 s). */
 const DELAY_MS = 1500;
 
+/** Props: id da loja (usado no envio de um pedido só). */
 interface BlingBulkAddressSyncProps {
   tenantId: string;
 }
 
+/** Resumo do envio: quantos deram certo, erro, pulados (não achados no Bling) e mensagens de detalhe. */
 interface SyncResult {
   success: number;
   errors: number;
@@ -29,6 +43,7 @@ interface SyncResult {
   details: string[];
 }
 
+/** Cartão de atualização de cadastro no Bling (em massa ou de um pedido). */
 export default function BlingBulkAddressSync({ tenantId }: BlingBulkAddressSyncProps) {
   const [syncing, setSyncing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -40,6 +55,8 @@ export default function BlingBulkAddressSync({ tenantId }: BlingBulkAddressSyncP
   const [endDate, setEndDate] = useState<Date | undefined>();
   const [singleOrderId, setSingleOrderId] = useState('');
 
+    // ===== Seção: Busca dos pedidos e envio ao Bling =====
+    /** Busca os pedidos pagos e não cancelados da loja no período escolhido (início/fim do dia em Brasília), por ID crescente. */
   const fetchOrders = async () => {
     let query = supabaseTenant
       .from('orders')
@@ -56,11 +73,13 @@ export default function BlingBulkAddressSync({ tenantId }: BlingBulkAddressSyncP
       query = query.lte('created_at', end);
     }
 
+        // ATENÇÃO: consulta sem paginação; pode vir limitada ao máximo de linhas padrão do Supabase (1000 pedidos).
     const { data: orders, error } = await query.order('id', { ascending: true });
     if (error) throw error;
     return orders || [];
   };
 
+    /** Botão "Atualizar Cadastro" de um pedido: chama sync-address-bling só para o ID digitado. */
   const syncSingleOrder = async () => {
     const orderId = parseInt(singleOrderId.trim(), 10);
     if (isNaN(orderId)) {
@@ -105,6 +124,10 @@ export default function BlingBulkAddressSync({ tenantId }: BlingBulkAddressSyncP
     }
   };
 
+    /**
+     * Botão principal: busca os pedidos do período e chama sync-address-bling um por um (com pausa DELAY_MS).
+     * Sem sucesso e sem pedido no Bling = "pulado"; senão = erro. Guarda até 50 mensagens de detalhe.
+     */
   const startSync = async () => {
     setLastResult(null);
 
@@ -173,6 +196,7 @@ export default function BlingBulkAddressSync({ tenantId }: BlingBulkAddressSyncP
     }
   };
 
+    // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -251,6 +275,7 @@ export default function BlingBulkAddressSync({ tenantId }: BlingBulkAddressSyncP
         </div>
 
 
+                {/* Barra de progresso durante o envio */}
         {syncing && (
           <div className="space-y-2">
             <Progress value={progress} />

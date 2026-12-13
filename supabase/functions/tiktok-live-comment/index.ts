@@ -12,13 +12,19 @@
 // conectado no Cartzy (gatilho send_whatsapp_on_item_added, o mesmo da live do Instagram).
 // Cliente sem cadastro: o pedido fica guardado no @ (customer_phone = "@tiktok:usuario") com reserva
 // de X horas; ao se cadastrar pelo link da bio, o pedido passa para o telefone dela (tiktok-register).
+//
+// Tela de configuração: src/pages/pedidos/TikTokAutomacao.tsx. Tabelas: tiktok_live_settings, tiktok_live_sessions,
+// tiktok_live_comments, products, customers, carts, orders, cart_items. Funções do banco: reserve_product_stock e
+// release_product_stock (reserva/devolve estoque).
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Cabeçalhos CORS (aceita também o cabeçalho da chave do leitor). */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-reader-key',
 };
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
@@ -26,6 +32,7 @@ function json(data: unknown, status = 200) {
 // Mesmas regras de código do Instagram: "C200", "2x C200", "C200 2x".
 const PRODUCT_WITH_QTY_REGEX = /\b(\d{1,3})\s*[xX]\s*([A-Za-z]{1,4}[-]?[0-9]{1,6})\b|\b([A-Za-z]{1,4}[-]?[0-9]{1,6})\s*(\d{1,3})\s*[xX]\b|\b([A-Za-z]{1,4}[-]?[0-9]{1,6})\b/i;
 
+/** Acha o código do produto (e a quantidade, de 1 a 99) no comentário. Devolve null se não houver código. */
 function extractProductCode(text: string): { normalized: string; qty: number } | null {
   const m = String(text || '').match(PRODUCT_WITH_QTY_REGEX);
   if (!m) return null;
@@ -35,18 +42,22 @@ function extractProductCode(text: string): { normalized: string; qty: number } |
   return { normalized: code, qty };
 }
 
+/** Escapa %, _ e barra para a busca "ilike" achar o texto exato (sem curingas). */
 function escapeLikeExact(value: string) {
   return value.replace(/[\\%_]/g, (ch) => '\\' + ch);
 }
 
+/** Limpa o @ do TikTok: sem arroba, sem espaços, minúsculo, até 60 letras. */
 function cleanUsername(value: unknown) {
   return String(value ?? '').trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase().slice(0, 60);
 }
 
+/** Data de hoje (AAAA-MM-DD) no horário de Brasília. */
 function brasiliaToday() {
   return new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().split('T')[0];
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Método não permitido' }, 405);
@@ -54,6 +65,7 @@ Deno.serve(async (req) => {
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
   try {
+    // Confere a chave do leitor e se a automação está ligada para a empresa
     const readerKey = (req.headers.get('x-reader-key') || '').trim();
     if (!readerKey || readerKey.length < 20) return json({ error: 'Chave do leitor ausente' }, 401);
 
@@ -69,6 +81,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({} as any));
     const action = String(body?.action || '');
 
+    // ----- start: abre a sessão da live -----
     if (action === 'start') {
       const liveUsername = cleanUsername(body?.live_username);
       if (!liveUsername) return json({ error: 'Informe o @ da live' }, 400);
@@ -84,6 +97,7 @@ Deno.serve(async (req) => {
       return json({ success: true, session_id: session.id, tenant_name: tenant?.name ?? null, tenant_slug: tenant?.slug ?? null });
     }
 
+    // Demais ações precisam de uma sessão desta empresa
     const sessionId = String(body?.session_id || '');
     const { data: session } = await supabase.from('tiktok_live_sessions')
       .select('id, status').eq('id', sessionId).eq('tenant_id', tenantId).maybeSingle();
@@ -96,6 +110,7 @@ Deno.serve(async (req) => {
       return json({ success: true });
     }
 
+    // ----- comment: transforma o comentário em item do pedido -----
     if (action !== 'comment') return json({ error: 'Ação inválida' }, 400);
     if (session.status !== 'ativa') return json({ success: false, status: 'session_closed' });
 
@@ -126,6 +141,7 @@ Deno.serve(async (req) => {
       console.error('[tiktok-live-comment] insert comment:', insertErr.message);
       return json({ error: 'Erro ao registrar comentário' }, 500);
     }
+    /** Atualiza o registro do comentário (status, produto, pedido...). */
     const setStatus = (fields: Record<string, unknown>) =>
       supabase.from('tiktok_live_comments').update(fields).eq('id', row.id);
 
@@ -147,6 +163,7 @@ Deno.serve(async (req) => {
       return json({ success: true, status });
     }
 
+    // Cliente pelo @ do TikTok cadastrado; cliente bloqueada não compra
     const { data: customer } = await supabase.from('customers')
       .select('id, name, phone, is_blocked, cep, street, number, complement, neighborhood, city, state')
       .eq('tenant_id', tenantId).ilike('tiktok', escapeLikeExact(username)).limit(1).maybeSingle();
@@ -166,6 +183,7 @@ Deno.serve(async (req) => {
     }
     const releaseStock = () => supabase.rpc('release_product_stock', { p_product_id: product.id, p_qty: code.qty });
 
+    // Cliente cadastrada usa o telefone; sem cadastro, o pedido fica no "@tiktok:usuario"
     const registered = !!customer?.phone;
     const cartPhone = registered ? customer!.phone : `@tiktok:${username}`;
     const today = brasiliaToday();
@@ -228,6 +246,7 @@ Deno.serve(async (req) => {
       order = newOrder;
     }
 
+    // Soma ao item que já existe no carrinho ou cria um item novo; em erro devolve o estoque reservado
     const { data: existingItem } = await supabase.from('cart_items').select('id, qty')
       .eq('cart_id', cart.id).eq('product_id', product.id).maybeSingle();
     const itemResult = existingItem
@@ -243,10 +262,12 @@ Deno.serve(async (req) => {
       return json({ error: 'Erro ao adicionar item' }, 500);
     }
 
+    // Recalcula o total do pedido
     const { data: items } = await supabase.from('cart_items').select('unit_price, qty').eq('cart_id', cart.id);
     const total = (items || []).reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
     await supabase.from('orders').update({ total_amount: total }).eq('id', order.id);
 
+    // Grava o resultado do comentário; sem cadastro, a reserva vence em X horas (padrão 3)
     const reserveHours = Number(settings.reserve_hours) || 3;
     const status = registered ? 'added' : 'pendente';
     await setStatus({

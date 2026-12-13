@@ -13,12 +13,19 @@ import { Plus, Search, Trash2 } from 'lucide-react';
 import { useLiveFeatures } from './useLiveFeatures';
 import { textColorFor } from '@/lib/live-badges';
 
+/** Um selo da loja (tabela live_badges): nome, cor e ordem. */
 type BadgeRow = { id: string; name: string; color: string; sort: number };
+/** Produto mostrado na marcação de selos. */
 type Prod = { id: number; code: string; name: string };
 
 const db = supabase as any; // tabelas novas ainda fora dos tipos gerados
+/** Limpa o texto da busca (tira caracteres que quebrariam o filtro .or do Supabase). */
 const clean = (t: string) => t.replace(/[%,()"\\]/g, '').trim();
 
+/**
+ * Tela Loja da Live > Selos. Liga/desliga os selos (live_features "selos"), cria/edita/apaga selos (live_badges)
+ * e marca quais produtos têm quais selos (live_product_badges).
+ */
 export function BadgesManager() {
   const { tenant } = useTenant();
   const { features, loading, setFeature } = useLiveFeatures();
@@ -31,6 +38,7 @@ export function BadgesManager() {
   const [q, setQ] = useState('');
   const [prods, setProds] = useState<Prod[]>([]);
 
+  /** Carrega os selos da loja e as marcações produto↔selo. */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     const [{ data: b, error }, { data: l }] = await Promise.all([
@@ -61,6 +69,7 @@ export function BadgesManager() {
 
   useEffect(() => { const t = setTimeout(loadProds, 250); return () => clearTimeout(t); }, [loadProds]);
 
+  /** Salva as chaves "selos ligados" e "Mais vendido automático" nas configurações da live. */
   async function saveCfg(next: { enabled: boolean; mais_vendido: boolean }) {
     setSaving(true);
     try {
@@ -73,6 +82,7 @@ export function BadgesManager() {
     }
   }
 
+  /** Cria um selo novo (nome até 24 letras, cor em #rrggbb) no fim da lista. */
   async function addBadge() {
     const name = newName.trim().replace(/\s+/g, ' ').slice(0, 24);
     if (!name) { toast({ title: 'Dê um nome ao selo', variant: 'destructive' }); return; }
@@ -83,12 +93,14 @@ export function BadgesManager() {
     load();
   }
 
+  /** Altera nome ou cor de um selo e atualiza a lista na tela. */
   async function updateBadge(b: BadgeRow, patch: Partial<BadgeRow>) {
     const { error } = await db.from('live_badges').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', b.id);
     if (error) { toast({ title: 'Não foi possível salvar', description: error.message, variant: 'destructive' }); return; }
     setBadges((prev) => prev.map((x) => (x.id === b.id ? { ...x, ...patch } : x)));
   }
 
+  /** Exclui um selo depois de confirmar (ele sai de todos os produtos). */
   async function removeBadge(b: BadgeRow) {
     if (!window.confirm(`Excluir o selo "${b.name}"? Ele sai de todos os produtos.`)) return;
     const { error } = await db.from('live_badges').delete().eq('id', b.id);
@@ -96,6 +108,7 @@ export function BadgesManager() {
     load();
   }
 
+  /** Marca ou desmarca um selo num produto. Erro 23505 (já existia) é ignorado. */
   async function toggleLink(p: Prod, b: BadgeRow, on: boolean) {
     const key = `${p.id}:${b.id}`;
     const { error } = on
@@ -107,6 +120,7 @@ export function BadgesManager() {
 
   return (
     <div className="space-y-4">
+      {/* Cartão 1: ligar selos e selo automático "Mais vendido" */}
       <Card className="p-4 space-y-3">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -128,6 +142,7 @@ export function BadgesManager() {
         </div>
       </Card>
 
+      {/* Cartão 2: selos da loja (editar nome/cor, excluir, criar novo) */}
       <Card className="p-4 space-y-3">
         <h3 className="font-semibold">Selos da loja</h3>
         {badges.length > 0 && (
@@ -151,6 +166,7 @@ export function BadgesManager() {
         </div>
       </Card>
 
+      {/* Cartão 3: busca de produtos e marcação dos selos em cada um */}
       <Card className="p-4 space-y-3">
         <h3 className="font-semibold">Selos por produto</h3>
         <p className="text-sm text-muted-foreground">As variações seguem o produto. Sem busca, lista só os produtos que já têm selo.</p>

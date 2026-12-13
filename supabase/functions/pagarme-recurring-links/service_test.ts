@@ -1,3 +1,5 @@
+// Testes (Deno) das regras de service.ts do pagarme-recurring-links: permissão só de super admin, validação do corpo,
+// montagem do plano/link e o jeito de chamar a Pagar.me (autenticação, User-Agent, GET sem corpo e PATCH no cancelamento).
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { RequestSchema, roleStatus, planPayload, linkPayload, requestPagarme } from './service.ts';
 import type { PagarmeFetcher } from './service.ts';

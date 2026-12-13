@@ -4,6 +4,12 @@
  * Estoque (09/12/2026): a prévia só mostra quantos produtos mudariam; gravar é o botão "Atualizar estoque com o Bling", com confirmação.
  * O saldo vem do depósito escolhido na integração; o código do Bling vai para o SKU ERP; produtos com variação viram pai + filhos.
  */
+/*
+ * Usado por: BlingIntegration.tsx (cartão aparece com o Bling autorizado).
+ * Edge Function: `bling-import-products`, com as actions preview (lista paginada), statuses (status no Cartzy),
+ * import (cria/vincula produtos, em blocos de 8) e apply_stock (grava o estoque do Bling, em blocos de 200).
+ * Guarda a lista no navegador (localStorage, chave bling-import-cache:<tenant>) para filtrar sem chamar o Bling de novo.
+ */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,12 +22,15 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from 'sonner';
 import { Download, Loader2, Search, Info, Package, ZoomIn, X } from 'lucide-react';
 
+// ===== Seção: Tipos e configurações =====
+/** Propriedades: loja (tenantId), nome do depósito escolhido (null = não escolhido) e lojas do Bling para o filtro. */
 interface Props {
   tenantId: string;
   depositName: string | null;
   stores: Array<{ id: number; descricao: string; tipo: string }> | undefined;
 }
 
+/** Uma linha da prévia. status: 'novo' (não existe no Cartzy), 'existe' (mesmo código, dá para vincular), 'vinculado' (já ligado). */
 interface PreviewRow {
   bling_id: number;
   codigo: string;
@@ -35,8 +44,10 @@ interface PreviewRow {
   cartzy_id: number | null;
 }
 
+/** Produto cujo estoque no Cartzy (de) está diferente do Bling (para). */
 interface StockChange { bling_id: number; cartzy_id: number; de: number; para: number; nome: string }
 
+/** Resultado da importação de um produto (vem da action import). */
 interface ImportResult {
   bling_id: number;
   status: 'criado' | 'vinculado' | 'ja_vinculado' | 'erro';
@@ -45,9 +56,11 @@ interface ImportResult {
   note?: string;
 }
 
+/** Formata número como reais (R$). */
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const CHUNK = 8; // limite da API do Bling: 3 requisições por segundo
 
+/** Opções de "Por página" na lista. */
 const PAGE_SIZES = [25, 50, 100];
 const MAX_PAGES = 300; // trava de segurança: 300 páginas de 50 = 15 mil produtos
 
@@ -55,17 +68,21 @@ const MAX_PAGES = 300; // trava de segurança: 300 páginas de 50 = 15 mil produ
 // "Buscar produtos" sempre refaz do zero e sobrescreve. Foto só vai para o cache se o link for curto (link assinado é grande e expira).
 type CacheEntry = { key: string; at: number; rows: PreviewRow[] };
 const cacheKey = (tenantId: string) => `bling-import-cache:${tenantId}`;
+/** Lê a lista guardada no navegador para esta loja (null se não houver ou estiver corrompida). */
 function readCache(tenantId: string): CacheEntry | null {
   try { const raw = localStorage.getItem(cacheKey(tenantId)); return raw ? (JSON.parse(raw) as CacheEntry) : null; } catch { return null; }
 }
+/** Grava a lista no navegador (tirando fotos com link longo, que expiram). Se falhar, ignora. */
 function writeCache(tenantId: string, entry: CacheEntry) {
   try {
     const slim = entry.rows.map((r) => ({ ...r, imagem: r.imagem && r.imagem.length <= 160 ? r.imagem : null }));
     localStorage.setItem(cacheKey(tenantId), JSON.stringify({ ...entry, rows: slim }));
   } catch { /* sem espaço ou sem armazenamento: a lista só vale nesta visita */ }
 }
+/** Normaliza texto para busca: tira acentos e deixa minúsculo. */
 const norm = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
+/** Chama a Edge Function `bling-import-products` com o corpo dado; lança erro se a função devolver erro. */
 async function call(body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke('bling-import-products', { body });
   if (error) throw new Error(error.message || 'Falha ao falar com o servidor');
@@ -73,7 +90,10 @@ async function call(body: Record<string, unknown>) {
   return data as any;
 }
 
+// ===== Seção: Componente =====
+/** Cartão "Importar produtos do Bling": buscar lista, filtrar, marcar, importar e atualizar estoque com confirmação. */
 export default function BlingProductsImportPanel({ tenantId, depositName, stores }: Props) {
+  // Filtros e opções escolhidas na tela.
   const [search, setSearch] = useState('');
   const [storeId, setStoreId] = useState('');
   const [saleType, setSaleType] = useState<'BAZAR' | 'LIVE' | 'AMBOS'>('AMBOS');
@@ -81,6 +101,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
   const [withInactive, setWithInactive] = useState(false); // inclui produtos inativos no Bling (entram inativos no Cartzy)
   // foto ampliada ao passar o mouse na lupa (fixa na tela, para não ser cortada pela rolagem da lista)
   const [zoom, setZoom] = useState<{ src: string; top: number; left: number } | null>(null);
+  // Lista carregada, paginação e progresso da busca/importação.
   const [rows, setRows] = useState<PreviewRow[]>([]);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(50);
@@ -92,15 +113,18 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<Record<number, ImportResult>>({});
+  // Produtos com estoque diferente do Bling e confirmação para gravar.
   const [stockPending, setStockPending] = useState<StockChange[]>([]);
   const [confirmStock, setConfirmStock] = useState(false);
   const [applyingStock, setApplyingStock] = useState(false);
 
+  // Chave da lista guardada: muda se mudar loja, filtro de estoque ou inclusão de inativos.
   const listKey = `${storeId}|${onlyStock}|${withInactive}`;
 
   // A lista guardada pode estar velha: produto apagado no Cartzy continuava como "Já no Cartzy" e não dava para importar.
   // Ao abrir, confere de novo só os status no Cartzy (não chama o Bling) e corrige a lista.
   const statusRun = useRef(0);
+  /** Consulta no servidor (action statuses, de 400 em 400) o status atual de cada produto no Cartzy e atualiza a lista se mudou. */
   async function refreshStatuses(list: PreviewRow[], key: string, at: number) {
     const run = ++statusRun.current;
     try {
@@ -130,6 +154,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
     setLoading(true);
     setLoaded(0);
     cancelRef.current = false;
+    // Junta as páginas num mapa (por bling_id) e as diferenças de estoque (por cartzy_id).
     const map = new Map<number, PreviewRow>();
     let finished = false;
     const pending = new Map<number, StockChange>();
@@ -146,6 +171,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
         setLoaded(map.size);
         if (!data.has_more) { finished = true; break; }
       }
+      // Lista completa é salva no navegador; se parou no meio (botão Parar ou limite de páginas), mostra mas não salva.
       const list = Array.from(map.values());
       if (!finished) {
         toast.message(`Carregamento interrompido: ${list.length} produtos (lista parcial, não foi salva).`);
@@ -169,6 +195,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
     }
   }
 
+  // Recebe: nada (usa stockPending). Mostra quantos foram atualizados e quantos pulados (estoque mudou desde a busca).
   // Grava no Cartzy o estoque do Bling, só depois da confirmação (em blocos de 200).
   async function applyStock() {
     setApplyingStock(true);
@@ -189,21 +216,25 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
     }
   }
 
+  // ===== Seção: Filtro, paginação e seleção =====
   // filtro instantâneo (em qualquer parte do nome ou do código), sem chamar o Bling
   const filtered = useMemo(() => {
     const words = norm(search).split(/\s+/).filter(Boolean);
     if (!words.length) return rows;
     return rows.filter((r) => { const t = `${norm(r.nome)} ${norm(r.codigo)}`; return words.every((w) => t.includes(w)); });
   }, [rows, search]);
+  // Paginação feita no navegador sobre a lista filtrada.
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, pages - 1);
   const pageRows = filtered.slice(safePage * pageSize, safePage * pageSize + pageSize);
   useEffect(() => { setPage(0); }, [search, pageSize]);
 
+  // Itens da página que ainda podem ser importados (não vinculados nem já importados agora).
   const importable = pageRows.filter((r) => r.status !== 'vinculado' && results[r.bling_id]?.status !== 'criado' && results[r.bling_id]?.status !== 'vinculado');
   const toggle = (id: number) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allSelected = importable.length > 0 && importable.every((r) => selected.has(r.bling_id));
 
+  /** Importa os produtos marcados em blocos de 8 (limite de 3 requisições/s do Bling), marcando como vinculado os que deram certo. */
   async function runImport() {
     const ids = rows.filter((r) => selected.has(r.bling_id) && r.status !== 'vinculado').map((r) => r.bling_id);
     if (!ids.length) return;
@@ -240,6 +271,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
     }
   }
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -253,6 +285,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Filtros: busca por nome/SKU, loja do Bling e tipo de venda no Cartzy */}
         <div className="grid gap-3 md:grid-cols-3">
           <div className="space-y-1">
             <Label htmlFor="imp_search">Filtrar por nome ou SKU</Label>
@@ -280,6 +313,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           </div>
         </div>
 
+        {/* Opções: só com estoque e incluir inativos */}
         <label className="flex items-center gap-2 text-sm cursor-pointer">
           <Checkbox checked={onlyStock} onCheckedChange={(v) => setOnlyStock(v === true)} aria-label="Só produtos com estoque no depósito" />
           Só produtos com estoque no depósito{depositName ? <> <strong>{depositName}</strong></> : null}
@@ -292,6 +326,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           <span className="text-xs text-muted-foreground">(por padrão só vêm os ativos; os inativos entram inativos no Cartzy)</span>
         </label>
 
+        {/* Botões: buscar no Bling, parar e importar selecionados */}
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => load()} disabled={loading || importing || !depositName} variant="outline">
             {loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Search className="h-4 w-4 mr-2" />}
@@ -306,6 +341,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           )}
         </div>
 
+        {/* Aviso de estoque diferente do Bling + confirmação para gravar */}
         {stockPending.length > 0 && !loading && (() => {
           const zeram = stockPending.filter((c) => c.para === 0).length;
           return (
@@ -334,6 +370,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           );
         })()}
 
+        {/* Data da lista salva no navegador */}
         {savedAt && !loading && (
           <p className="text-xs text-muted-foreground">
             Lista salva neste navegador em {new Date(savedAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · {rows.length} produtos{search ? ` (${filtered.length} no filtro)` : ''}. Clique em <b>Buscar de novo no Bling</b> para refazer a lista do zero.
@@ -347,6 +384,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           </Alert>
         )}
 
+        {/* Barra de progresso da importação */}
         {progress && (
           <div className="space-y-1">
             <div className="h-2 w-full rounded bg-muted overflow-hidden">
@@ -360,6 +398,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           <p className="p-4 text-center text-sm text-muted-foreground">Nenhum produto da lista combina com "{search}".</p>
         )}
 
+        {/* Lista de produtos da página atual */}
         {filtered.length > 0 && (
           <div className="rounded-lg border">
             <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -428,12 +467,14 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           </div>
         )}
 
+        {/* Foto ampliada (fica fixa na tela) */}
         {zoom && (
           <div className="pointer-events-none fixed z-[100] rounded-lg border bg-white p-1 shadow-xl" style={{ top: zoom.top, left: zoom.left, width: 300, height: 300 }}>
             <img src={zoom.src} alt="" className="h-full w-full object-contain" />
           </div>
         )}
 
+        {/* Paginação */}
         {filtered.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <label className="flex items-center gap-1.5">
@@ -450,6 +491,7 @@ export default function BlingProductsImportPanel({ tenantId, depositName, stores
           </div>
         )}
 
+        {/* Legenda dos status */}
         {rows.length > 0 && (
           <p className="text-xs text-muted-foreground">
             "Novo" cria o produto no Cartzy. "Vincular" liga um produto que já existe no Cartzy (mesmo código) ao do Bling, sem mudar nada nele. O código do Bling vai para o SKU ERP e o Cartzy cria o próprio código (C001, C002...).

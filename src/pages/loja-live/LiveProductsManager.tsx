@@ -1,3 +1,16 @@
+/**
+ * Aba "Produtos" da tela Loja da Live (./Index.tsx): escolhe quais produtos aparecem na vitrine da live.
+ * - Marcar/desmarcar e clicar em Salvar muda `products.sale_type` (BAZAR <-> AMBOS/BAZAR); variações entram/saem
+ *   uma a uma e o produto "pai" acompanha.
+ * - Filtros (Todos / Na live / Usados recentes / Fora da live), busca, paginação (25/50/100, lembrada no navegador).
+ * - No filtro "Na live" sem busca dá para trocar a posição na vitrine (RPC `set_live_position`).
+ * - Oferta relâmpago (tabela `live_flash_offers`, diálogo LiveFlashOfferDialog) e "Mostrando agora"
+ *   (tabela `live_shop_settings.showing_product_id`, só se a função estiver ligada em live_shop_settings.features).
+ * - Lápis abre a edição rápida do produto (LiveProductEditDialog).
+ * `onChanged` avisa a tela pai para atualizar o checklist "Pronta para a live?".
+ */
+
+// ===== Seção: Tipos, constantes e ajudantes =====
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -13,8 +26,10 @@ import { useLiveFeatures } from './useLiveFeatures';
 import { LiveProductEditDialog } from './LiveProductEditDialog';
 import { LiveFlashOfferDialog, type FlashTarget } from './LiveFlashOfferDialog';
 
+/** Oferta relâmpago que está no ar (com nome/código do produto). */
 type ActiveOffer = { id: string; product_id: number; flash_price: number; ends_at: string; product: { name: string; code: string | null } | null };
 
+/** Formata segundos como "HH:MM:SS" (contagem regressiva da oferta). */
 const hms = (s: number) => {
   const x = Math.max(0, s);
   return [Math.floor(x / 3600), Math.floor((x % 3600) / 60), x % 60].map((n) => String(n).padStart(2, '0')).join(':');
@@ -24,12 +39,16 @@ const hms = (s: number) => {
 // Marcar = vira AMBOS (continua no bazar); desmarcar = vira BAZAR (sai da live).
 // Produto com variações: cada variação (tamanho/cor) entra ou sai sozinha; o produto "pai" acompanha.
 const IN_LIVE = ['LIVE', 'AMBOS'];
+/** Opções de "Por página" na lista. */
 const PAGE_SIZES = [25, 50, 100];
+/** Máximo de ofertas relâmpago no ar ao mesmo tempo (o banco também limita). */
 const MAX_OFFERS = 2;
+/** Lê do navegador o "Por página" escolhido da última vez (padrão 50). */
 const readPageSize = () => {
   try { const n = Number(localStorage.getItem('live-products-page-size')); return PAGE_SIZES.includes(n) ? n : 50; } catch { return 50; }
 };
 
+/** Variação (filho) de um produto, como aparece na lista. */
 type Child = {
   id: number;
   code: string | null;
@@ -39,6 +58,7 @@ type Child = {
   inLive: boolean;      // estado salvo no banco
 };
 
+/** Produto (pai ou avulso) como aparece na lista, já com as variações e o estoque somado. */
 type Row = {
   id: number;
   code: string | null;
@@ -55,8 +75,11 @@ type Row = {
 // 'recent' = já estiveram na live e saíram, os últimos a sair primeiro (usa live_removed_at, gravado quando o produto sai da live)
 type Filter = 'all' | 'in' | 'out' | 'recent';
 
+/** Formata número como moeda brasileira (R$); nulo vira texto vazio. */
 const money = (v: number | null) => (v == null ? '' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 
+// ===== Seção: Componente =====
+/** Lista de produtos da Loja da Live. `onChanged` é chamado depois de salvar/editar/mudar posição. */
 export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   const { tenant } = useTenant();
   // "Mostrando agora": um produto em destaque por vez na vitrine (live_shop_settings.showing_product_id)
@@ -74,6 +97,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
         setShowing({ id, name: (p as any)?.name || `produto #${id}` });
       });
   }, [tenant?.id]);
+  /** Liga, troca ou remove o produto em destaque "Mostrando agora" (upsert em `live_shop_settings`). */
   async function setShowingProduct(next: { id: number; name: string } | null) {
     if (!tenant?.id) return;
     setShowingBusy(true);
@@ -86,6 +110,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     setShowing(next);
     toast({ title: next ? `Mostrando agora: ${next.name}` : 'Destaque removido da vitrine' });
   }
+  // Estado da lista: página, filtros, busca, linhas abertas e alterações pendentes
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
   const [inLiveCount, setInLiveCount] = useState<number | null>(null);
@@ -112,6 +137,8 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   const [endingOffer, setEndingOffer] = useState<string | null>(null);
 
+  // ===== Seção: Oferta relâmpago =====
+  /** Busca as ofertas relâmpago ativas e ainda no prazo (no máximo 2). */
   const loadOffer = useCallback(async () => {
     if (!tenant?.id) return;
     const { data } = await supabase
@@ -124,6 +151,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     setOffers(((data as any[]) || []).slice(0, MAX_OFFERS) as ActiveOffer[]);
   }, [tenant?.id]);
   useEffect(() => { loadOffer(); }, [loadOffer]);
+  // Relógio de 1 em 1 segundo para a contagem regressiva das ofertas
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -133,6 +161,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   const liveOffers = offers.filter((o) => offerLeft(o) > 0);
   useEffect(() => { if (offers.length !== liveOffers.length) setOffers(liveOffers); }, [offers, liveOffers]);
 
+  /** Encerra uma oferta antes do tempo (status 'cancelled'); o produto volta ao preço normal. */
   async function endOffer(offer: ActiveOffer) {
     setEndingOffer(offer.id);
     const { error } = await supabase.from('live_flash_offers' as any).update({ status: 'cancelled' } as any).eq('id', offer.id);
@@ -142,11 +171,14 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     toast({ title: 'Oferta encerrada', description: 'O produto voltou ao preço normal na vitrine.' });
   }
 
+  // ===== Seção: Carregar produtos =====
+  // Espera 300 ms depois da digitação para buscar e volta para a página 1
   useEffect(() => {
     const t = setTimeout(() => { setDebounced(search.trim()); setPage(0); }, 300);
     return () => clearTimeout(t);
   }, [search]);
 
+  /** Conta quantos produtos (pai/avulsos ativos) estão na live, para o selo "N na live". */
   const countInLive = useCallback(async () => {
     if (!tenant?.id) return;
     const { count } = await supabase
@@ -159,6 +191,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     setInLiveCount(count ?? 0);
   }, [tenant?.id]);
 
+  /** Carrega a página atual de produtos pai/avulsos com filtro, busca e ordenação; depois busca as variações deles. */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     setLoading(true);
@@ -170,6 +203,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
       .eq('is_active', true)
       .is('parent_product_id', null);
     if (q) query = query.or(`code.ilike.%${q}%,name.ilike.%${q}%`);
+    // Filtro por situação na live
     if (filter === 'in') query = query.in('sale_type', IN_LIVE);
     if (filter === 'out' || filter === 'recent') query = query.not('sale_type', 'in', `(${IN_LIVE.join(',')})`);
     if (filter === 'recent') query = query.not('live_removed_at', 'is', null);
@@ -182,12 +216,14 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     } else {
       query = query.order('code', { ascending: true });
     }
+    // Busca a página atual
     const { data, count, error } = await query.range(page * pageSize, page * pageSize + pageSize - 1);
     if (error) {
       setLoading(false);
       toast({ title: 'Erro ao carregar produtos', description: error.message, variant: 'destructive' });
       return;
     }
+    // Busca as variações (produtos filhos) dos produtos desta página
     const list = (data as any[]) || [];
     const ids = list.map((p) => p.id);
     const kids = new Map<number, Child[]>();
@@ -209,6 +245,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
         kids.set(c.parent_product_id, arr);
       }
     }
+    // Monta as linhas: estoque do pai = soma das variações; "na live" = alguma variação na live
     const mapped: Row[] = list.map((p) => {
       const children = kids.get(p.id) || [];
       return {
@@ -227,6 +264,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { countInLive(); }, [countInLive]);
 
+  // ===== Seção: Marcar / desmarcar (alterações pendentes, ainda não salvas) =====
   // estado "quer estar na live?" de uma variação ou de um produto sem variações
   const wantedLeaf = (id: number, saved: boolean) => (pending.has(id) ? pending.get(id)! : saved);
 
@@ -238,10 +276,12 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     return on === r.children.length ? true : 'indeterminate';
   }
 
+  /** Registra a vontade de uma folha (produto sem variação ou variação): se voltar ao estado salvo, sai da lista de pendentes. */
   function setLeaf(map: Map<number, boolean>, id: number, saved: boolean, value: boolean) {
     if (value === saved) map.delete(id); else map.set(id, value);
   }
 
+  /** Marca/desmarca o produto inteiro (todas as variações, se tiver). */
   function setRow(r: Row, value: boolean) {
     setPending((prev) => {
       const n = new Map(prev);
@@ -251,14 +291,17 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     });
   }
 
+  /** Marca/desmarca só uma variação. */
   function setChild(c: Child, value: boolean) {
     setPending((prev) => { const n = new Map(prev); setLeaf(n, c.id, c.inLive, value); return n; });
   }
 
+  /** Abre/fecha a lista de variações de um produto. */
   function toggleOpen(id: number) {
     setOpen((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   }
 
+  // Checkbox do cabeçalho: marca/desmarca todos os produtos da página
   const allOnPage = rows.length > 0 && rows.every((r) => rowState(r) === true);
   const someOnPage = rows.some((r) => rowState(r) !== false);
   function toggleAllOnPage(value: boolean) {
@@ -272,12 +315,15 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     });
   }
 
+  // Resumo do rodapé: quantos vão entrar e quantos vão sair
   const summary = useMemo(() => {
     let add = 0, remove = 0;
     pending.forEach((want) => { if (want) add++; else remove++; });
     return { add, remove };
   }, [pending]);
 
+  // ===== Seção: Salvar =====
+  /** Grava as alterações pendentes em `products.sale_type`, em lotes de 150 ids, e recarrega a lista. */
   async function save() {
     if (!tenant?.id || pending.size === 0) return;
     setSaving(true);
@@ -308,6 +354,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
       if (!anyOn && IN_LIVE.includes(p.sale_type || '')) parentOut.push(p.id);
     });
 
+    // Divide os ids em lotes de 150 para não estourar o tamanho da requisição
     const chunk = <T,>(a: T[]) => Array.from({ length: Math.ceil(a.length / 150) }, (_, i) => a.slice(i * 150, i * 150 + 150));
     try {
       for (const ids of chunk([...toLive, ...parentLive])) {
@@ -315,6 +362,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
         const a = await supabase.from('products').update({ sale_type: 'AMBOS' } as any).eq('tenant_id', tenant.id).in('id', ids).eq('sale_type', 'BAZAR');
         if (a.error) throw a.error;
       }
+      // Quem sai da live volta a ser só BAZAR
       for (const ids of chunk([...toOut, ...parentOut])) {
         const a = await supabase.from('products').update({ sale_type: 'BAZAR' } as any).eq('tenant_id', tenant.id).in('id', ids);
         if (a.error) throw a.error;
@@ -333,8 +381,10 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
     }
   }
 
+  // ===== Seção: Paginação e posição na vitrine =====
   const pages = Math.max(1, Math.ceil(total / pageSize));
 
+  /** Troca o "Por página", volta à página 1 e lembra a escolha no navegador. */
   function changePageSize(n: number) {
     setPageSize(n);
     setPage(0);
@@ -344,6 +394,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   // só dá para numerar com o filtro "Na live" e sem busca: aí a posição na tela é a posição real na vitrine
   const canOrder = filter === 'in' && !debounced;
 
+  /** Ao sair do campo "Nº": move o produto para a posição digitada na vitrine (RPC set_live_position) e recarrega. */
   async function movePosition(r: Row, rank: number) {
     const raw = posDraft.get(r.id);
     setPosDraft((prev) => { const n = new Map(prev); n.delete(r.id); return n; });
@@ -360,13 +411,16 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
   }
   const dirty = pending.size > 0;
 
+  // Handlers estáveis (useCallback) para os diálogos de editar produto e de oferta
   const handleEditOpenChange = useCallback((o: boolean) => { if (!o) setEditingId(null); }, []);
   const handleEditSaved = useCallback(() => { load(); onChanged?.(); }, [load, onChanged]);
   const handleOfferOpenChange = useCallback((o: boolean) => { if (!o) setOfferTarget(null); }, []);
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-3">
       <Card className="p-4 space-y-3">
+        {/* Título, explicação e selo "N na live" */}
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h3 className="font-semibold">Produtos da live</h3>
@@ -377,6 +431,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
           {inLiveCount !== null && <Badge variant="secondary">{inLiveCount} na live</Badge>}
         </div>
 
+        {/* Faixa "Mostrando agora" (produto em destaque na vitrine) */}
         {showingOn && showing && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
             <span className="flex items-center gap-1.5"><MonitorPlay className="h-4 w-4" />Mostrando agora na vitrine: <b>{showing.name}</b></span>
@@ -384,6 +439,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
           </div>
         )}
 
+        {/* Faixas das ofertas relâmpago no ar, com contagem regressiva */}
         {liveOffers.map((offer) => (
           <div key={offer.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
             <span className="flex items-center gap-1.5">
@@ -394,6 +450,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
           </div>
         ))}
 
+        {/* Busca e filtros */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[220px]">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -421,6 +478,8 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
           </div>
         </div>
 
+        {/* Tabela de produtos */}
+        {/* Cabeçalho da tabela (checkbox marca todos da página) */}
         <div className="rounded-lg border">
           <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             <Checkbox
@@ -456,6 +515,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
                 const noStock = (r.stock ?? 0) <= 0;
                 return (
                   <li key={r.id} className={changed ? 'bg-amber-50 dark:bg-amber-950/20' : ''}>
+                    {/* Linha do produto: posição, checkbox, foto, nome, estoque, preços, situação e botões */}
                     <div className="flex items-center gap-3 px-3 py-2">
                       {canOrder && (
                         <Input
@@ -504,6 +564,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
                         {st === 'indeterminate' && <Badge className="bg-amber-500 hover:bg-amber-500">Parcial</Badge>}
                         {st === false && <Badge variant="outline">Fora</Badge>}
                       </span>
+                      {/* Botão oferta relâmpago (só produto na live e com estoque; máx. 2 ofertas e 1 por produto) */}
                       <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0" aria-label={`Oferta relâmpago de ${r.code || r.name}`}
                         title={r.inLive && (r.stock ?? 0) > 0 ? 'Oferta relâmpago' : 'Coloque o produto na live (e com estoque) para fazer oferta relâmpago'}
                         disabled={!r.inLive || (r.stock ?? 0) <= 0}
@@ -514,6 +575,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
                         }}>
                         <Zap className={`h-4 w-4 ${liveOffers.some((o) => o.product_id === r.id) ? 'text-red-600' : ''}`} />
                       </Button>
+                      {/* Botão "Mostrar agora" (só se a função estiver ligada) */}
                       {showingOn && (
                         <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0"
                           aria-label={showing?.id === r.id ? `Parar de mostrar ${r.code || r.name}` : `Mostrar agora ${r.code || r.name}`}
@@ -528,6 +590,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
                       </Button>
                     </div>
 
+                    {/* Variações do produto (abre na setinha) */}
                     {hasKids && isOpen && (
                       <ul className="border-t bg-muted/20 py-1 pl-14 pr-3">
                         {r.children.map((c) => {
@@ -561,6 +624,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
           )}
         </div>
 
+        {/* Rodapé: total, "Por página" e paginação */}
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>{total} produto(s){debounced ? ' encontrados' : ''}</span>
           <label className="flex items-center gap-1.5">
@@ -582,6 +646,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
         </div>
       </Card>
 
+      {/* Diálogos de oferta relâmpago e de edição de produto */}
       <LiveFlashOfferDialog
         target={offerTarget}
         open={offerTarget !== null}
@@ -596,6 +661,7 @@ export function LiveProductsManager({ onChanged }: { onChanged?: () => void }) {
         onSaved={handleEditSaved}
       />
 
+      {/* Barra fixa com resumo das alterações + Descartar / Salvar */}
       <div className="sticky bottom-0 -mx-1 flex items-center justify-end gap-2 border-t bg-background/95 px-1 py-3 backdrop-blur">
         {dirty && (
           <span className="mr-auto text-xs text-amber-700">

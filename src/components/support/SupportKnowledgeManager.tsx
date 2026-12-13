@@ -1,3 +1,10 @@
+/**
+ * Tela "Suporte IA" da loja (usada em pages/suporte-ia/Index.tsx), com duas abas:
+ * - Base de Conhecimento: cadastrar, editar e excluir FAQs/documentos (texto e/ou arquivo) que o assistente virtual usa.
+ * - Configurações: liga/desliga o assistente, telefone do suporte humano, tentativas antes de escalar e mensagens.
+ * Banco: tabelas `knowledge_base` e `support_settings` (filtradas por tenant_id da loja atual, via useTenant).
+ * Arquivos: enviados pelo componente KnowledgeFileUpload (Storage `knowledge-files`).
+ */
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, Edit, Save, BookOpen, Settings, FileText, Image, Video, FileAudio, ExternalLink } from 'lucide-react';
@@ -17,6 +24,8 @@ import { toast } from 'sonner';
 import { KnowledgeFileUpload } from './KnowledgeFileUpload';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/use-mobile';
+// ===== Seção: Tipos e constantes =====
+/** Um item da base de conhecimento (tabela `knowledge_base`). */
 interface KnowledgeItem {
   id: string;
   title: string;
@@ -31,6 +40,7 @@ interface KnowledgeItem {
   file_size?: number;
 }
 
+/** Configurações do assistente (tabela `support_settings`, uma por loja). */
 interface SupportSettings {
   id?: string;
   human_support_phone: string;
@@ -40,6 +50,7 @@ interface SupportSettings {
   is_active: boolean;
 }
 
+/** Dados do arquivo devolvidos pelo KnowledgeFileUpload. */
 interface FileData {
   file_url: string;
   file_name: string;
@@ -47,6 +58,7 @@ interface FileData {
   file_size: number;
 }
 
+/** Ícone e cor mostrados para cada tipo de arquivo na lista. */
 const FILE_TYPE_ICONS = {
   text: FileText,
   document: FileText,
@@ -63,6 +75,7 @@ const FILE_TYPE_COLORS = {
   audio: 'text-orange-500',
 };
 
+/** Componente da tela de Suporte IA. */
 export function SupportKnowledgeManager() {
   const { tenant } = useTenant();
   const queryClient = useQueryClient();
@@ -85,6 +98,7 @@ export function SupportKnowledgeManager() {
     tags: ''
   });
 
+  // ===== Seção: Leitura e gravação no banco =====
   // Fetch knowledge base
   const { data: knowledgeBase, isLoading } = useQuery({
     queryKey: ['knowledge-base', tenant?.id],
@@ -111,6 +125,7 @@ export function SupportKnowledgeManager() {
         .select('*')
         .eq('tenant_id', tenant.id)
         .single();
+      // PGRST116 = nenhuma linha encontrada (loja ainda sem configuração): não é erro
       if (error && error.code !== 'PGRST116') throw error;
       return data as SupportSettings | null;
     },
@@ -172,6 +187,7 @@ export function SupportKnowledgeManager() {
   // Save settings
   const settingsMutation = useMutation({
     mutationFn: async (data: SupportSettings) => {
+      // Já existe configuração: atualiza; senão cria para a loja
       if (settings?.id) {
         const { error } = await supabase.from('support_settings').update(data).eq('id', settings.id);
         if (error) throw error;
@@ -192,6 +208,8 @@ export function SupportKnowledgeManager() {
     }
   });
 
+  // ===== Seção: Formulário do item =====
+  /** Limpa o formulário do item. */
   const resetForm = () => {
     setFormData({ 
       title: '', 
@@ -205,6 +223,7 @@ export function SupportKnowledgeManager() {
     });
   };
 
+  /** Guarda no formulário os dados do arquivo recém-enviado. */
   const handleFileUpload = (fileData: FileData) => {
     setFormData(prev => ({
       ...prev,
@@ -215,6 +234,7 @@ export function SupportKnowledgeManager() {
     }));
   };
 
+  /** Tira o arquivo do formulário (não apaga do Storage). */
   const handleRemoveFile = () => {
     setFormData(prev => ({
       ...prev,
@@ -225,6 +245,7 @@ export function SupportKnowledgeManager() {
     }));
   };
 
+  /** Salva o item: tags viram lista (separadas por vírgula); edita se houver item em edição, senão cria (ativo). */
   const handleSubmit = () => {
     const tags = formData.tags.split(',').map(t => t.trim()).filter(Boolean);
     
@@ -255,6 +276,7 @@ export function SupportKnowledgeManager() {
     }
   };
 
+  /** Abre o diálogo já preenchido com o item escolhido. */
   const startEditing = (item: KnowledgeItem) => {
     setEditingItem(item);
     setFormData({
@@ -270,6 +292,7 @@ export function SupportKnowledgeManager() {
     setIsAddDialogOpen(true);
   };
 
+  // ===== Seção: Formulário de configurações =====
   const [settingsForm, setSettingsForm] = useState<SupportSettings>({
     human_support_phone: settings?.human_support_phone || '',
     max_attempts_before_escalation: settings?.max_attempts_before_escalation || 3,
@@ -278,6 +301,7 @@ export function SupportKnowledgeManager() {
     is_active: settings?.is_active ?? true
   });
 
+  // ATENÇÃO: este setState roda durante a renderização e só copia as configurações salvas se o formulário ainda estiver sem telefone (se o telefone salvo for vazio, o formulário nunca recebe os dados do banco).
   // Update settings form when data loads
   if (settings && !settingsForm.human_support_phone && settings.human_support_phone) {
     setSettingsForm({
@@ -289,6 +313,7 @@ export function SupportKnowledgeManager() {
     });
   }
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-4 md:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -310,6 +335,7 @@ export function SupportKnowledgeManager() {
           </TabsTrigger>
         </TabsList>
 
+        {/* Aba Base de Conhecimento: botão/diálogo de adicionar e lista de itens */}
         <TabsContent value="knowledge" className="space-y-4 mt-4">
           <div className="flex justify-end">
             <Dialog open={isAddDialogOpen} onOpenChange={(open) => {
@@ -334,6 +360,7 @@ export function SupportKnowledgeManager() {
                     <DialogHeader className={cn(isMobile && "sticky top-0 bg-background pb-4 border-b")}>
                       <DialogTitle>{editingItem ? 'Editar Item' : 'Adicionar à Base de Conhecimento'}</DialogTitle>
                     </DialogHeader>
+                  {/* Campos do item: título, categoria, conteúdo, tags e arquivo */}
                   <div>
                     <Label>Título</Label>
                     <Input
@@ -387,6 +414,7 @@ export function SupportKnowledgeManager() {
                     )}
                   </div>
 
+                    {/* Botões Cancelar / Salvar (precisa de título e de conteúdo ou arquivo) */}
                     <div className={cn(
                       "flex gap-2 pt-4",
                       isMobile ? "flex-col sticky bottom-0 bg-background pb-4 border-t mt-4" : "justify-end"
@@ -413,6 +441,7 @@ export function SupportKnowledgeManager() {
             </Dialog>
           </div>
 
+          {/* Lista: carregando, vazia ou cartões dos itens */}
           {isLoading ? (
             <div className="text-center py-8 text-muted-foreground">Carregando...</div>
           ) : knowledgeBase?.length === 0 ? (
@@ -461,6 +490,7 @@ export function SupportKnowledgeManager() {
                             </CardDescription>
                           </div>
                         </div>
+                        {/* Ações do item: abrir arquivo, editar e excluir (exclui sem pedir confirmação) */}
                         <div className="flex gap-1 shrink-0 self-end sm:self-start">
                           {item.file_url && (
                             <Button 
@@ -528,6 +558,7 @@ export function SupportKnowledgeManager() {
           )}
         </TabsContent>
 
+        {/* Aba Configurações do assistente */}
         <TabsContent value="settings" className="space-y-4 mt-4">
           <Card>
             <CardHeader className="p-4 md:p-6">

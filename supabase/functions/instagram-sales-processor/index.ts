@@ -11,10 +11,16 @@
 // Só age em empresas com tenants.menu_flags.instagram_vendas = true.
 // deno-lint-ignore-file no-explicit-any
 
+// Também há a action "send_media" {tenant_id, media_id} (usuário logado): manda agora o link de todas as sacolas abertas de um post/live.
+// Tabelas: tenants (liberação e slug), instagram_sales_settings (prazo, reserva e texto), instagram_sale_bags (sacolas),
+// cart_items, carts, orders, customers (telefone/nome pelo @ do Instagram), instagram_live_comments, instagram_live_sessions,
+// instagram_waitlist (fila de espera), instagram_dm_log e integration_instagram. Envio: zapi-send-message (WhatsApp)
+// ou Direct do Instagram quando a cliente não tem telefone cadastrado. Estoque devolvido pela função do banco release_product_stock.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { authorizeTenantCaller, guardResponse } from '../_shared/auth-guard.ts';
 import { DEFAULT_SETTINGS, renderPaymentLinkMessage } from '../_shared/instagram-sales.ts';
 
+// Cabeçalhos CORS e atalho para responder JSON.
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -22,10 +28,13 @@ const corsHeaders = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
+// Endereço do projeto, chave de serviço e quantas sacolas processar por rodada
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const BATCH = 40;
 
+// ===== Seção: Ajudantes (dados da loja e da cliente) =====
+/** Dados da loja (liberação do módulo, slug e configurações de vendas), guardados em memória durante a execução. */
 async function tenantInfo(supabase: any, cache: Map<string, any>, tenantId: string) {
   if (cache.has(tenantId)) return cache.get(tenantId);
   const [{ data: t }, { data: s }] = await Promise.all([
@@ -41,6 +50,7 @@ async function tenantInfo(supabase: any, cache: Map<string, any>, tenantId: stri
   return info;
 }
 
+/** Acha o telefone e o nome da cliente: o telefone da sacola ou, se não houver, o cadastro pelo @ do Instagram. */
 async function resolvePhone(supabase: any, bag: any): Promise<{ phone: string | null; name: string | null }> {
   if (bag.customer_phone) {
     const { data } = await supabase.from('customers').select('name').eq('tenant_id', bag.tenant_id).eq('phone', bag.customer_phone).maybeSingle();
@@ -59,6 +69,7 @@ async function resolvePhone(supabase: any, bag: any): Promise<{ phone: string | 
   return { phone, name: data?.name || null };
 }
 
+// ===== Seção: Envio do link de pagamento =====
 /** Manda o link pelo Direct: resposta privada ao último comentário (vale 7 dias) ou mensagem direta (resposta de story / janela de 24h). */
 async function sendLinkByDirect(supabase: any, bag: any, message: string, linkUrl?: string): Promise<{ success: boolean; error?: string; channel?: string }> {
   const { data: integ } = await supabase
@@ -70,6 +81,7 @@ async function sendLinkByDirect(supabase: any, bag: any, message: string, linkUr
   const token = integ?.page_access_token || integ?.access_token;
   if (!token) return { success: false, error: 'Instagram sem token' };
   const base = integ?.page_access_token ? 'https://graph.facebook.com/v19.0' : 'https://graph.instagram.com/v21.0';
+  // Envia uma mensagem pelo Direct para o destinatário dado
   const send = async (recipient: Record<string, string>, msg: Record<string, unknown>) => {
     const r = await fetch(`${base}/me/messages?access_token=${encodeURIComponent(token)}`, {
       method: 'POST',
@@ -94,6 +106,7 @@ async function sendLinkByDirect(supabase: any, bag: any, message: string, linkUr
     return await send(recipient, { text: message });
   };
 
+  // Último comentário da cliente (para usar a resposta privada a esse comentário)
   const { data: last } = await supabase
     .from('instagram_live_comments')
     .select('comment_id')
@@ -113,6 +126,7 @@ async function sendLinkByDirect(supabase: any, bag: any, message: string, linkUr
     const direct = await post({ id: String(bag.instagram_user_id) });
     result = direct.success ? { ...direct, channel: 'direct' } : { success: false, error: `${result.error} / ${direct.error}` };
   }
+  // Registra a tentativa em instagram_dm_log
   try {
     await supabase.from('instagram_dm_log').insert({
       tenant_id: bag.tenant_id,
@@ -136,12 +150,14 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, pre
   if (!info.enabled) return bag.status;
   const now = new Date();
 
+  // Sacola vazia: cancela
   const { data: items } = await supabase.from('cart_items').select('qty, product_name, unit_price').eq('cart_id', bag.cart_id);
   if (!items || items.length === 0) {
     await supabase.from('instagram_sale_bags').update({ status: 'cancelled', last_error: 'sacola vazia', updated_at: now.toISOString() }).eq('id', bag.id);
     return 'cancelled';
   }
 
+  // Monta a mensagem com itens, total, link do checkout da loja e tempo de reserva
   const { phone, name } = await resolvePhone(supabase, bag);
   const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
   const checkoutUrl = `https://app.cartzy.com.br/t/${info.slug}/checkout`;
@@ -178,6 +194,7 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, pre
     return 'link_sent';
   }
 
+  // Tem telefone: manda pelo WhatsApp; se falhar, tenta de novo em 5 minutos
   const res = await fetch(`${SUPABASE_URL}/functions/v1/zapi-send-message`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}` },
@@ -208,6 +225,7 @@ async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, pre
   return 'link_sent';
 }
 
+// ===== Seção: Reserva vencida =====
 /** Reserva vencida sem pagamento: devolve o estoque e cancela o pedido. */
 async function expireBag(supabase: any, bag: any) {
   const now = new Date().toISOString();
@@ -227,6 +245,7 @@ async function expireBag(supabase: any, bag: any) {
     .select('id');
   if (!claimed || claimed.length === 0) return;
 
+  // Devolve o estoque de cada item e libera a fila de espera do produto
   const { data: items } = await supabase.from('cart_items').select('product_id, qty').eq('cart_id', bag.cart_id);
   for (const it of items || []) {
     if (!it.product_id) continue;
@@ -244,6 +263,7 @@ async function expireBag(supabase: any, bag: any) {
       await supabase.from('instagram_waitlist').update({ status: 'available' }).in('id', next.map((n: any) => n.id));
     }
   }
+  // Cancela o pedido (se não pago) e fecha o carrinho
   if (bag.order_id) {
     await supabase.from('orders').update({ is_cancelled: true }).eq('id', bag.order_id).eq('is_paid', false);
   }
@@ -252,6 +272,8 @@ async function expireBag(supabase: any, bag: any) {
   }
 }
 
+// ===== Seção: Rodada do cron (tick) =====
+/** Rodada do cron: manda links vencidos, marca sacolas pagas e libera reservas vencidas. Devolve as contagens. */
 async function tick(supabase: any) {
   const cache = new Map<string, any>();
   const nowIso = new Date().toISOString();
@@ -304,6 +326,7 @@ async function tick(supabase: any) {
   return out;
 }
 
+// ===== Seção: Entrada da função (escolhe a ação) =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -313,10 +336,12 @@ Deno.serve(async (req) => {
   const action = body?.action || 'tick';
 
   try {
+    // "tick" não exige login (é o cron e não devolve dados sensíveis)
     if (action === 'tick') {
       return json({ ok: true, ...(await tick(supabase)) });
     }
 
+    // As demais ações exigem usuário da loja e o módulo liberado
     const tenantId = String(body?.tenant_id || '');
     if (!tenantId) return json({ error: 'tenant_id obrigatório' }, 400);
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
@@ -326,6 +351,7 @@ Deno.serve(async (req) => {
     const info = await tenantInfo(supabase, cache, tenantId);
     if (!info.enabled) return json({ error: 'Vendas pelo Instagram não está liberado para esta empresa' }, 403);
 
+    // Encerra a live e manda o link de todas as sacolas dela
     if (action === 'end_live') {
       const sessionId = String(body?.session_id || '');
       const { data: session } = await supabase
@@ -408,6 +434,7 @@ Deno.serve(async (req) => {
       return json({ ok: true, ...result });
     }
 
+    // Galeria de posts/reels/stories da conta conectada (para escolher de onde vender)
     if (action === 'list_media') {
       // Galeria: últimos posts/reels da conta conectada (5 por página, "ver mais" usa o cursor `after`).
       const { data: integ } = await supabase
@@ -484,6 +511,7 @@ Deno.serve(async (req) => {
       return json({ ok: true, username: integ?.instagram_username || null, items, next });
     }
 
+    // Manda agora o link de uma sacola específica
     if (action === 'send_now') {
       const { data: bag } = await supabase
         .from('instagram_sale_bags')

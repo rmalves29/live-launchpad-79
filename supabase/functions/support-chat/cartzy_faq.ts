@@ -1,6 +1,8 @@
 // Base geral do Cartzy para o chat de suporte (vale para todas as empresas).
 // Respostas ditadas e aprovadas pelo Rafael (nov/2026). A mesma base alimenta o
 // agente de prospecção (Harvey, skills/atendente_base.md). Ao mudar uma, mude a outra.
+// Usado por support-chat/index.ts: o texto vai no início da "base de conhecimento" passada para a IA.
+/** Texto da base geral de perguntas e respostas do Cartzy (em Markdown). */
 export const CARTZY_FAQ = `## Cartzy — Perguntas frequentes (base geral)
 
 ### Conta e contratação

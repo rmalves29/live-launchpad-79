@@ -1,3 +1,20 @@
+/**
+ * Checkout público da loja (rota /t/:slug/checkout). Componente padrão exportado: PublicCheckout.
+ * Quem usa: a cliente final, sem login, pelo link da loja.
+ * O que faz:
+ * 1) Carrega a loja pelo slug da URL (view tenants_public).
+ * 2) A cliente busca os pedidos em aberto pelo telefone ou pelo @ do Instagram/TikTok (edge function public-checkout-orders).
+ * 3) Marca os pedidos, preenche dados e endereço, escolhe o frete, a forma de pagamento e aplica cupom ou presente.
+ * 4) Paga: a edge function create-payment gera a cobrança no gateway da PRÓPRIA loja (InfinitePay > Pagar.me > Mercado Pago)
+ *    e a tela redireciona para o link. A confirmação do pagamento vem só pelos webhooks, nunca por esta tela.
+ * Também mostra o histórico de pedidos pagos e pede permissão de notificações (push) do navegador.
+ * Totais: a conta local usa o mesmo arquivo da cobrança (supabase/functions/_shared/order-totals.ts) e o total final
+ * mostrado vem do servidor (edge function checkout-resumo).
+ * Tabelas lidas direto: tenants_public, gifts, product_promotions, app_settings, integration_pagarme, integration_mp,
+ * integration_infinitepay, tenant_shipping_defaults, coupons e customers.
+ * Frete: ViaCEP para o endereço, fretes cadastrados pela loja e as edge functions das integrações de frete ativas.
+ * Partes da tela ficam em src/components/checkout (busca, seleção, frete, pagamento, resumo e histórico).
+ */
 import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
@@ -33,6 +50,8 @@ import { isPickupAwaitingPayment, type Order } from '@/components/checkout/tipos
 import { computeOrderTotals, round2 } from '../../../supabase/functions/_shared/order-totals.ts';
 
 
+// ===== Seção: Tipos e funções de apoio =====
+/** Dados públicos da loja usados na tela (nome, slug, logo e cor). */
 interface Tenant {
   id: string;
   name: string;
@@ -42,6 +61,7 @@ interface Tenant {
   phone: string | null;
 }
 
+/** Lê a mensagem de erro real que a edge function devolveu (texto, JSON ou fluxo de dados); se não achar, usa uma mensagem padrão. */
 async function getEdgeFunctionErrorMessage(err: any): Promise<string> {
   // Supabase FunctionsError geralmente vem com `context` contendo status + body.
   // Em alguns ambientes o `body` pode vir como ReadableStream, então precisamos consumi-lo.
@@ -88,6 +108,7 @@ async function getEdgeFunctionErrorMessage(err: any): Promise<string> {
   return err?.message || 'Não foi possível processar o pagamento.';
 }
 
+/** Junta vários pedaços de bytes em um só (usado para ler o corpo do erro em fluxo). */
 function concatUint8(chunks: Uint8Array[]): Uint8Array {
   const total = chunks.reduce((sum, c) => sum + c.length, 0);
   const out = new Uint8Array(total);
@@ -99,8 +120,11 @@ function concatUint8(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+// ===== Seção: Componente da tela =====
+/** Tela do checkout público. Tudo é filtrado pela loja do slug; não há login. */
 const PublicCheckout = () => {
   const { slug: rawSlug } = useParams<{ slug: string }>();
+  // Limpa o slug da URL: decodifica, tira caracteres invisíveis e espaços e deixa em minúsculas.
   const slug = (() => {
     if (!rawSlug) return rawSlug;
     try { return decodeURIComponent(rawSlug).replace(/[\u200B-\u200D\uFEFF\u2060\u00AD]/g, '').trim().toLowerCase(); }
@@ -108,10 +132,12 @@ const PublicCheckout = () => {
   })();
   const { toast } = useToast();
   
+  // Estados da loja (dados, carregando e erro).
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [loadingTenant, setLoadingTenant] = useState(true);
   const [tenantError, setTenantError] = useState<string | null>(null);
   
+  // Estados da busca de pedidos e do contato digitado (no modo @, telefone e Instagram vêm do formulário).
   const [phone, setPhone] = useState('');
   // Como a cliente buscou os pedidos: telefone, @ do Instagram ou @ do TikTok
   const [lookupType, setLookupType] = useState<CheckoutLookupType>('phone');
@@ -121,6 +147,7 @@ const PublicCheckout = () => {
   const [contactPhone, setContactPhone] = useState('');
   const [contactInstagram, setContactInstagram] = useState('');
   const byHandle = searchedBy !== 'phone';
+  // Janela de permissão de notificações (push) do navegador.
   const [pushDialogOpen, setPushDialogOpen] = useState(false);
   const pushAutoAskedRef = useRef(false);
 
@@ -150,8 +177,10 @@ const PublicCheckout = () => {
       }
     })();
   }, [tenant]);
+  // Para qual telefone ou @ o pedido de notificações já foi aberto nesta visita.
   const [pushAskedFor, setPushAskedFor] = useState<string | null>(null);
   const [historyPhone, setHistoryPhone] = useState('');
+  // Pedidos em aberto encontrados, seleção, pedidos expandidos, etapa de pagamento e erro de CPF.
   const [orders, setOrders] = useState<Order[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [searched, setSearched] = useState(false);
@@ -166,6 +195,7 @@ const PublicCheckout = () => {
   const [selectedHistoryOrder, setSelectedHistoryOrder] = useState<Order | null>(null);
   const [historySearched, setHistorySearched] = useState(false);
   
+  // Dados da cliente preenchidos no formulário (nome, e-mail, CPF e endereço).
   const [customerData, setCustomerData] = useState({
     name: '',
     email: '',
@@ -201,6 +231,7 @@ const PublicCheckout = () => {
     selectedShippingOption?.company === 'Retirada' ||
     looksLikePickup(selectedShippingOption?.name);
   const showPayOnPickup = payOnPickupEnabled && !!isPickupShipping;
+  // Desconto do Pix (percentual da integração de pagamento ativa), qual gateway está ativo e quais formas a loja aceita.
   const [pixDiscountPercent, setPixDiscountPercent] = useState<number | null>(null);
   const [pixDiscountLoading, setPixDiscountLoading] = useState(true);
   const [pixDiscountValue, setPixDiscountValue] = useState(0);
@@ -238,6 +269,7 @@ const PublicCheckout = () => {
   }, [paymentMethod, showPayOnPickup, acceptPix]);
 
   // Carregar tenant pelo slug
+  // Lê a loja pela view pública tenants_public (só loja ativa), incluindo se ela aceita "pagar na retirada".
   useEffect(() => {
     const loadTenant = async () => {
       if (!slug) {
@@ -282,6 +314,7 @@ const PublicCheckout = () => {
   }, [slug]);
 
   // Carregar brindes ativos filtrados pelo tenant
+  // Tabela gifts: presentes ativos da loja (os do canal "live" ficam de fora), do menor valor mínimo para o maior.
   useEffect(() => {
     const loadActiveGifts = async () => {
       if (!tenant?.id) return;
@@ -305,6 +338,7 @@ const PublicCheckout = () => {
   }, [tenant?.id]);
 
   // Carregar promoções BOGO ativas (Compre X Ganhe Y) por categoria
+  // Tabela product_promotions: mantém só as promoções ativas que estão dentro do período de início e fim.
   useEffect(() => {
     const loadActivePromotions = async () => {
       if (!tenant?.id) { setActivePromotions([]); return; }
@@ -329,6 +363,7 @@ const PublicCheckout = () => {
   }, [tenant?.id]);
 
   // Carregar handling days
+  // Dias para postagem vêm de app_settings (configuração geral do sistema); se não houver, fica 3.
   useEffect(() => {
     const loadHandlingDays = async () => {
       try {
@@ -351,6 +386,7 @@ const PublicCheckout = () => {
   // - Lê primeiro do sessionStorage (cache 10min) para resposta instantânea
   // - Em paralelo, revalida no backend (4 integrações de uma vez via Promise.all)
   // - Bloqueia o botão "Continuar" enquanto não houver valor confiável
+  // ATENÇÃO: o comentário acima fala em 4 integrações, mas o código consulta 3 (Pagar.me, Mercado Pago e InfinitePay).
   useEffect(() => {
     if (!tenant?.id) return;
 
@@ -423,8 +459,10 @@ const PublicCheckout = () => {
   }, [tenant?.id]);
 
   // Calcular brinde elegível quando pedidos selecionados mudam
+  // Pedidos que a cliente marcou para pagar.
   const selectedOrders = orders.filter(o => selectedOrderIds.includes(o.id));
   
+  // Escolhe o maior presente cujo valor mínimo foi atingido; se nenhum, mostra a barra de progresso para o próximo.
   useEffect(() => {
     if (activeGifts.length === 0 || selectedOrders.length === 0) return;
 
@@ -521,6 +559,11 @@ const PublicCheckout = () => {
     }
   }, [hasPaidOrderWithinPeriod, mergeableOrders, orderMergeDays]);
 
+  // ===== Seção: Frete =====
+  /**
+   * Texto do prazo de entrega: soma os dias para postagem ao prazo da transportadora.
+   * Não mexe no texto de Frete Barato com data prevista, de Retirada e dos fretes cadastrados pela loja.
+   */
   const formatDeliveryTime = (originalTime: string, companyName: string, optionId?: string) => {
     if (companyName === 'Frete Barato' && originalTime.startsWith('Entrega prevista')) return originalTime;
     if (companyName === 'Retirada') return originalTime;
@@ -533,6 +576,11 @@ const PublicCheckout = () => {
     return `${handlingDays} dias para postagem + ${originalTime}`;
   };
 
+  /**
+   * Filtra as opções que a transportadora devolveu conforme a integração ativa:
+   * Frete Barato e Melhor Envio mostram todas; Correios, Manda Bem e SuperFrete só os serviços delas;
+   * serviços da Mandaê só aparecem quando a integração ativa é a Mandaê.
+   */
   const filterShippingOptions = (options: any[], activeProvider: ShippingProvider) => {
     const normalizeText = (value: unknown) =>
       String(value || '')
@@ -606,6 +654,11 @@ const PublicCheckout = () => {
     });
   };
 
+  /**
+   * Calcula o frete para o CEP: busca o endereço no ViaCEP (e preenche rua, bairro, cidade e estado),
+   * carrega os fretes cadastrados pela loja e consulta em paralelo as integrações de frete ativas (até 2)
+   * com um pacote único. No fim junta: opção de juntar pedidos, transportadoras e fretes da loja.
+   */
   const calculateShipping = async (cep: string, ordersToCalc: Order[]) => {
     if (!cep || ordersToCalc.length === 0 || !tenant) return;
     if (cep.replace(/[^0-9]/g, '').length !== 8) return;
@@ -686,6 +739,7 @@ const PublicCheckout = () => {
         quantity: 1
       }];
 
+      // Com 2 integrações, os ids levam o nome do provedor; os dias extras de entrega da loja são carregados em paralelo.
       const multiProvider = activeIntegrations.length > 1;
       const extraDaysP = loadExtraDeliveryDays(tenant.id);
 
@@ -754,6 +808,7 @@ const PublicCheckout = () => {
         }
       };
 
+      // Consulta todas as integrações juntas; com mais de uma, ordena do frete mais barato para o mais caro.
       const results = await Promise.all(activeIntegrations.map(quoteIntegration));
       let carrierOptions = results.flatMap(r => r.options);
       if (multiProvider) {
@@ -787,6 +842,7 @@ const PublicCheckout = () => {
     }
   };
 
+  /** Guarda o frete escolhido e um resumo dele (nome, empresa, preço e prazo). */
   const handleShippingChange = (shippingId: string) => {
     setSelectedShipping(shippingId);
     // Buscar a opção selecionada das opções disponíveis
@@ -802,6 +858,12 @@ const PublicCheckout = () => {
     }
   };
 
+  // ===== Seção: Cupom e presente =====
+  /**
+   * Aplica o código digitado. Primeiro procura cupom de desconto da loja (fora do canal live): confere datas,
+   * limite de uso, valor e peças mínimas e calcula o desconto só sobre os produtos dos pedidos criados no período.
+   * Se não for cupom, procura presente pelo nome e confere o valor mínimo (presente não dá desconto em dinheiro).
+   */
   const applyCouponToOrders = async (ordersToApply: Order[]) => {
     if (!couponCode.trim()) {
       toast({ title: 'Erro', description: 'Digite um código de cupom ou brinde', variant: 'destructive' });
@@ -896,6 +958,7 @@ const PublicCheckout = () => {
           }
         }
 
+        // Desconto conforme o tipo do cupom: progressivo (faixa de valor), porcentagem ou valor fixo (no máximo o total dos produtos).
         let discount = 0;
 
         if (coupon.discount_type === 'progressive') {
@@ -981,6 +1044,7 @@ const PublicCheckout = () => {
     }
   };
 
+  /** Tira o cupom ou presente aplicado e zera o desconto. */
   const removeCoupon = () => {
     setAppliedCoupon(null);
     setCouponDiscount(0);
@@ -988,6 +1052,7 @@ const PublicCheckout = () => {
     toast({ title: 'Cupom Removido', description: 'O cupom foi removido do pedido' });
   };
 
+  /** Confere se o CPF é válido: 11 dígitos, não todos iguais e os dois dígitos verificadores certos. */
   const isValidCPF = (cpf: string): boolean => {
     const digits = cpf.replace(/\D/g, '');
     if (digits.length !== 11) return false;
@@ -1008,6 +1073,12 @@ const PublicCheckout = () => {
     return true;
   };
 
+  // ===== Seção: Pagamento =====
+  /**
+   * Fecha o pagamento dos pedidos marcados: valida CPF, frete, campos obrigatórios e e-mail (InfinitePay),
+   * calcula o total com a mesma conta da cobrança, chama a edge function create-payment e redireciona para o link.
+   * "Pagar na retirada" e pedido gratuito não redirecionam: confirmam na própria tela.
+   */
   const processMultipleOrdersPayment = async (ordersToProcess: Order[]) => {
     if (!tenant) {
       toast({ title: 'Erro', description: 'Loja não identificada', variant: 'destructive' });
@@ -1078,6 +1149,7 @@ const PublicCheckout = () => {
     let redirecting = false;
 
     try {
+      // Valor do frete escolhido (retirada = zero).
       let shippingCost = 0;
       if (selectedShipping && selectedShipping !== 'retirada') {
         const selectedOption = shippingOptions.find(opt => opt.id === selectedShipping);
@@ -1105,6 +1177,8 @@ const PublicCheckout = () => {
       const totalCouponDiscount = Math.round((couponDiscount + bogoDiscountValue) * 100) / 100;
       const totalAmount = payTotals.total;
 
+      // ATENÇÃO: o uso do cupom é contado aqui, antes de o pagamento ser confirmado e somando ao valor que a tela tem (não atômico).
+      // ATENÇÃO: com presente aplicado, o id usado é o do presente (tabela gifts) e não há contador; com cupom do vendedor não há id.
       // Contador do cupom não precisa travar o pagamento
       if (appliedCoupon) {
         void supabase
@@ -1116,6 +1190,7 @@ const PublicCheckout = () => {
           });
       }
 
+      // Dados do frete enviados para a cobrança (id do serviço, nome, empresa, provedor, preço e prazo).
       let shippingData = null;
       if (selectedShipping && selectedShipping !== 'retirada') {
         const selectedOption = shippingOptions.find(opt => opt.id === selectedShipping);
@@ -1136,6 +1211,8 @@ const PublicCheckout = () => {
         ? 'Cliente Possui outro Pedido' 
         : null;
 
+      // Tudo o que a edge function create-payment recebe: pedidos, itens, cliente, endereço, frete, descontos e forma de pagamento.
+      // O código do cupom ganha "+BOGO" quando há desconto de promoção "leve X ganhe Y".
       const paymentData = {
         order_ids: ordersToProcess.map(o => o.id),
         order_id: ordersToProcess[0].id, // Primary order for backwards compatibility
@@ -1181,6 +1258,7 @@ const PublicCheckout = () => {
 
       if (error) throw error;
 
+      // Resposta: erro tratado, link de pagamento (redireciona), pagar na retirada (atualiza as listas) ou pedido gratuito.
       if (data?.success === false && data?.error) {
         setPaymentError(data.error);
         toast({ title: 'Não foi possível processar o pagamento', description: data.error, variant: 'destructive' });
@@ -1206,6 +1284,7 @@ const PublicCheckout = () => {
       } else {
         throw new Error('Resposta inválida do servidor');
       }
+    // Erro: lê a mensagem real que a edge function devolveu e mostra na tela.
     } catch (error: any) {
       console.error('Error processing payment:', error);
       const msg = await getEdgeFunctionErrorMessage(error);
@@ -1219,6 +1298,12 @@ const PublicCheckout = () => {
     }
   };
 
+  // ===== Seção: Buscar pedidos =====
+  /**
+   * Busca os pedidos em aberto pelo telefone ou pelo @ (edge function public-checkout-orders), pré-aplica cupom ou
+   * presente que o vendedor colocou no pedido e, na busca por telefone, preenche o formulário com o cadastro
+   * (tabela customers ou, se não houver, edge function public-checkout-customer-address).
+   */
   const searchOrders = async () => {
     const mode = lookupType;
     const handle = cleanHandle(handleInput);
@@ -1275,6 +1360,7 @@ const PublicCheckout = () => {
     }
 
 
+    // Busca na edge function; ficam só os pedidos não pagos, não cancelados e que não estão aguardando pagamento na retirada.
     try {
       const { data: checkoutOrders, error: checkoutOrdersError } = await supabase.functions.invoke('public-checkout-orders', {
         body: mode === 'phone'
@@ -1332,6 +1418,7 @@ const PublicCheckout = () => {
         return;
       }
 
+      // Busca por telefone: preenche o formulário com o cadastro da cliente na loja; sem cadastro, tenta o endereço pela edge function.
       let customer: any = null;
       const { data: customerDataDirect } = await supabase
         .from('customers')
@@ -1375,6 +1462,8 @@ const PublicCheckout = () => {
     }
   };
 
+  // ===== Seção: Seleção de pedidos =====
+  /** Marca ou desmarca um pedido (pedido cancelado não pode ser marcado). */
   const toggleOrderSelection = (orderId: number) => {
     const order = orders.find(o => o.id === orderId);
     // Não permitir selecionar pedidos cancelados
@@ -1387,6 +1476,7 @@ const PublicCheckout = () => {
     );
   };
 
+  /** Marca todos os pedidos não cancelados ou, se já estavam todos marcados, desmarca todos. */
   const selectAllOrders = () => {
     // Filtrar apenas pedidos não cancelados
     const selectableOrders = orders.filter(o => !o.is_cancelled);
@@ -1397,6 +1487,7 @@ const PublicCheckout = () => {
     }
   };
 
+  /** Vai para a etapa de pagamento e, se já houver CEP completo, calcula o frete. */
   const proceedToCheckout = () => {
     if (selectedOrderIds.length === 0) {
       toast({ title: 'Selecione pelo menos um pedido', description: 'Marque os pedidos que deseja finalizar', variant: 'destructive' });
@@ -1413,6 +1504,8 @@ const PublicCheckout = () => {
     }
   };
 
+  // ===== Seção: Histórico de pedidos pagos =====
+  /** Busca o histórico pelo telefone digitado no cartão de histórico. */
   const searchPaidOrdersHistory = async () => {
     if (!historyPhone.trim() || !tenant) return;
     
@@ -1421,6 +1514,7 @@ const PublicCheckout = () => {
     loadPaidOrdersHistory(normalizedPhone);
   };
 
+  /** Carrega pedidos pagos, cancelados ou aguardando pagamento na retirada (mesma edge function public-checkout-orders). */
   const loadPaidOrdersHistory = async (normalizedPhone: string) => {
     if (!tenant) return;
 
@@ -1448,18 +1542,26 @@ const PublicCheckout = () => {
     }
   };
 
+  /** Formata valor em reais. */
+  // ATENÇÃO: repete (e esconde dentro da tela) a função de mesmo nome importada de lib/utils.
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
   };
 
+  // ===== Seção: Totais da tela =====
   // Calcular totais combinados dos pedidos selecionados
   const combinedSubtotal = selectedOrders.reduce((total, order) => {
     return total + order.items.reduce((sum, item) => sum + (item.unit_price * item.qty), 0);
   }, 0);
   
+  // Todos os itens dos pedidos marcados (usados na contagem e no cálculo das promoções).
   const allSelectedItems = selectedOrders.flatMap(order => order.items);
 
   // Calcular desconto BOGO (Compre X, Ganhe Y) por categoria
+  /**
+   * Calcula o desconto das promoções por categoria: progressiva por quantidade (percentual da faixa atingida)
+   * ou "leve X ganhe Y" (as unidades mais baratas recebem o desconto). Devolve o total e as linhas para o resumo.
+   */
   const computeBogoDiscount = (items: any[], promos: any[]) => {
     if (!items?.length || !promos?.length) return { total: 0, lines: [] as any[] };
     // Expandir itens por unidade
@@ -1494,6 +1596,7 @@ const PublicCheckout = () => {
         continue;
       }
 
+      // Leve X ganhe Y: a cada grupo de (compra + ganha) unidades, as mais baratas recebem o desconto (100% se não houver percentual).
       const sorted = [...units].sort((a, b) => a - b); // mais baratos primeiro
       const groupSize = (promo.buy_qty || 1) + (promo.get_qty || 1);
       const groups = Math.floor(sorted.length / groupSize);
@@ -1511,6 +1614,7 @@ const PublicCheckout = () => {
     return { total: Math.round(total * 100) / 100, lines };
   };
 
+  // Desconto das promoções para os pedidos marcados.
   const bogo = computeBogoDiscount(allSelectedItems, activePromotions);
   const bogoDiscount = bogo.total;
 
@@ -1535,8 +1639,10 @@ const PublicCheckout = () => {
   const resumoChave = JSON.stringify([
     tenant?.id ?? null, selectedOrders.map((o) => o.id), resumoCodigo, paymentMethod, round2(selectedShippingPrice),
   ]);
+  // Resposta do servidor (checkout-resumo), guardada junto com a chave dos dados usados; só vale se a chave ainda for a mesma.
   const [resumoServidor, setResumoServidor] = useState<{ chave: string; total: number; pix: number; desconto: number } | null>(null);
   const [resumoCarregando, setResumoCarregando] = useState(false);
+  // Pede o total ao servidor 300 ms depois da última mudança (cancela o pedido anterior se algo mudar antes).
   useEffect(() => {
     if (!tenant?.id || selectedOrders.length === 0) { setResumoServidor(null); return; }
     const telefone = selectedOrders[0]?.customer_phone;
@@ -1570,6 +1676,7 @@ const PublicCheckout = () => {
     return () => { cancelado = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumoChave]);
+  // Total mostrado: o do servidor, se ainda vale; senão a conta local.
   const resumoValido = resumoServidor && resumoServidor.chave === resumoChave ? resumoServidor : null;
   const totalNaTela = resumoValido ? resumoValido.total : screenTotals.total;
 
@@ -1582,6 +1689,7 @@ const PublicCheckout = () => {
     return `(${digits.slice(0, 2)})-${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
   };
 
+  /** Aplica a máscara de telefone e guarda no estado indicado. */
   const handlePhoneChange = (value: string, setter: (val: string) => void) => {
     setter(formatPhoneMask(value));
   };
@@ -1616,6 +1724,8 @@ const PublicCheckout = () => {
     );
   }
 
+  // ===== Seção: Tela (JSX) =====
+  // Tema especial (rosa) só para a loja amarbiquini.
   const isAmarTheme = tenant.slug === 'amarbiquini';
   return (
     <div
@@ -1652,6 +1762,7 @@ const PublicCheckout = () => {
               Localize seus pedidos e finalize o pagamento
             </p>
           </div>
+          {/* Botão para pedir de novo a permissão de notificações */}
           {tenant && (
             <Button
               type="button"
@@ -1672,6 +1783,7 @@ const PublicCheckout = () => {
         </div>
 
 
+        {/* Janela de permissão de notificações; guarda no navegador se a cliente aceitou ou dispensou */}
         <PushOptInDialog
           open={pushDialogOpen}
           onOpenChange={setPushDialogOpen}
@@ -1880,6 +1992,7 @@ const PublicCheckout = () => {
                           onChange={(e) => setCustomerData({...customerData, email: e.target.value})}
                         />
                       </div>
+                      {/* Busca pelo @: pede telefone (obrigatório) e @ do Instagram (opcional) */}
                       {byHandle && (
                         <>
                           <div>
@@ -1924,6 +2037,7 @@ const PublicCheckout = () => {
                             onChange={(e) => {
                               const newCep = e.target.value;
                               setCustomerData({...customerData, cep: newCep});
+                              // Com 8 dígitos já calcula o frete.
                               if (newCep.replace(/[^0-9]/g, '').length === 8) {
                                 calculateShipping(newCep, selectedOrders);
                               }
@@ -2000,6 +2114,7 @@ const PublicCheckout = () => {
                     formatDeliveryTime={formatDeliveryTime}
                   />
 
+                  {/* Forma de pagamento: Pix, cartão ou pagar na retirada */}
                   <FormaPagamento
                     activePaymentProvider={activePaymentProvider}
                     acceptPix={acceptPix}
@@ -2058,6 +2173,7 @@ const PublicCheckout = () => {
                               </p>
                             </div>
                           </div>
+                          {/* Cupom aplicado pelo vendedor não pode ser removido pela cliente */}
                           {!couponPreApplied && (
                             <Button variant="outline" size="sm" onClick={removeCoupon} className="text-red-600">
                               Remover
@@ -2096,6 +2212,7 @@ const PublicCheckout = () => {
                     totalNaTela={totalNaTela}
                   />
 
+                  {/* Erro devolvido pela cobrança */}
                   {paymentError && (
                     <Alert variant="destructive">
                       <AlertTriangle className="h-4 w-4" />
@@ -2103,6 +2220,7 @@ const PublicCheckout = () => {
                     </Alert>
                   )}
 
+                  {/* Botão final: travado enquanto paga ou enquanto o desconto do Pix carrega */}
                   <Button
                     className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 text-lg shadow-md"
                     onClick={() => processMultipleOrdersPayment(selectedOrders)}

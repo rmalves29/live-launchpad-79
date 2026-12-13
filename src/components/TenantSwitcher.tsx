@@ -1,3 +1,10 @@
+/**
+ * TenantSwitcher — seletor "Preview" de empresa, só para o super admin (site principal).
+ * Quem usa: src/components/layout/TopBar.tsx e src/components/layout/AppShell.tsx.
+ * Banco: função `list_active_tenants_basic` (lista lojas ativas).
+ * Guarda a loja escolhida no navegador (localStorage "previewTenantId"), configura o supabaseTenant
+ * e recarrega a página para todas as telas passarem a mostrar dados dessa loja.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { Building2 } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -6,12 +13,14 @@ import { supabase } from '@/integrations/supabase/client';
 import { useTenantContext } from '@/contexts/TenantContext';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Dados mínimos de uma loja para o seletor. */
 interface Tenant {
   id: string;
   name: string;
   slug: string;
 }
 
+// Chave no localStorage onde fica a loja escolhida para visualizar.
 const PREVIEW_TENANT_KEY = 'previewTenantId';
 
 export const TenantSwitcher = () => {
@@ -20,11 +29,13 @@ export const TenantSwitcher = () => {
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | undefined>(undefined);
 
+  // Ao abrir, lê a loja que já estava escolhida antes.
   useEffect(() => {
     const current = localStorage.getItem(PREVIEW_TENANT_KEY) || undefined;
     setSelected(current);
   }, []);
 
+  // Carrega a lista de lojas (só no site principal) e valida/ajusta a loja escolhida.
   useEffect(() => {
     // Só carrega tenants se for super admin
     if (!isMainSite) return;
@@ -67,6 +78,7 @@ export const TenantSwitcher = () => {
     load();
   }, [isMainSite]);
 
+  // Texto do seletor: nome da loja escolhida ou "Selecionar empresa".
   const currentLabel = useMemo(() => {
     if (!selected) return 'Selecionar empresa';
     const t = tenants.find(t => t.id === selected);
@@ -76,6 +88,7 @@ export const TenantSwitcher = () => {
   // Esconde quando não é super admin (APÓS todos os hooks)
   if (!isMainSite) return null;
 
+  /** Troca a loja visualizada: salva (ou limpa) a escolha e recarrega a página. */
   const handleChange = (value: string) => {
     setSelected(value);
     if (value) {

@@ -1,7 +1,20 @@
+/**
+ * melhor-envio-shipping: cota o frete no Melhor Envio (todas as transportadoras ligadas na conta da loja).
+ *
+ * Quem chama: o cálculo de frete do sistema (src/lib/shipping-utils.ts).
+ * Recebe tenant_id, to_postal_code e a lista de produtos (peso, valor e quantidade).
+ * Tabelas: shipping_integrations (token, refresh_token, validade, CEP de origem, serviços ligados), app_settings
+ * (medidas padrão do pacote) e audit_logs (registra quando a renovação do token falha de vez).
+ * API externa: melhorenvio.com.br/api/v2 (cotação e lista de serviços) e /oauth/token (renovação do token).
+ * Regras: todos os produtos viram UM pacote; desiste da cotação após 8 s; renova o token se faltar menos de 5 min
+ * ou se a API responder 401 (tenta de novo uma vez). Respostas passam pelo cache de cotação (withQuoteCache).
+ */
 import { withQuoteCache, getIntegrationCached, forgetIntegration } from "../_shared/shipping-quote-cache.ts";
 
+// ===== Seção: Caches em memória e limites de tempo =====
 // Medidas padrão do app (mudam raramente): 5 min na memória da instância.
 let appSettingsMemo: { ts: number; p: Promise<any> } | null = null;
+/** Lê as medidas padrão de app_settings, guardando o resultado por 5 minutos; em erro limpa o cache e devolve null. */
 function appSettingsCached(supabase: any): Promise<any> {
   if (!appSettingsMemo || Date.now() - appSettingsMemo.ts > 5 * 60 * 1000) {
     appSettingsMemo = { ts: Date.now(), p: Promise.resolve(supabase.from("app_settings")
@@ -17,6 +30,7 @@ const ME_TIMEOUT_MS = 8000;
 // Pedir a cotação com todos os IDs evita que a conta devolva só um serviço (aconteceu com loja
 // conectada pelo botão de um clique: só vinha Loggi Ponto, mesmo com as outras transportadoras ligadas).
 let meServicesCache: { at: number; ids: string } | null = null;
+/** Busca os ids de todos os serviços do Melhor Envio (cache de 6 h). Devolve "1,2,3..." ou null se falhar. */
 async function allServiceIds(baseUrl: string, token: string): Promise<string | null> {
   if (meServicesCache && Date.now() - meServicesCache.at < 6 * 3600_000) return meServicesCache.ids;
   try {
@@ -37,11 +51,13 @@ async function allServiceIds(baseUrl: string, token: string): Promise<string | n
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS da resposta. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Renovação do token do Melhor Envio =====
 /**
  * Attempt to refresh the Melhor Envio access_token using the stored refresh_token.
  * Returns the new access_token on success, or null on failure.
@@ -125,12 +141,14 @@ async function refreshMelhorEnvioToken(
   }
 }
 
+// ===== Seção: Entrada principal (com cache de cotação) =====
 serve(withQuoteCache("melhor_envio", async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+        // Validações: loja e CEP de destino obrigatórios.
     const { tenant_id, to_postal_code, products } = await req.json();
     
     console.log("[melhor-envio-shipping] Request received:", { tenant_id, to_postal_code, products_count: products?.length });
@@ -199,6 +217,7 @@ serve(withQuoteCache("melhor_envio", async (req) => {
       }
     }
 
+        // Valores padrão quando app_settings não tem medidas: 0,01 kg e 13 x 6 x 16 cm.
     // Dimensões/peso padrão do app_settings (já buscados acima, junto com a integração)
 
     const defWeight = appSettings?.default_weight_kg ?? 0.01;
@@ -232,6 +251,7 @@ serve(withQuoteCache("melhor_envio", async (req) => {
       quantity: 1
     }];
 
+        // Ambiente e corpo da cotação (com a lista de todos os serviços, quando disponível).
     const baseUrl = integration.sandbox 
       ? "https://sandbox.melhorenvio.com.br/api/v2" 
       : "https://melhorenvio.com.br/api/v2";
@@ -306,6 +326,7 @@ serve(withQuoteCache("melhor_envio", async (req) => {
       }
     } catch (err) { console.warn("[melhor-envio-shipping] erro ignorado:", (err as any)?.message ?? err); }
 
+        // Mantém só as opções sem erro, com preço e com o serviço ligado pela loja; converte para o formato padrão.
     // Com um só serviço disponível o Melhor Envio devolve um objeto em vez de lista.
     const quoteList = Array.isArray(shippingData) ? shippingData : (shippingData && typeof shippingData === 'object' && (shippingData as any).id ? [shippingData] : []);
     const validOptions = quoteList

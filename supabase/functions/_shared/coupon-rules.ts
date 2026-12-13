@@ -2,8 +2,12 @@
 // servidor (supabase/functions/live-shop). Antes eram duas cópias; qualquer diferença fazia a tela
 // mostrar um desconto e o servidor cobrar outro. Sem dependências: roda no navegador e no Deno.
 
+// Quem usa: src/lib/live-shop.ts (prévia na tela), live-shop (servidor) e regras-pedido.ts. Testes: checkout-cupom e checkout-referencia.
+// ===== Seção: Tipos =====
+/** Uma linha do carrinho: preço unitário, quantidade e se o produto está em promoção. */
 export type CouponRuleLine = { unitPrice: number; qty: number; promotional: boolean };
 
+/** Faixa do cupom progressivo: por quantidade de peças (mín./máx.) ou por valor (formato antigo) e o % de desconto. */
 export type CouponRuleTier = {
   min_value?: number | string | null;
   max_value?: number | string | null;
@@ -12,6 +16,7 @@ export type CouponRuleTier = {
   discount: number | string;
 };
 
+/** Dados do cupom usados na conta (tipo, valor, mínimos, faixas e se vale para produto em promoção). */
 export type CouponRule = {
   discount_type: string;
   discount_value?: number | string | null;
@@ -21,8 +26,10 @@ export type CouponRule = {
   apply_to_promotional?: boolean | null;
 };
 
+/** Resultado: se o cupom vale, o desconto em reais e, se não valer, a mensagem para a cliente. */
 export type CouponResult = { ok: boolean; discount: number; message?: string };
 
+// Converte em número (texto ou número; inválido usa o padrão), arredonda em 2 casas e formata em reais.
 const num = (v: unknown, d = 0) => {
   const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
   return Number.isFinite(n) ? n : d;
@@ -30,6 +37,12 @@ const num = (v: unknown, d = 0) => {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const money = (v: number) => "R$ " + (Number(v) || 0).toFixed(2).replace(".", ",");
 
+// ===== Seção: Conta do desconto =====
+/**
+ * Calcula o desconto do cupom sobre as linhas do carrinho. Tira os produtos em promoção se o cupom não vale para eles;
+ * confere valor mínimo e quantidade mínima (exceto no progressivo); tipos: percentual, valor fixo ou progressivo por faixa.
+ * O desconto nunca passa do total elegível.
+ */
 export function computeCouponDiscount(coupon: CouponRule, lines: CouponRuleLine[]): CouponResult {
   const eligible = coupon.apply_to_promotional === false ? lines.filter((l) => !l.promotional) : lines;
   const base = eligible.reduce((s, l) => s + l.unitPrice * l.qty, 0);

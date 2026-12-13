@@ -6,6 +6,9 @@
  * O SKU da Bagy vai para o SKU ERP; o código do sistema é a próxima sequência C001, C002...;
  * produtos com variação viram pai + filhos; o estoque é o disponível da Bagy (saldo menos reservado).
  */
+// Quem usa: BagyIntegration (aparece com a integração ativa e com token).
+// Edge Function: "bagy-import-products" com action 'preview' (lista da Bagy, por grupos de páginas) e 'import' (cria/vincula no Cartzy).
+// Guarda a lista no localStorage do navegador na chave "bagy-import-cache:<tenant_id>".
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -17,10 +20,12 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import { Download, Loader2, Search, Package, ZoomIn, X } from 'lucide-react';
 
+/** Props: id da loja. */
 interface Props {
   tenantId: string;
 }
 
+/** Produto da Bagy na lista: status 'novo' (vai criar), 'existe' (mesmo SKU já no Cartzy, vai vincular) ou 'vinculado' (já ligado). */
 interface PreviewRow {
   bagy_id: number;
   codigo: string;
@@ -34,6 +39,7 @@ interface PreviewRow {
   cartzy_id: number | null;
 }
 
+/** Resultado da importação de um produto devolvido pelo servidor. */
 interface ImportResult {
   bagy_id: number;
   status: 'criado' | 'vinculado' | 'ja_vinculado' | 'erro';
@@ -42,9 +48,12 @@ interface ImportResult {
   note?: string;
 }
 
+/** Formata número como R$. */
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+/** Quantos produtos são importados por chamada ao servidor. */
 const CHUNK = 8;
 
+/** Opções de produtos por página na lista. */
 const PAGE_SIZES = [25, 50, 100];
 const MAX_PAGES = 300; // trava de segurança: evita laço infinito se a Bagy nunca avisar que acabou
 
@@ -52,17 +61,21 @@ const MAX_PAGES = 300; // trava de segurança: evita laço infinito se a Bagy nu
 // "Buscar produtos" sempre refaz do zero e sobrescreve. Foto só vai para o cache se o link for curto.
 type CacheEntry = { key: string; at: number; rows: PreviewRow[] };
 const cacheKey = (tenantId: string) => `bagy-import-cache:${tenantId}`;
+/** Lê a lista salva no navegador (ou null se não existe ou está corrompida). */
 function readCache(tenantId: string): CacheEntry | null {
   try { const raw = localStorage.getItem(cacheKey(tenantId)); return raw ? (JSON.parse(raw) as CacheEntry) : null; } catch { return null; }
 }
+/** Salva a lista no navegador; fotos com link longo (> 160 caracteres) não são guardadas para economizar espaço. */
 function writeCache(tenantId: string, entry: CacheEntry) {
   try {
     const slim = entry.rows.map((r) => ({ ...r, imagem: r.imagem && r.imagem.length <= 160 ? r.imagem : null }));
     localStorage.setItem(cacheKey(tenantId), JSON.stringify({ ...entry, rows: slim }));
   } catch { /* sem espaço ou sem armazenamento: a lista só vale nesta visita */ }
 }
+/** Texto sem acentos e em minúsculas, para o filtro. */
 const norm = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
+/** Chama a Edge Function bagy-import-products e lança erro se o servidor devolver erro. */
 async function call(body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke('bagy-import-products', { body });
   if (error) throw new Error(error.message || 'Falha ao falar com o servidor');
@@ -70,6 +83,8 @@ async function call(body: Record<string, unknown>) {
   return data as any;
 }
 
+// ===== Seção: Componente =====
+/** Painel de importação: buscar tudo da Bagy, filtrar/paginar no navegador, marcar e importar. */
 export default function BagyProductsImportPanel({ tenantId }: Props) {
   const [search, setSearch] = useState('');
   const [saleType, setSaleType] = useState<'BAZAR' | 'LIVE' | 'AMBOS'>('AMBOS');
@@ -91,6 +106,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
 
   const listKey = `${onlyStock}`;
 
+    // ===== Seção: Carregar lista (cache do navegador ou Bagy) =====
   // lista salva de uma visita anterior (mesmo filtro de estoque)
   useEffect(() => {
     const c = readCache(tenantId);
@@ -163,6 +179,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
     }
   }
 
+    // ===== Seção: Filtro, paginação e seleção =====
   // filtro instantâneo (em qualquer parte do nome ou do SKU), sem chamar a Bagy
   const filtered = useMemo(() => {
     const words = norm(search).split(/\s+/).filter(Boolean);
@@ -174,10 +191,16 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
   const pageRows = filtered.slice(safePage * pageSize, safePage * pageSize + pageSize);
   useEffect(() => { setPage(0); }, [search, pageSize]);
 
+    // Itens da página que ainda podem ser importados (não vinculados e sem sucesso nesta sessão)
   const importable = pageRows.filter((r) => r.status !== 'vinculado' && results[r.bagy_id]?.status !== 'criado' && results[r.bagy_id]?.status !== 'vinculado');
   const toggle = (id: number) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allSelected = importable.length > 0 && importable.every((r) => selected.has(r.bagy_id));
 
+    // ===== Seção: Importação =====
+    /**
+     * Importa os selecionados em lotes de CHUNK (8): para cada lote chama o servidor, guarda o resultado de cada produto,
+     * marca os criados/vinculados como 'vinculado' na lista (e no cache) e atualiza a barra de progresso.
+     */
   async function runImport() {
     const ids = rows.filter((r) => selected.has(r.bagy_id) && r.status !== 'vinculado').map((r) => r.bagy_id);
     if (!ids.length) return;
@@ -214,6 +237,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
     }
   }
 
+    // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -226,6 +250,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+                {/* Filtro por nome/SKU e tipo de venda no Cartzy */}
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="bagy_imp_search">Filtrar por nome ou SKU</Label>
@@ -252,6 +277,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
           <span className="text-xs text-muted-foreground">(desmarque para ver todos os produtos ativos)</span>
         </label>
 
+                {/* Botões: buscar na Bagy, parar e importar selecionados */}
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => load()} disabled={loading || importing} variant="outline">
             {loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Search className="h-4 w-4 mr-2" />}
@@ -281,6 +307,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
           </div>
         )}
 
+                {/* Aviso de produtos sem SKU (com dados técnicos para o suporte) */}
         {debug && (
           <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
             <p><strong>{debug.sem_sku} produto(s) vieram sem SKU da Bagy.</strong> Se isso não é esperado, mande este texto para o suporte:</p>
@@ -298,6 +325,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
           <p className="p-4 text-center text-sm text-muted-foreground">Nenhum produto da lista combina com "{search}".</p>
         )}
 
+                {/* Lista de produtos da página atual (foto com zoom ao passar o mouse, preço, estoque, situação) */}
         {filtered.length > 0 && (
           <div className="rounded-lg border">
             <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -372,6 +400,7 @@ export default function BagyProductsImportPanel({ tenantId }: Props) {
           </div>
         )}
 
+                {/* Paginação */}
         {filtered.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <label className="flex items-center gap-1.5">

@@ -18,11 +18,15 @@
 
 // deno-lint-ignore-file no-explicit-any
 
+// Quem usa: Edge Function asaas-webhook (depois que o pagamento da assinatura do site é confirmado).
+// Tabelas: auth (usuários), profiles, tenants e assinaturas_pendentes (progresso de cada etapa).
+
 /** Regra do Rafael (13/10/2026): fixo no servidor. Equivale a "Empresa (tenant_admin)" + "Basic (31 dias)" da tela Empresas. */
 export const ROLE_CLIENTE = "tenant_admin" as const;
 export const PLANO_CLIENTE = "basic" as const;
 export const DIAS_INICIAIS = 31;
 
+/** Gera a base do endereço (slug) da loja a partir do nome: minúsculas, sem acento, só letras e números, até 20. */
 export function slugBase(nome: string): string {
   const s = nome
     .toLowerCase()
@@ -33,12 +37,14 @@ export function slugBase(nome: string): string {
   return s || "loja";
 }
 
+/** Senha forte aleatória que ninguém conhece (a cliente cria a dela pelo link de recuperação). */
 function senhaAleatoria(): string {
   const b = new Uint8Array(32);
   crypto.getRandomValues(b);
   return btoa(String.fromCharCode(...b)).replace(/[+/=]/g, "x") + "A9!";
 }
 
+/** Procura um slug ainda não usado: tenta a base, depois base2, base3... (até 30); senão, base + 4 letras aleatórias. */
 async function slugLivre(sb: any, nome: string): Promise<string> {
   const base = slugBase(nome);
   for (let i = 0; i < 30; i++) {
@@ -51,6 +57,7 @@ async function slugLivre(sb: any, nome: string): Promise<string> {
   return base.slice(0, 16) + r;
 }
 
+/** Linha de assinaturas_pendentes: dados da cliente e o que já foi criado (tenant e usuário). */
 export interface Pendente {
   id: string;
   nome: string;
@@ -60,10 +67,15 @@ export interface Pendente {
   user_id: string | null;
 }
 
+/** Resultado: sucesso com ids, ou falha com motivo (e-mail já existe ou erro) e detalhe. */
 export type ResultadoProvisionamento =
   | { ok: true; tenant_id: string; user_id: string; criado_agora: boolean }
   | { ok: false; motivo: "email_existente" | "erro"; detalhe: string; tenant_id?: string };
 
+/**
+ * Cria a conta da cliente depois do pagamento: usuário de login, loja (tenant) e perfil de administradora.
+ * Pode ser chamada de novo com segurança: continua de onde parou.
+ */
 export async function provisionarTenant(sb: any, p: Pendente): Promise<ResultadoProvisionamento> {
   let tenantId = p.tenant_id;
   let userId = p.user_id;

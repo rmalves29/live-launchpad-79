@@ -1,25 +1,40 @@
+/**
+ * mandabem-labels: gera, consulta e "cancela" o envio de um pedido na transportadora Manda Bem.
+ *
+ * Quem chama: a tela de Etiquetas (src/pages/etiquetas) e a função tracking-posted-sync (consulta de rastreio).
+ * Ações recebidas no corpo: create_order (gera o envio), get_tracking (consulta status/rastreio) e cancel_order.
+ * Tabelas: shipping_integrations (credenciais da loja, provider mandabem), orders, cart_items, customers, tenants e webhook_logs.
+ * API externa: webservice https://mandabem.com.br/ws (rotas gerar_envio e envio), corpo em formulário.
+ * Regras: gerar etiqueta NÃO marca como postado; só a transportadora confirma a postagem (regra de postage-confirmation).
+ * O id do envio é guardado na coluna melhor_envio_shipment_id com o prefixo "mandabem_". Sempre responde HTTP 200.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { isPostedStatus } from "../_shared/postage-confirmation.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Cabeçalhos CORS da resposta. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// Endereço base do webservice da Manda Bem.
 const WS_BASE = "https://mandabem.com.br/ws";
 
+/** Monta o corpo no formato de formulário (chave=valor) que o webservice espera. */
 function form(params: Record<string, string | number>): string {
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) body.append(k, String(v));
   return body.toString();
 }
 
+/** Deixa só os números de um valor (CEP, CPF, telefone). */
 function onlyDigits(value: unknown): string {
   return String(value ?? "").replace(/\D/g, "");
 }
 
+/** Grava um registro da chamada em webhook_logs, sem a chave da plataforma (segredo). Erros só vão para o console. */
 async function saveIntegrationLog(
   supabase: any,
   tenant_id: string,
@@ -46,6 +61,7 @@ async function saveIntegrationLog(
   }
 }
 
+// ===== Seção: Entrada principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -53,6 +69,7 @@ serve(async (req) => {
   observeCaller(req, "mandabem-labels"); // etapa 4.4: só registra quem chama (não bloqueia)
 
   try {
+        // Lê a ação e o pedido; tenant_id e order_id são obrigatórios.
     const { action, order_id, tenant_id } = await req.json();
     console.log("[mandabem-labels] Request:", { action, order_id, tenant_id });
 
@@ -68,6 +85,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+        // Integração ativa da Manda Bem da loja e as credenciais (client_id = id da plataforma, access_token = chave).
     const { data: integration } = await supabase
       .from("shipping_integrations")
       .select("*")
@@ -95,6 +113,7 @@ serve(async (req) => {
       );
     }
 
+        // Pedido da própria loja.
     const { data: order } = await supabase
       .from("orders")
       .select("*")
@@ -109,6 +128,7 @@ serve(async (req) => {
       );
     }
 
+        // Encaminha para a ação pedida.
     switch (action) {
       case "create_order":
         return await createShipment(supabase, integration, auth, order, tenant_id);
@@ -131,6 +151,11 @@ serve(async (req) => {
   }
 });
 
+// ===== Seção: Gerar envio =====
+/**
+ * Gera o envio na Manda Bem com os dados do pedido e do cliente.
+ * Salva o id do envio e o código de rastreio no pedido e devolve sucesso ou o erro da transportadora.
+ */
 async function createShipment(
   supabase: any,
   integration: any,
@@ -138,6 +163,7 @@ async function createShipment(
   order: any,
   tenantId: string,
 ) {
+    // Loja, itens do carrinho e dados extras do cliente (bairro, e-mail, nome e CPF).
   const { data: tenant } = await supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle();
 
   const { data: items } = await supabase
@@ -158,14 +184,17 @@ async function createShipment(
   if (obs.includes("SEDEX")) formaEnvio = "SEDEX";
   else if (obs.includes("MINI")) formaEnvio = "PACMINI";
 
+    // Peso estimado: 0,3 kg por peça (mínimo 0,1 kg).
   const list = items || [];
   const totalWeight = Math.max(
     list.reduce((sum: number, i: any) => sum + 0.3 * (Number(i.qty) || 1), 0),
     0.1,
   );
+    // ATENÇÃO: divide o total do pedido por 100 (como se estivesse em centavos); em outras partes o total é gravado em reais.
   let declaredValue = Math.round(Number(order.total_amount) || 0) / 100;
   if (declaredValue < 1) declaredValue = 1;
 
+    // Dados do envio (destinatário, endereço, pacote padrão 2x16x20 cm e valor do seguro).
   const payload: Record<string, string | number> = {
     ...auth,
     forma_envio: formaEnvio,
@@ -190,12 +219,15 @@ async function createShipment(
 
   if (customer?.cpf) payload.cpf_destinatario = onlyDigits(customer.cpf);
 
+    // Lista de produtos no formato produtos[n][campo].
   list.forEach((item: any, idx: number) => {
     payload[`produtos[${idx}][nome]`] = String(item.product_name || item.product_code || "Produto").substring(0, 60);
     payload[`produtos[${idx}][quantidade]`] = Number(item.qty) || 1;
+        // ATENÇÃO: o preço unitário também é dividido por 100, mesma dúvida de centavos x reais.
     payload[`produtos[${idx}][preco]`] = (Math.round(Number(item.unit_price) || 0) / 100).toFixed(2);
   });
 
+    // Envia para a Manda Bem e interpreta a resposta (sucesso = campo sucesso "true" e um envio_id).
   const response = await fetch(`${WS_BASE}/gerar_envio`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -238,6 +270,7 @@ async function createShipment(
   const envioId = String(resultado.envio_id);
   const trackingCode = resultado.etiqueta || resultado.rastreio || null;
 
+    // Grava o envio no pedido (reaproveita as colunas do Melhor Envio) e anota na observação.
   await supabase
     .from("orders")
     .update({
@@ -260,6 +293,11 @@ async function createShipment(
   );
 }
 
+// ===== Seção: Consultar rastreio =====
+/**
+ * Consulta o envio na Manda Bem (pelo id do envio ou, sem ele, pelo número do pedido).
+ * Atualiza o código de rastreio e marca como postado só quando o status da transportadora confirma.
+ */
 async function getTracking(supabase: any, auth: Record<string, string>, order: any) {
   const shipmentId = String(order.melhor_envio_shipment_id || "");
   const envioId = shipmentId.startsWith("mandabem_") ? shipmentId.replace("mandabem_", "") : "";
@@ -317,6 +355,8 @@ async function getTracking(supabase: any, auth: Record<string, string>, order: a
   );
 }
 
+// ===== Seção: Cancelar envio =====
+/** Desfaz o vínculo do envio no pedido (o cancelamento real precisa ser feito no painel da Manda Bem). */
 async function cancelShipment(supabase: any, order: any) {
   // O webservice do Manda Bem não expõe cancelamento: limpamos o vínculo local
   await supabase

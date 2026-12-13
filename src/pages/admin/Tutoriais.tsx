@@ -1,3 +1,11 @@
+/**
+ * Tutoriais — "Central de Tutoriais" do super admin: cadastra vídeos do YouTube por página do sistema.
+ *
+ * Quem usa: rota "/admin/tutoriais" do App.tsx (RequireAuth).
+ * O que faz: lista, cria, edita e exclui tutoriais (tabela "help_tutorials"). Cada vídeo fica ligado a uma
+ * página (page_key) da lista ALL_HELP_PAGES e aparece na Central de Ajuda (/ajuda) e na ajuda da própria página.
+ * A ordem das áreas segue helpPageRank (mesma ordem da Central de Ajuda); dentro da página, "sort_order".
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -12,6 +20,7 @@ import { toast } from 'sonner';
 import { Plus, Pencil, Trash2, Youtube, ExternalLink } from 'lucide-react';
 import { ALL_HELP_PAGES, extractYoutubeId, getHelpGroup, helpPageRank } from '@/lib/help-page-key';
 
+/** Um tutorial (linha da tabela "help_tutorials"). */
 interface Tutorial {
   id: string;
   page_key: string;
@@ -21,6 +30,7 @@ interface Tutorial {
   sort_order: number;
 }
 
+/** Valores iniciais do formulário de novo tutorial. */
 const EMPTY: Omit<Tutorial, 'id'> = {
   page_key: 'dashboard',
   title: '',
@@ -29,7 +39,9 @@ const EMPTY: Omit<Tutorial, 'id'> = {
   sort_order: 0,
 };
 
+/** Página de gestão dos tutoriais. */
 export default function Tutoriais() {
+  // ===== Seção: Estado da página =====
   const [items, setItems] = useState<Tutorial[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
@@ -37,6 +49,8 @@ export default function Tutoriais() {
   const [form, setForm] = useState<Omit<Tutorial, 'id'>>(EMPTY);
   const [saving, setSaving] = useState(false);
 
+  // ===== Seção: Carregar, abrir formulário, salvar e excluir =====
+  /** Busca todos os tutoriais ordenados por página e ordem. */
   async function load() {
     setLoading(true);
     const { data, error } = await supabase
@@ -53,12 +67,14 @@ export default function Tutoriais() {
     load();
   }, []);
 
+  /** Abre o formulário vazio para um novo tutorial. */
   function openNew() {
     setEditing(null);
     setForm(EMPTY);
     setOpen(true);
   }
 
+  /** Abre o formulário preenchido com o tutorial escolhido. */
   function openEdit(t: Tutorial) {
     setEditing(t);
     setForm({
@@ -71,6 +87,7 @@ export default function Tutoriais() {
     setOpen(true);
   }
 
+  /** Valida (título e link do YouTube válidos) e grava: update se estiver editando, insert se for novo. */
   async function save() {
     if (!form.title.trim() || !form.youtube_url.trim()) {
       toast.error('Preencha título e link do YouTube.');
@@ -92,6 +109,7 @@ export default function Tutoriais() {
     load();
   }
 
+  /** Exclui o tutorial depois de confirmar no navegador. */
   async function remove(t: Tutorial) {
     if (!confirm(`Excluir "${t.title}"?`)) return;
     const { error } = await supabase.from('help_tutorials').delete().eq('id', t.id);
@@ -100,6 +118,7 @@ export default function Tutoriais() {
     load();
   }
 
+  // ===== Seção: Busca e agrupamento por página =====
   const [query, setQuery] = useState('');
 
   // Páginas na mesma ordem da Central de Ajuda (por área); busca por título ou página.
@@ -118,6 +137,7 @@ export default function Tutoriais() {
     ([a], [b]) => helpPageRank(a) - helpPageRank(b)
   );
 
+  // ===== Seção: Tela =====
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6">
       <div className="flex items-center justify-between">
@@ -132,6 +152,7 @@ export default function Tutoriais() {
         </Button>
       </div>
 
+      {/* Campo de busca (só aparece quando há tutoriais) */}
       {items.length > 0 && (
         <Input
           value={query}
@@ -141,6 +162,7 @@ export default function Tutoriais() {
         />
       )}
 
+      {/* Lista agrupada: um cartão por página com seus vídeos */}
       {loading ? (
         <p className="text-sm text-muted-foreground">Carregando...</p>
       ) : items.length === 0 ? (
@@ -196,6 +218,7 @@ export default function Tutoriais() {
         })
       )}
 
+      {/* Formulário de criar/editar tutorial */}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>

@@ -1,10 +1,18 @@
+/**
+ * omie-list-stores — lista as empresas cadastradas numa conta do Omie ERP (até 50).
+ * Quem chama: a tela de integração do Omie, enviando app_key e app_secret digitados, para o lojista escolher a empresa.
+ * API externa: Omie (geral/empresas, chamada ListarEmpresas). Não grava nada no banco.
+ * ATENÇÃO: o tenant_id recebido não é usado e a função não confere quem está chamando (só repassa as chaves ao Omie).
+ */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -13,6 +21,7 @@ Deno.serve(async (req) => {
   try {
     const { tenant_id, app_key, app_secret } = await req.json();
 
+    // Chaves do Omie são obrigatórias
     if (!app_key || !app_secret) {
       return new Response(
         JSON.stringify({ success: false, error: 'App Key e App Secret são obrigatórios' }),
@@ -42,6 +51,7 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Devolve só os campos úteis de cada empresa
     const empresas = (omieData.empresas_cadastro || []).map((emp: any) => ({
       codigo_empresa: emp.codigo_empresa,
       razao_social: emp.razao_social || '',

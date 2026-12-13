@@ -1,13 +1,26 @@
+/**
+ * frenet-labels — ações de envio pela Frenet para um pedido: listar serviços, criar envio, rastrear,
+ * pegar etiqueta e cancelar (só no Cartzy).
+ *
+ * Quem chama: tela de Etiquetas (src/pages/etiquetas) e a tela de integração Frenet, com loja (tenant_id), ação e pedido.
+ * Tabelas: shipping_integrations (token Frenet e CEP de origem da loja), orders, cart_items (itens do pedido),
+ * tenants, webhook_logs (registro de cada chamada). APIs: api.frenet.com.br (cotação, serviços, rastreio) e a
+ * API WhiteLabel da Frenet (criar pedido), que exige o segredo FRENET_PARTNER_TOKEN; sem ele a etiqueta é manual no painel.
+ * Os dados do envio ficam nas colunas do Melhor Envio do pedido (com prefixo "frenet_") e na observação.
+ * ATENÇÃO: não há trava de quem chama — a verificação de chamador só registra (não bloqueia).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { isPostedFromEvents, isPostedStatus } from "../_shared/postage-confirmation.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Grava em webhook_logs o pedido e a resposta de cada chamada à Frenet (erros aqui só vão para o console). */
 async function log(
   supabase: any,
   tenant_id: string,
@@ -32,6 +45,7 @@ async function log(
   }
 }
 
+// ===== Seção: Entrada da função (escolhe a ação) =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   observeCaller(req, "frenet-labels"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -49,6 +63,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    // Integração Frenet ativa da loja
     const { data: integration } = await supabase
       .from("shipping_integrations")
       .select("*")
@@ -62,6 +77,7 @@ serve(async (req) => {
 
     const token = integration.access_token;
 
+    // Ação que não precisa de pedido: lista os serviços de frete disponíveis
     if (action === "list_services") {
       const r = await fetch("https://api.frenet.com.br/shipping/info", {
         method: "GET",
@@ -75,6 +91,7 @@ serve(async (req) => {
 
     if (!order_id) return json({ success: false, error: "order_id obrigatório" }, 400);
 
+    // Pedido da loja (as demais ações precisam dele)
     const { data: order } = await supabase
       .from("orders")
       .select("*")
@@ -103,6 +120,11 @@ serve(async (req) => {
   }
 });
 
+// ===== Seção: Criar envio =====
+/**
+ * Cria o envio do pedido na Frenet. Serviço de frete: o informado, o anotado na observação do pedido ou o mais
+ * barato da cotação. Sem FRENET_PARTNER_TOKEN, só anota o pedido e devolve o link do painel para gerar à mão.
+ */
 async function createShipping(
   supabase: any,
   integration: any,
@@ -117,6 +139,8 @@ async function createShipping(
 
   const { data: items } = await supabase.from("cart_items").select("*").eq("cart_id", order.cart_id);
 
+  // Peso estimado: 300 g por unidade (mínimo 300 g)
+  // ATENÇÃO: aqui o total do pedido e o preço dos itens são divididos por 100 (como se fossem centavos); outras funções de etiqueta usam esses valores em reais.
   let totalWeight = 0.3;
   if (items && items.length) totalWeight = items.reduce((s: number, i: any) => s + 0.3 * (i.qty || 1), 0);
   const totalValue = Math.max(Math.round(order.total_amount) / 100, 1);
@@ -150,6 +174,7 @@ async function createShipping(
 
   const partnerToken = Deno.env.get("FRENET_PARTNER_TOKEN") || "";
 
+  // Itens do pedido com medidas fixas por peça
   // Payload no formato Frenet WhiteLabel Orders API (v1)
   const items_arr = (items || []).map((it: any, idx: number) => ({
     ItemId: String(it.id ?? idx + 1),
@@ -225,6 +250,7 @@ async function createShipping(
     }, 200);
   }
 
+  // Envia para a API WhiteLabel (homologação ou produção, conforme a integração)
   const endpoint = integration.sandbox
     ? "https://whitelabel-hml.frenet.dev/v1/orders"
     : "https://whitelabel.frenet.dev/v1/orders";
@@ -254,6 +280,7 @@ async function createShipping(
     return json({ success: false, error: msg, details: text.substring(0, 500) }, 200);
   }
 
+  // Sucesso: guarda o id do envio, o rastreio e o link da etiqueta no pedido
   let result: any = {};
   try { result = JSON.parse(text); } catch {}
   const first = Array.isArray(result?.Results) ? result.Results[0] : (Array.isArray(result) ? result[0] : result);
@@ -279,6 +306,8 @@ async function createShipping(
   }, 200);
 }
 
+// ===== Seção: Rastreio, etiqueta e cancelamento =====
+/** Consulta o rastreio na Frenet; atualiza o código de rastreio e marca "postado" quando há evento de postagem. */
 async function getTracking(supabase: any, integration: any, order: any, token: string) {
   const shipmentId: string = order.melhor_envio_shipment_id || "";
   const tracking: string = order.melhor_envio_tracking_code || "";
@@ -319,6 +348,7 @@ async function getTracking(supabase: any, integration: any, order: any, token: s
   return json({ success: true, tracking: { code: newTracking, events, raw: data } }, 200);
 }
 
+/** Devolve o link da etiqueta guardado na observação do pedido, ou o painel da Frenet se não houver. */
 async function getLabel(order: any) {
   // Extrai URL de etiqueta salva na observação (formato "[Frenet: <id> | <url>]")
   const obs = order.observation || "";
@@ -335,6 +365,7 @@ async function getLabel(order: any) {
   }, 200);
 }
 
+/** Cancela só no Cartzy: limpa o envio do pedido (a Frenet não tem cancelamento pela API). */
 async function cancelShipping(supabase: any, order: any) {
   // Frenet não expõe cancelamento público — limpar dados localmente
   await supabase
@@ -344,6 +375,7 @@ async function cancelShipping(supabase: any, order: any) {
   return json({ success: true, message: "Envio Frenet cancelado localmente. Cancele também no painel Frenet se necessário." }, 200);
 }
 
+/** Atalho para responder JSON com CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

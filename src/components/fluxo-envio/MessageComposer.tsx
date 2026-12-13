@@ -1,3 +1,19 @@
+/**
+ * MessageComposer — aba "Envio de Mensagens" do Fluxo de Envio (grupos VIP de WhatsApp).
+ *
+ * O que faz: monta e dispara (na hora ou agendado) mensagens para grupos de WhatsApp da loja:
+ * texto, imagem, áudio, vídeo, vídeo redondo, enquete, carrossel de produtos e mensagem com botão.
+ * Também permite uma sequência de mensagens extras (SequenceSteps), editar/cancelar envios pendentes
+ * e cancelar agendados em lote.
+ *
+ * Quem usa: telas do Fluxo de Envio (src/pages/fluxo-envio/).
+ * Banco: lê fe_groups (só grupos onde o número é admin), fe_campaigns, fe_campaign_groups,
+ *   integration_whatsapp (para saber se é UazAPI); grava/edita/apaga em fe_messages.
+ * Storage: sobe a mídia no bucket "product-images" (pasta <tenant_id>/).
+ * Edge Functions: "fe-send-message" (envio imediato) e "fe-process-scheduled" (processa agendados/etapas).
+ * Regras: carrossel e botão só existem na UazAPI; visualização única também depende da UazAPI
+ *   (ou da liberação por loja em viewOnceEnabledFor).
+ */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { checkVideoNoteFile } from '@/lib/video-note-check';
@@ -19,6 +35,7 @@ import CarouselCardsEditor from './CarouselCardsEditor';
 import { cleanCarouselCards, parseCarouselCards, validateCarousel, buildButtonCard, validateButtonMessage, BUTTON_TEXT_MAX, BUTTON_DEFAULT_TEXT, type CarouselCard } from '@/lib/fe-carousel';
 import SequenceSteps, { canViewOnce, viewOnceEnabledFor, cleanStepPoll, stepDelaySeconds, validateStep, type SeqStep } from './SequenceSteps';
 
+/** Grupo de WhatsApp da loja (tabela fe_groups) com a data do último envio calculada na tela. */
 interface FeGroup {
   id: string;
   group_name: string;
@@ -26,12 +43,15 @@ interface FeGroup {
   last_sent_at?: string | null;
 }
 
+/** Campanha ativa (tabela fe_campaigns) — usada para mandar para todos os grupos de uma campanha. */
 interface FeCampaign {
   id: string;
   name: string;
 }
 
+/** Componente principal da aba de envio. Não recebe props: usa a loja logada (useTenant). */
 export default function MessageComposer() {
+  // ===== Seção: Estado do formulário (tipo, texto, mídia, enquete, carrossel, botão, destino, modo) =====
   const { tenant } = useTenant();
   const { toast } = useToast();
   const [groups, setGroups] = useState<FeGroup[]>([]);
@@ -84,6 +104,12 @@ export default function MessageComposer() {
   const [cancellingBatch, setCancellingBatch] = useState(false);
   const [viewMessage, setViewMessage] = useState<any>(null);
 
+  // ===== Seção: Carregamento dos dados (grupos, campanhas, histórico e agendados) =====
+  /**
+   * Busca tudo que a tela precisa de uma vez: grupos (só onde o número é admin), campanhas ativas,
+   * últimos 20 envios (histórico), até 2000 envios já feitos (para saber o último envio de cada grupo)
+   * e até 1000 mensagens pendentes (agendados).
+   */
   const fetchData = useCallback(async () => {
     if (!tenant) return;
     setLoading(true);
@@ -94,6 +120,7 @@ export default function MessageComposer() {
       supabase.from('fe_messages' as any).select('group_id, sent_at').eq('tenant_id', tenant.id).not('sent_at', 'is', null).order('sent_at', { ascending: false }).limit(2000),
       supabase.from('fe_messages' as any).select('id, group_id, campaign_id, content_type, content_text, carousel_cards, scheduled_at, created_at, sequence_step, delay_seconds').eq('tenant_id', tenant.id).eq('status', 'pending').order('scheduled_at', { ascending: true }).limit(1000),
     ]);
+        // Como os envios vêm do mais novo para o mais velho, o primeiro de cada grupo é o último envio dele.
     const lastByGroup: Record<string, string> = {};
     ((sentAgg as any).data || []).forEach((r: any) => {
       if (r.group_id && !lastByGroup[r.group_id]) lastByGroup[r.group_id] = r.sent_at;
@@ -107,12 +134,17 @@ export default function MessageComposer() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+  // ===== Seção: Seleção de grupos e validações por tipo de mensagem =====
+  /** Marca/desmarca um grupo na lista de destinos. */
   const toggleGroup = (id: string) => {
     setSelectedGroupIds(prev => prev.includes(id) ? prev.filter(g => g !== id) : [...prev, id]);
   };
 
+  /** Opções da enquete sem espaços e sem linhas vazias. */
   const cleanPollOptions = () => pollOptions.map(o => o.trim()).filter(Boolean);
+  /** Volta a enquete para 2 opções vazias e escolha única. */
   const resetPoll = () => { setPollOptions(['', '']); setPollMultiple(false); };
+  /** Confere a enquete (pergunta, mínimo 2 opções, sem repetidas). Mostra aviso e devolve false se algo falhar. */
   const validatePoll = (): boolean => {
     const opts = cleanPollOptions();
     if (!contentText.trim()) {
@@ -130,6 +162,7 @@ export default function MessageComposer() {
     return true;
   };
 
+  /** Confere o carrossel: exige UazAPI e cartões válidos (regras em src/lib/fe-carousel). */
   const validateCarouselMessage = (): boolean => {
     if (!carouselAvailable) {
       toast({ title: 'Carrossel requer UazAPI', description: 'Conecte o WhatsApp pela UazAPI em Integrações para enviar carrossel.', variant: 'destructive' });
@@ -143,6 +176,7 @@ export default function MessageComposer() {
     return true;
   };
 
+  /** Confere a mensagem com botão: exige UazAPI, texto e link válidos. */
   const validateButtonMsg = (): boolean => {
     if (!carouselAvailable) {
       toast({ title: 'Mensagem com botão requer UazAPI', description: 'Conecte o WhatsApp pela UazAPI em Integrações para enviar botão.', variant: 'destructive' });
@@ -156,6 +190,7 @@ export default function MessageComposer() {
   const cardsFor = (type: string) =>
     type === 'carousel' ? cleanCarouselCards(carouselCards) : type === 'button' ? [buildButtonCard(buttonText, buttonUrl, mediaUrl)] : null;
 
+  /** Tipos de arquivo aceitos no seletor, por tipo de mensagem. */
   const acceptMap: Record<string, string> = {
     button: 'image/*',
     image: 'image/*',
@@ -164,6 +199,8 @@ export default function MessageComposer() {
     video_note: 'video/*',
   };
 
+  // ===== Seção: Upload de mídia =====
+  /** Sobe o arquivo escolhido no Storage (bucket product-images) e guarda a URL pública em mediaUrl. */
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !tenant) return;
@@ -181,6 +218,7 @@ export default function MessageComposer() {
     setMediaFile(file);
     setUploading(true);
 
+        // Nome do arquivo: <tenant_id>/<timestamp>.<extensão>
     try {
       const ext = file.name.split('.').pop() || 'bin';
       const path = `${tenant.id}/${Date.now()}.${ext}`;
@@ -204,6 +242,7 @@ export default function MessageComposer() {
     setUploading(false);
   };
 
+  /** Limpa o arquivo/URL de mídia e o campo de arquivo. */
   const clearMedia = () => {
     setMediaFile(null);
     setMediaUrl('');
@@ -221,6 +260,11 @@ export default function MessageComposer() {
     return raw;
   };
 
+  // ===== Seção: Cancelamento de envios pendentes =====
+  /**
+   * Cancela UM envio pendente apagando a linha de fe_messages (só se ainda estiver 'pending').
+   * Se nada foi apagado, a mensagem já começou a ser enviada.
+   */
   const cancelPendingMessage = async (messageId: string) => {
     const { error, count } = await supabase
       .from('fe_messages' as any)
@@ -260,6 +304,7 @@ export default function MessageComposer() {
     return Array.from(map.values()).sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime());
   })();
 
+  /** Cancela vários envios pendentes de uma vez (apaga as linhas ainda 'pending' de fe_messages). */
   const cancelBatchMessages = async (ids: string[]) => {
     setCancellingBatch(true);
     const { error, count } = await supabase
@@ -277,10 +322,17 @@ export default function MessageComposer() {
     fetchData();
   };
 
+  // ===== Seção: Envio (imediato ou agendado) =====
+  /**
+   * Botão "Enviar Agora"/"Agendar Envio": valida tudo, descobre os grupos de destino, grava uma linha
+   * em fe_messages por grupo (e mais linhas para cada etapa extra da sequência) e, se for imediato,
+   * chama a função fe-send-message. Se for agendado, o processador fe-process-scheduled envia depois.
+   */
   const handleSend = async () => {
     if (!tenant) return;
     // Trava imediata contra clique duplo (o state 'sending' demora um render para refletir)
     if (sendingRef.current) return;
+        // Validação do conteúdo conforme o tipo
     if (contentType === 'text' && !contentText.trim()) {
       toast({ title: 'Escreva uma mensagem', variant: 'destructive' });
       return;
@@ -297,11 +349,13 @@ export default function MessageComposer() {
       return;
     }
 
+        // Validação de cada etapa extra da sequência
     for (let i = 0; i < extraSteps.length; i++) {
       const err = validateStep(extraSteps[i], i);
       if (err) { toast({ title: err, variant: 'destructive' }); return; }
     }
 
+        // Descobre os grupos de destino: os marcados na lista ou todos os grupos da campanha escolhida
     let targetGroupIds: string[] = [];
 
     if (targetType === 'groups') {
@@ -335,6 +389,7 @@ export default function MessageComposer() {
     setSending(true);
 
     try {
+            // Etapa 1: uma linha por grupo. Imediato entra como 'sending'; agendado como 'pending'.
       const sequenceId = extraSteps.length > 0 ? crypto.randomUUID() : null;
       const messagesToInsert = targetGroupIds.map(gid => ({
         tenant_id: tenant.id,
@@ -395,6 +450,7 @@ export default function MessageComposer() {
         }
       }
 
+            // Imediato: pede para a função fe-send-message enviar agora (async: true = ela responde antes de terminar)
       if (sendMode === 'instant') {
         const { error: fnError } = await supabase.functions.invoke('fe-send-message', {
           body: {
@@ -430,6 +486,7 @@ export default function MessageComposer() {
         }
       }
 
+            // Sucesso: limpa o formulário e recarrega a lista
       toast({
         title: sendMode === 'instant'
           ? (extraSteps.length > 0 ? 'Sequência iniciada!' : 'Mensagens enviadas!')
@@ -451,6 +508,8 @@ export default function MessageComposer() {
     setSending(false);
   };
 
+  // ===== Seção: Edição de mensagem pendente =====
+  /** Ícone mostrado para cada tipo de mensagem. */
   const contentTypeIcon: Record<string, React.ReactNode> = {
     text: <FileText className="h-4 w-4" />,
     image: <Image className="h-4 w-4" />,
@@ -462,6 +521,7 @@ export default function MessageComposer() {
     button: <MousePointerClick className="h-4 w-4" />,
   };
 
+  /** Carrega uma mensagem pendente no formulário para editar (texto, mídia, enquete, carrossel, botão, horário). */
   const startEditMessage = (m: any) => {
     setEditingMessage(m);
     setContentType(m.content_type);
@@ -483,6 +543,7 @@ export default function MessageComposer() {
     } else resetButton();
     setSendMode(m.scheduled_at ? 'scheduled' : 'instant');
     if (m.scheduled_at) {
+            // Converte o horário salvo (UTC) para o formato local do campo datetime-local
       const d = new Date(m.scheduled_at);
       const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
       setScheduledAt(local);
@@ -490,6 +551,7 @@ export default function MessageComposer() {
     toast({ title: 'Editando mensagem pendente' });
   };
 
+  /** Salva a edição na linha de fe_messages (só se ela ainda estiver 'pending'). */
   const saveEditMessage = async () => {
     if (!editingMessage) return;
     if (contentType === 'poll' && !validatePoll()) return;
@@ -505,6 +567,7 @@ export default function MessageComposer() {
         ...(viewOnceAvailable ? { view_once: canViewOnce(contentType) && viewOnce } : {}),
         poll_options: contentType === 'poll' ? cleanPollOptions() : null,
         poll_selectable_count: contentType === 'poll' ? (pollMultiple ? cleanPollOptions().length : 1) : null,
+                // ATENÇÃO: se mudar para "Imediato" ao editar, scheduled_at vira null mas o status segue 'pending' e nada chama fe-send-message aqui.
         scheduled_at: sendMode === 'scheduled' && scheduledAt ? new Date(scheduledAt).toISOString() : null,
       };
       const { error } = await supabase.from('fe_messages' as any).update(updateData).eq('id', editingMessage.id).eq('status', 'pending');
@@ -524,6 +587,7 @@ export default function MessageComposer() {
     setSending(false);
   };
 
+  /** Cores da etiqueta de status (pendente, enviando, enviado, falhou). */
   const statusColors: Record<string, string> = {
     pending: 'bg-muted text-muted-foreground',
     sending: 'bg-warning/20 text-warning',
@@ -531,8 +595,10 @@ export default function MessageComposer() {
     failed: 'bg-destructive/20 text-destructive',
   };
 
+  // ===== Seção: Tela (formulário à esquerda; agendados, histórico e detalhes à direita) =====
   return (
     <div className="space-y-6">
+            {/* Título e busca de grupo pelo nome */}
       <div className="flex items-center justify-between gap-4">
         <h3 className="text-lg font-semibold text-foreground">Envio de Mensagens</h3>
         <div className="flex-1 max-w-sm">
@@ -715,6 +781,7 @@ export default function MessageComposer() {
               </div>
             )}
 
+                        {/* Mensagens extras da sequência (não aparece durante edição) */}
             {!editingMessage && tenant && (
               <SequenceSteps steps={extraSteps} onChange={setExtraSteps} tenantId={tenant.id} viewOnceAvailable={viewOnceAvailable} />
             )}
@@ -731,6 +798,7 @@ export default function MessageComposer() {
               </Select>
             </div>
 
+                        {/* Lista de grupos (com ordenação e busca) ou seleção de campanha */}
             {targetType === 'groups' ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -784,6 +852,7 @@ export default function MessageComposer() {
               </div>
             </div>
 
+                        {/* Campo de data/hora do agendamento */}
             {sendMode === 'scheduled' && (
               <div>
                 <Label>Data e hora</Label>
@@ -792,6 +861,7 @@ export default function MessageComposer() {
               </div>
             )}
 
+                        {/* Botões: salvar edição/cancelar edição ou enviar/agendar */}
             {editingMessage ? (
               <div className="flex gap-2">
                 <Button onClick={saveEditMessage} disabled={sending || uploading} className="flex-1">

@@ -1,3 +1,11 @@
+/**
+ * PagarMeIntegration — cartão de configuração do gateway Pagar.me (tela de Integrações, TenantIntegrationsPage).
+ * Salva na tabela integration_pagarme: API Key (secreta), Public Key, Webhook Secret, ambiente (sandbox/produção),
+ * parcelamento (mínimo, sem juros, máximo), desconto no Pix e quais métodos aceitar (Pix / cartão).
+ * Liga/desliga a integração (is_active). Lê integration_mp só para avisar que o Mercado Pago está ativo.
+ * Mostra a URL do webhook (Edge Function pagarme-webhook?tenant_id=...) que a loja precisa cadastrar no painel da Pagar.me.
+ * Cada loja usa o gateway dela mesma (credenciais da própria loja).
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -10,10 +18,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, CheckCircle2, AlertCircle, CreditCard, DollarSign, Info } from 'lucide-react';
 
+/** Props: loja (tenantId). */
 interface PagarMeIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela integration_pagarme. */
 interface IntegrationData {
   id: string;
   tenant_id: string;
@@ -34,6 +44,8 @@ interface IntegrationData {
   enable_credit_card: boolean | null;
 }
 
+// ===== Seção: Componente principal =====
+/** Cartão da integração Pagar.me. Mostra o resumo (se já configurada) ou o formulário. */
 export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -52,6 +64,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
   });
   const [isEditing, setIsEditing] = useState(false);
 
+  // ===== Seção: Carregamento =====
   // Buscar integração existente
   const { data: integration, isLoading } = useQuery({
     queryKey: ['pagarme-integration', tenantId],
@@ -105,14 +118,17 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
     }
   }, [integration]);
 
+  // ===== Seção: Ações =====
   // Salvar integração
   const saveMutation = useMutation({
     mutationFn: async () => {
+      // Validação: pelo menos um método (Pix ou cartão) ligado
       if (!formData.enable_pix && !formData.enable_credit_card) {
         throw new Error('Pelo menos um método (PIX ou Cartão) deve estar habilitado');
       }
       console.log('[PagarMeIntegration] Salvando para tenant:', tenantId);
       
+      // Monta o que vai ser gravado (máximo de parcelas sempre entre 1 e 12)
       const dataToSave = {
         tenant_id: tenantId,
         api_key: formData.api_key || null,
@@ -131,6 +147,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
         updated_at: new Date().toISOString(),
       };
 
+      // Atualiza a linha existente ou cria uma nova (nova já nasce ativa)
       if (integration) {
         const { error } = await supabase
           .from('integration_pagarme')
@@ -147,6 +164,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
       }
     },
     onSuccess: () => {
+      // ATENÇÃO: o aviso diz que o Mercado Pago foi desativado, mas este arquivo não mexe em integration_mp (e o salvar mantém o is_active atual).
       // Invalidar queries relacionadas
       queryClient.invalidateQueries({ queryKey: ['pagarme-integration', tenantId] });
       queryClient.invalidateQueries({ queryKey: ['payment-integration', tenantId] });
@@ -229,6 +247,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
     },
   });
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -294,6 +313,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               </AlertDescription>
             </Alert>
 
+            {/* Resumo: ambiente e chaves (mascaradas) */}
             <div className="grid gap-2 text-sm">
               <div>
                 <span className="font-medium">Ambiente:</span>{' '}
@@ -353,6 +373,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               </AlertDescription>
             </Alert>
 
+            {/* Botão Editar */}
             <div className="flex gap-2">
               <Button onClick={() => setIsEditing(true)}>Editar Configurações</Button>
             </div>
@@ -365,6 +386,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
             }}
             className="space-y-4"
           >
+            {/* Campo API Key (secreta) */}
             <div className="space-y-2">
               <Label htmlFor="api_key">API Key (Secret Key) *</Label>
               <Input
@@ -380,6 +402,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               </p>
             </div>
 
+            {/* Campo Public Key */}
             <div className="space-y-2">
               <Label htmlFor="public_key">Public Key (Chave Pública)</Label>
               <Input
@@ -394,6 +417,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               </p>
             </div>
 
+            {/* Campo Webhook Secret */}
             <div className="space-y-2">
               <Label htmlFor="webhook_secret">Webhook Secret</Label>
               <Input
@@ -487,6 +511,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               </div>
             </div>
 
+            {/* Chave do modo Sandbox e aviso */}
             <div className="flex items-center space-x-2">
               <Switch
                 id="environment"
@@ -507,6 +532,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               </AlertDescription>
             </Alert>
 
+            {/* Métodos aceitos: Pix e cartão */}
             <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
               <h4 className="font-medium flex items-center gap-2">
                 <CreditCard className="h-4 w-4" />
@@ -527,6 +553,7 @@ export default function PagarMeIntegration({ tenantId }: PagarMeIntegrationProps
               )}
             </div>
 
+            {/* Botões Salvar e Ativar / Cancelar */}
             <div className="flex gap-2">
 
               <Button

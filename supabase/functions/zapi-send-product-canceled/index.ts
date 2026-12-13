@@ -1,3 +1,16 @@
+/**
+ * zapi-send-product-canceled — avisa o cliente pelo WhatsApp que um produto foi cancelado/removido do pedido dele.
+ *
+ * Quem chama: gatilhos do banco e telas do painel quando um item sai do carrinho/pedido.
+ * Corpo: tenant_id, customer_phone, product_name e (opcional) product_code.
+ *
+ * Passos: valida o corpo → confere a loja → lê credenciais (integration_whatsapp; respeita a chave
+ *   "enviar aviso de produto cancelado") → limite de mensagens por minuto da loja → template PRODUCT_CANCELED
+ *   → push primeiro (se enviou push, não manda WhatsApp) → consentimento V2 → espera anti-bloqueio → envia
+ *   pela uazapi ou Z-API → registra em whatsapp_messages.
+ *
+ * Tabelas: tenants, integration_whatsapp, whatsapp_templates, whatsapp_messages (e as de consentimento via consent-v2).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { checkConsent, logSkipped } from "../_shared/consent-v2.ts";
@@ -18,13 +31,16 @@ import {
 import { tryPushBeforeWhatsApp } from "../_shared/push-fallback.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+// Cabeçalhos CORS (aceita também o cabeçalho x-webhook-secret).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-webhook-secret",
 };
 
+// Endereço base da API da Z-API.
 const ZAPI_BASE_URL = "https://api.z-api.io";
 
+// Formato do corpo da requisição.
 interface ProductCanceledRequest {
   tenant_id: string;
   customer_phone: string;
@@ -32,6 +48,8 @@ interface ProductCanceledRequest {
   product_code?: string;
 }
 
+// Verificação de chamada interna: aceita se vier com a chave de serviço ou do próprio domínio do Supabase.
+// ATENÇÃO: no fim sempre devolve verdadeiro (só registra um aviso), então na prática nunca bloqueia ninguém.
 function validateInternalRequest(req: Request): boolean {
   const authHeader = req.headers.get("authorization");
   const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -43,6 +61,8 @@ function validateInternalRequest(req: Request): boolean {
   return true;
 }
 
+// Lê a integração WhatsApp ativa da loja. Devolve null se faltar credencial, um marcador "desligado"
+// se a loja desativou este aviso, ou os dados do provedor (uazapi ou Z-API).
 async function getCredentials(supabase: any, tenantId: string) {
   const { data, error } = await supabase
     .from("integration_whatsapp")
@@ -69,6 +89,7 @@ async function getCredentials(supabase: any, tenantId: string) {
   };
 }
 
+// Busca o template PRODUCT_CANCELED da loja; se estiver desativado avisa, se não existir usa um texto padrão.
 async function getTemplate(supabase: any, tenantId: string): Promise<{ disabled: boolean; content: string | null }> {
   const { data: template } = await supabase
     .from("whatsapp_templates")
@@ -81,12 +102,14 @@ async function getTemplate(supabase: any, tenantId: string): Promise<{ disabled:
   return { disabled: false, content: "O produto \"{{produto}}\" foi cancelado do seu pedido.\n\nQualquer duvida, entre em contato conosco." };
 }
 
+// Limpa o telefone (só dígitos, sem zeros à esquerda) e garante o DDI 55.
 function formatPhoneNumber(phone: string): string {
   let cleaned = phone.replace(/\D/g, "").replace(/^0+/, "");
   if (!cleaned.startsWith("55")) cleaned = "55" + cleaned;
   return cleaned;
 }
 
+// Troca as variáveis do template (produto e código) pelos dados recebidos.
 function formatMessage(template: string, data: ProductCanceledRequest): string {
   let productDisplay = data.product_name;
   if (data.product_code) productDisplay = data.product_name + " (" + data.product_code + ")";
@@ -95,6 +118,7 @@ function formatMessage(template: string, data: ProductCanceledRequest): string {
     .replace(/\{\{codigo\}\}/g, data.product_code || "");
 }
 
+// Valida o corpo: campos obrigatórios, nome até 200 caracteres e telefone entre 10 e 15 dígitos.
 function validateRequest(body: any): body is ProductCanceledRequest {
   if (!body || typeof body !== "object") return false;
   if (!body.tenant_id || typeof body.tenant_id !== "string") return false;
@@ -106,6 +130,7 @@ function validateRequest(body: any): body is ProductCanceledRequest {
   return true;
 }
 
+// ===== Seção: Entrada e validações =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   observeCaller(req, "zapi-send-product-canceled"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -129,11 +154,13 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Confere se a loja existe.
     const { data: tenant, error: tenantError } = await supabase.from("tenants").select("id").eq("id", tenant_id).maybeSingle();
     if (tenantError || !tenant) {
       return new Response(JSON.stringify({ error: "Tenant nao encontrado", sent: false }), { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // ===== Seção: Credenciais, limite e template =====
     const credentials = await getCredentials(supabase, tenant_id);
     if (!credentials) {
       return new Response(JSON.stringify({ error: "WhatsApp nao configurado", sent: false }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -142,6 +169,7 @@ serve(async (req) => {
       return new Response(JSON.stringify({ sent: false, disabled: true }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // Limite de mensagens por minuto por loja (anti-bloqueio, contado na memória da função).
     if (!checkTenantRateLimit(tenant_id)) {
       return new Response(JSON.stringify({ sent: false, rateLimited: true }), { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
@@ -152,6 +180,7 @@ serve(async (req) => {
       return new Response(JSON.stringify({ sent: false, disabled: true }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // Monta o texto final, com uma pequena variação para não parecer mensagem repetida.
     const template = templateResult.content!;
     const baseMessage = formatMessage(template, body);
     const message = addMessageVariation(baseMessage);
@@ -172,6 +201,7 @@ serve(async (req) => {
     }
 
 
+    // ===== Seção: Consentimento e espera =====
     // CONSENT V2: respeita bloqueio (waiting_reply/blocked)
     const consent = await checkConsent(supabase, tenant_id, formattedPhone);
     if (!consent.allow) {
@@ -180,17 +210,21 @@ serve(async (req) => {
       return new Response(JSON.stringify({ sent: false, skipped: "consent_" + consent.reason }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // Se o mesmo telefone recebeu mensagem há pouco, esta chamada espera alguns segundos antes de seguir.
     const throttleDelay = await getThrottleDelay(formattedPhone);
     if (throttleDelay > 0) console.log("[zapi-send-product-canceled] Throttle delay: " + (throttleDelay / 1000).toFixed(1) + "s");
 
+    // ===== Seção: Envio pelo WhatsApp =====
     let sendOk = false;
 
     if (credentials.provider === "uazapi") {
+      // uazapi: mostra "online" e "digitando" antes de enviar.
       await sendPresenceAvailable(credentials.uaz, formattedPhone);
       await runTypingSegments(credentials.uaz, formattedPhone, message.length);
       const result = await uazSendText(credentials.uaz, formattedPhone, message);
       sendOk = result.success;
     } else {
+      // Z-API: simula digitação e aplica a pausa anti-bloqueio antes de enviar.
       await simulateTyping(credentials.instanceId, credentials.token, credentials.clientToken, formattedPhone, message.length, true);
       const delayMs = await antiBlockDelayLive();
       logAntiBlockDelay("zapi-send-product-canceled", delayMs);
@@ -209,6 +243,7 @@ serve(async (req) => {
       sendOk = response.ok;
     }
 
+    // ===== Seção: Registro no histórico =====
     await supabase.from("whatsapp_messages").insert({
       tenant_id,
       phone: formattedPhone,

@@ -1,3 +1,10 @@
+/**
+ * BlingPaymentSettings — cartão "Formas de Pagamento no Bling".
+ * Usado por: BlingIntegration.tsx (aparece com o Bling autorizado).
+ * O que faz: a loja digita o ID de cada forma de pagamento cadastrada no Bling (PIX, crédito, débito, boleto, outros)
+ * e isso é salvo nas colunas bling_payment_id_* da tabela `integration_bling`. Esses IDs são usados ao enviar o pedido
+ * ao Bling, para ele chegar com a forma de pagamento certa.
+ */
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -9,10 +16,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from 'sonner';
 import { Loader2, Save, CreditCard, Info } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface BlingPaymentSettingsProps {
   tenantId: string;
 }
 
+/** Campos da tela: cada `key` é o nome da coluna em `integration_bling` que guarda o ID da forma de pagamento no Bling. */
 const PAYMENT_FIELDS = [
   { key: 'bling_payment_id_pix', label: 'PIX', description: 'ID da forma de pagamento PIX no Bling' },
   { key: 'bling_payment_id_credit_card', label: 'Cartão de Crédito', description: 'ID da forma de pagamento Cartão de Crédito no Bling' },
@@ -21,10 +30,13 @@ const PAYMENT_FIELDS = [
   { key: 'bling_payment_id_other', label: 'Outros / Dinheiro', description: 'ID da forma para pagamentos não mapeados' },
 ] as const;
 
+/** Cartão com um campo numérico por forma de pagamento e o botão de salvar. Não aparece se a integração não existir. */
 export default function BlingPaymentSettings({ tenantId }: BlingPaymentSettingsProps) {
   const queryClient = useQueryClient();
   const [values, setValues] = useState<Record<string, string>>({});
 
+  // Lê a linha da integração da loja.
+  // ATENÇÃO: usa a mesma queryKey ['bling-integration', tenantId] do BlingIntegration.tsx, mas com outra função de busca (cache compartilhado).
   const { data: integration } = useQuery({
     queryKey: ['bling-integration', tenantId],
     queryFn: async () => {
@@ -38,6 +50,7 @@ export default function BlingPaymentSettings({ tenantId }: BlingPaymentSettingsP
     },
   });
 
+  // Quando a integração chega, preenche os campos com os IDs já salvos (vazio se não houver).
   useEffect(() => {
     if (integration) {
       const newValues: Record<string, string> = {};
@@ -49,6 +62,7 @@ export default function BlingPaymentSettings({ tenantId }: BlingPaymentSettingsP
     }
   }, [integration]);
 
+  // Salva os IDs: campo vazio vira null, preenchido vira número.
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!integration?.id) throw new Error('Integração não encontrada');

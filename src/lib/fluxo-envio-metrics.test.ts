@@ -1,9 +1,16 @@
+/**
+ * Testes (bun test) das métricas do Fluxo de Envio (fluxo-envio-metrics.ts).
+ * Conferem que entradas/saídas de grupos compartilhados contam só para a campanha atribuída
+ * e que o total da loja inclui entradas sem campanha.
+ */
 import { describe, expect, mock, test } from 'bun:test';
 
+// Troca o cliente do Supabase por um objeto vazio (o teste não acessa o banco)
 mock.module('@/integrations/supabase/client', () => ({ supabase: {} }));
 const { summarizeFlowEvents } = await import('./fluxo-envio-metrics');
 import type { FlowGroupEvent } from './fluxo-envio-metrics';
 
+/** Cria um evento de grupo falso para o teste. */
 const event = (id: string, campaign_id: string | null, event_type = 'join'): FlowGroupEvent => ({
   id, campaign_id, event_type, click_id: null, group_id: 'shared-group',
   group_jid: 'shared-group@g.us', phone: '5511999999999', created_at: '2026-10-29T14:00:00-03:00',

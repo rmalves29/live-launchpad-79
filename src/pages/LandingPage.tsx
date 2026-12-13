@@ -1,3 +1,12 @@
+/**
+ * Arquivo: pages/LandingPage.tsx (rota pública /landing)
+ * Página de vendas do Cartzy completo (para quem vende em grupos de WhatsApp e lives).
+ * Só mostra textos e animações; os botões de contato abrem o WhatsApp comercial (WHATSAPP_URL)
+ * e "Entrar"/"Já tenho conta" levam para /auth. Não acessa banco.
+ * Seções na ordem: menu, topo (hero) com imagem do painel, barra de integrações, dores, tentativas que falharam,
+ * o que é o Cartzy, como funciona, funcionalidades, antes x depois, transformação, números, depoimentos, FAQ,
+ * chamada final e rodapé.
+ */
 import {
   MessageSquare,
   Package,
@@ -28,8 +37,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import cartzyLogo from "@/assets/cartzy-logo.png";
 import FuturisticFX from "@/components/landing/FuturisticFX";
 
+/** Link do WhatsApp comercial do Cartzy (botões "Quero conhecer", "Quero ver funcionando" e "Contato"). */
 const WHATSAPP_URL = "http://api.whatsapp.com/send?l=pt&phone=5531992904210";
 
+// CSS das animações (manchas flutuando, brilho, borda girando, linha de "scanner", aparecer ao rolar), injetado via <style>
 // ─── Efeitos visuais (CSS puro, sem libs) ───
 const FX_CSS = `
 @keyframes lpFloat { 0%,100% { transform: translate(0,0) scale(1); } 33% { transform: translate(40px,-30px) scale(1.08); } 66% { transform: translate(-30px,20px) scale(0.95); } }
@@ -133,6 +144,7 @@ function CountUp({ value, suffix = "" }: { value: string; suffix?: string }) {
   return <span ref={ref}>{display}{suffix}</span>;
 }
 
+/** Logo do Cartzy em 3 tamanhos; "invert" deixa o logo branco para fundo escuro. */
 function CartzyLogo({ size = "md", invert = false }: { size?: "sm" | "md" | "lg"; invert?: boolean }) {
   const sizes = { sm: "h-7", md: "h-10", lg: "h-20 md:h-24" };
   return (
@@ -144,10 +156,13 @@ function CartzyLogo({ size = "md", invert = false }: { size?: "sm" | "md" | "lg"
   );
 }
 
+/** Página de vendas do Cartzy. */
 export default function LandingPage() {
+  // Estado da tela: pergunta aberta do FAQ e menu do celular
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // ===== Seção: textos da página (listas que viram cards) =====
   // ─── Dores (na voz da cliente) ───
   const pains = [
     { icon: MessageSquare, title: "“Me passa o preço?” pela 40ª vez hoje", description: "Preço, frete, tamanho, forma de pagamento... as mesmas perguntas o dia inteiro, e você respondendo uma por uma enquanto as vendas escapam." },
@@ -168,6 +183,7 @@ export default function LandingPage() {
     { title: "Ficar 100% online pra não perder venda", quote: "“Eu virei escrava do celular. Meu negócio cresce... e a minha vida some.”" },
   ];
 
+  // Funcionalidades (cards da seção "Sua operação inteira em um só lugar")
   const features = [
     { icon: Package, title: "Pedido capturado sozinho", description: "A cliente comenta o código do produto no grupo ou na live — e o pedido entra no sistema montado: nome, produto, quantidade, valor. Sem você anotar nada." },
     { icon: MessageSquare, title: "WhatsApp que trabalha por você", description: "Confirmação de item, cobrança, pagamento aprovado e código de rastreio: tudo enviado automaticamente, com jeito de gente — não de robô." },
@@ -180,11 +196,13 @@ export default function LandingPage() {
     { icon: Globe, title: "+11 integrações", description: "Bling, Mercado Pago, Pagar.me, InfinitePay, Correios, Melhor Envio, Mandaê, Bagy, Omie e mais." },
   ];
 
+  // Nomes que passam na faixa de integrações
   const integrations = [
     "WhatsApp", "Bling", "Mercado Pago", "Pagar.me", "InfinitePay", "Correios",
     "Melhor Envio", "Mandaê", "Bagy", "Omie", "Instagram",
   ];
 
+  // Passo a passo da seção "Como funciona"
   const steps = [
     { step: "01", title: "Cliente comenta o código na live ou no grupo", description: "“C123” no comentário — pronto. O Cartzy captura e monta o pedido sozinho, mesmo no meio do caos da live." },
     { step: "02", title: "Ela recebe a confirmação no WhatsApp", description: "Mensagem automática com o item, valor e link pra finalizar. Rápido, organizado, com a sua cara." },
@@ -193,6 +211,7 @@ export default function LandingPage() {
     { step: "05", title: "Rastreio enviado automaticamente", description: "A cliente acompanha a entrega pelo WhatsApp. Você nem fica sabendo que ela ia perguntar." },
   ];
 
+  // Tabela "antes x depois"
   const comparison = [
     { without: "Caçar “eu quero” em 200 comentários", with: "Pedido montado sozinho na hora do comentário" },
     { without: "Cobrar no privado, uma por uma", with: "Link de pagamento automático em segundos" },
@@ -202,6 +221,7 @@ export default function LandingPage() {
     { without: "Presa no celular pra não perder venda", with: "Venda rodando enquanto você vive sua vida" },
   ];
 
+  // Depoimentos de antes/depois, depoimentos com estrelas, perguntas do FAQ e números de destaque
   const transformations = [
     { icon: Heart, before: "“Eu era a atendente, o caixa, o SAC e o estoque — tudo ao mesmo tempo.”", after: "“Agora eu sou a dona do negócio. O sistema é meu funcionário invisível — sem salário e sem drama.”" },
     { icon: Moon, before: "“Eu respondia mensagem até na cama. Não desligava nunca.”", after: "“Hoje eu durmo em paz. Não fico pensando ‘será que esqueci alguém?’.”" },
@@ -232,6 +252,7 @@ export default function LandingPage() {
     { value: "24/7", label: "Vendendo", description: "mesmo quando você não está online" },
   ];
 
+  // ===== Seção: tela =====
   return (
     <div className="min-h-screen bg-white text-slate-900 overflow-x-hidden font-sans">
       <style dangerouslySetInnerHTML={{ __html: FX_CSS }} />

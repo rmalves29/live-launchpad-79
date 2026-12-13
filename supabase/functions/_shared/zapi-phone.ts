@@ -1,7 +1,9 @@
 // Telefones e datas do webhook do WhatsApp (saídas do zapi-webhook na etapa 3 para poderem ser testadas).
 // Funções puras: não acessam banco nem WhatsApp.
+// Quem usa: Edge Function zapi-webhook.
 
 // Função para obter a data atual no timezone de Brasília (America/Sao_Paulo)
+/** Devolve a data de hoje em Brasília no formato AAAA-MM-DD. */
 export function getBrasiliaDateISO(): string {
   const now = new Date();
   // Brasília é UTC-3, então subtraímos 3 horas do UTC
@@ -16,10 +18,12 @@ export function getBrasiliaDateISO(): string {
   return `${year}-${month}-${day}`;
 }
 
+/** Deixa só os dígitos (vazio se não vier nada). */
 export function normalizeDigits(value?: string | null): string {
   return (value || '').replace(/\D/g, '');
 }
 
+/** Parece telefone brasileiro? (10–11 dígitos, ou 12–13 com 55, e DDD entre 11 e 99) */
 export function looksLikeBrazilianPhone(value?: string | null): boolean {
   let digits = normalizeDigits(value);
   if (!digits) return false;
@@ -33,6 +37,7 @@ export function looksLikeBrazilianPhone(value?: string | null): boolean {
   return !Number.isNaN(ddd) && ddd >= 11 && ddd <= 99;
 }
 
+/** Devolve o primeiro valor que parece telefone brasileiro (ou vazio). */
 export function firstValidPhone(...values: Array<string | undefined | null>): string {
   for (const value of values) {
     if (looksLikeBrazilianPhone(value)) return value || '';
@@ -40,6 +45,7 @@ export function firstValidPhone(...values: Array<string | undefined | null>): st
   return '';
 }
 
+/** Normaliza o telefone de um participante de grupo: tira o 55; ids longos (LID do WhatsApp) ficam como estão. */
 export function normalizeParticipantPhone(value?: string | null): string {
   const digits = normalizeDigits(value);
 
@@ -58,6 +64,7 @@ export function normalizeParticipantPhone(value?: string | null): string {
   return digits;
 }
 
+/** Gera um código curto (hash simples, base 36) de um texto, para reconhecer mensagens repetidas. */
 export function hashMessage(text: string): string {
   let hash = 0;
   for (let i = 0; i < text.length; i++) {
@@ -68,6 +75,10 @@ export function hashMessage(text: string): string {
   return hash.toString(36);
 }
 
+/**
+ * Normaliza telefone para o padrão DDD + número (sem 55). Ids de grupo/LID e números inválidos viram vazio.
+ * Com 10 dígitos, acrescenta o 9 (considera celular).
+ */
 export function normalizePhone(phone: string): string {
   if (!phone) return '';
 

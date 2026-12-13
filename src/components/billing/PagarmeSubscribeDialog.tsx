@@ -1,3 +1,9 @@
+/**
+ * PagarmeSubscribeDialog — janela de pagamento do plano Cartzy no cartão via Pagar.me (conta da plataforma).
+ * Quem usa: src/pages/RenovarAssinatura.tsx e src/pages/fluxo-envio/Pagamento.tsx.
+ * Chama a Edge Function `pagarme-create-subscription-v2` (assinatura recorrente) ou
+ * `pagarme-create-order` (pagamento único, mode="one_time"), mandando cartão, titular e endereço de cobrança.
+ */
 import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -7,6 +13,7 @@ import { Loader2, ShieldCheck } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 
+/** Props: plano (id, nome, preço, intervalo/ciclos ou dias), loja, e-mail do usuário e tipo de cobrança. */
 interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -22,8 +29,10 @@ interface Props {
   onSuccess?: () => void;
 }
 
+// Deixa só os números (CPF, telefone, CEP, cartão).
 const onlyDigits = (v: string) => v.replace(/\D/g, "");
 
+/** Janela de pagamento/assinatura do plano. */
 export function PagarmeSubscribeDialog({
   open,
   onOpenChange,
@@ -41,6 +50,7 @@ export function PagarmeSubscribeDialog({
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
 
+  // Dados do titular e do cartão.
   const [holderName, setHolderName] = useState("");
   const [holderDocument, setHolderDocument] = useState("");
   const [holderPhone, setHolderPhone] = useState("");
@@ -49,12 +59,14 @@ export function PagarmeSubscribeDialog({
   const [cardExpYear, setCardExpYear] = useState("");
   const [cardCvv, setCardCvv] = useState("");
 
+  // Endereço de cobrança.
   const [zip, setZip] = useState("");
   const [line1, setLine1] = useState("");
   const [line2, setLine2] = useState("");
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
 
+  /** Valida os campos, chama a Edge Function certa e avisa o resultado. */
   async function handleSubmit() {
     if (!holderName || !holderDocument || !cardNumber || !cardExpMonth || !cardExpYear || !cardCvv) {
       toast({ title: "Campos obrigatórios", description: "Preencha todos os dados do cartão", variant: "destructive" });
@@ -67,6 +79,8 @@ export function PagarmeSubscribeDialog({
 
     setLoading(true);
     try {
+      // Escolhe a função: pagamento único ou assinatura recorrente.
+      // ATENÇÃO: os dados do cartão (número e CVV) saem do navegador abertos para a Edge Function, sem tokenização no navegador.
       const fnName = mode === "one_time" ? "pagarme-create-order" : "pagarme-create-subscription-v2";
       const payload: any = {
         tenant_id: tenantId,
@@ -92,6 +106,7 @@ export function PagarmeSubscribeDialog({
           country: "BR",
         },
       };
+      // Campos que dependem do tipo: dias de acesso (único) ou intervalo/quantidade de ciclos (assinatura).
       payload.plan_name = planName;
       if (mode === "one_time") {
         payload.plan_days = planDays;
@@ -138,6 +153,7 @@ export function PagarmeSubscribeDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {/* Resumo do valor e da forma de cobrança */}
         <div className="space-y-4 py-2">
           <div className="rounded-md bg-muted/50 p-3 text-sm">
             <div className="flex items-center gap-2 font-medium">
@@ -155,6 +171,7 @@ export function PagarmeSubscribeDialog({
             </div>
           </div>
 
+          {/* Titular do cartão */}
           <div className="space-y-2">
             <h4 className="font-medium text-sm">Titular do cartão</h4>
             <div className="grid grid-cols-2 gap-2">
@@ -173,6 +190,7 @@ export function PagarmeSubscribeDialog({
             </div>
           </div>
 
+          {/* Dados do cartão */}
           <div className="space-y-2">
             <h4 className="font-medium text-sm">Dados do cartão</h4>
             <div className="grid grid-cols-6 gap-2">
@@ -195,6 +213,7 @@ export function PagarmeSubscribeDialog({
             </div>
           </div>
 
+          {/* Endereço de cobrança */}
           <div className="space-y-2">
             <h4 className="font-medium text-sm">Endereço de cobrança</h4>
             <div className="grid grid-cols-6 gap-2">

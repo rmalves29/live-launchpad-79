@@ -1,3 +1,13 @@
+/**
+ * pagarme-subscription-webhook — recebe os avisos da Pagar.me sobre as ASSINATURAS do plano do Cartzy (conta do Cartzy).
+ * Quem chama: a Pagar.me (eventos subscription.*, charge.* e invoice.*).
+ * Segurança: se não houver assinatura HMAC válida, cada evento é conferido direto na API da Pagar.me antes de usar.
+ * O que faz: charge.paid estende a validade da empresa (31 dias no mensal), libera os módulos do plano, registra comissão
+ * de afiliado e avisa os admins do Cartzy; falha marca a assinatura como atrasada; cancelamento marca como cancelada.
+ * Pagamentos de links compartilhados (sem empresa) vão para a função do banco platform_pagarme_payment.
+ * Tabelas: subscription_recurrences, tenants, webhook_logs. Banco: platform_affiliate_cancel_commission,
+ * platform_affiliate_record_commission, platform_pagarme_payment. Também chama a função self-signup (boas-vindas).
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { createHmac } from "node:crypto";
 import { notifyCartzyAdmins } from "../_shared/admin-push-notify.ts";
@@ -6,12 +16,14 @@ import { getModulePlan, planKeyForSubscription } from "../_shared/plan-modules.t
 // Regra de 16/11/2026: cada mensalidade paga credita 31 dias (mesma regra do pagamento por link compartilhado).
 const DIAS_CREDITO_MENSAL = 31;
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+/** Monta resposta JSON com CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -19,8 +31,10 @@ function json(body: unknown, status = 200) {
   });
 }
 
+/** Data e hora atual em texto ISO. */
 const now0 = () => new Date().toISOString();
 
+/** Lê empresa e plano do código antigo da assinatura (formato legado com o uuid da empresa e basic/pro/enterprise). */
 function parseCodeForTenant(code?: string | null): { tenant_id?: string; plan_id?: string } {
   if (!code) return {};
   // orderzap-sub-<TENANT_UUID>-<PLAN> (formato legado)
@@ -29,6 +43,7 @@ function parseCodeForTenant(code?: string | null): { tenant_id?: string; plan_id
   return { tenant_id: m[1], plan_id: m[2] };
 }
 
+// ===== Seção: Entrada e conferência do aviso =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
@@ -54,10 +69,12 @@ Deno.serve(async (req) => {
     return json({ error: "invalid json" }, 400);
   }
 
+  // Sem HMAC: confirma o evento na API da Pagar.me e usa os dados verdadeiros de lá
   if (!hmacOk) {
     const apiKey = Deno.env.get("PAGARME_ORDERZAP_API_KEY");
     const t: string = event?.type || "";
     const d = event?.data || {};
+    /** Registra no log e recusa o aviso (401) quando não dá para confirmar na Pagar.me. */
     const reject = async (why: string) => {
       console.warn("[pagarme-sub-webhook] não confirmado no Pagar.me:", why);
       await supabase.from("webhook_logs").insert({
@@ -68,12 +85,14 @@ Deno.serve(async (req) => {
       return json({ error: "not verified" }, 401);
     };
     if (!apiKey) return await reject("sem api key");
+    /** GET na API da Pagar.me com a chave do Cartzy; devolve o JSON ou null. */
     const get = async (path: string) => {
       const r = await fetch(`https://api.pagar.me/core/v5${path}`, {
         headers: { Authorization: "Basic " + btoa(`${apiKey}:`) },
       });
       return r.ok ? await r.json().catch(() => null) : null;
     };
+    /** Acha o id da assinatura dentro de uma cobrança/fatura (os campos variam). */
     const subIdOf = (o: any) =>
       o?.subscription_id || o?.subscriptionId || o?.subscription?.id || o?.invoice?.subscription_id ||
       o?.invoice?.subscriptionId || o?.invoice?.subscription?.id || null;
@@ -101,6 +120,7 @@ Deno.serve(async (req) => {
     }
   }
 
+  // ===== Seção: Tratamento do evento =====
   const type: string = event?.type || "";
   const data = event?.data || {};
   console.log("[pagarme-sub-webhook] event:", type);
@@ -112,6 +132,7 @@ Deno.serve(async (req) => {
     else if (n) console.log("[pagarme-sub-webhook] comissões canceladas:", n);
   }
 
+  // ===== Seção: Descobre a assinatura, a empresa, o plano e o intervalo =====
   try {
     // Resolver subscription_id e tenant_id
     let subscriptionId: string | undefined;
@@ -156,6 +177,7 @@ Deno.serve(async (req) => {
       intervalMonths = planId === "enterprise" ? 12 : planId === "pro" ? 6 : 1;
     }
 
+    // ===== Seção: Pagamento sem empresa conhecida (links compartilhados) =====
     if (!tenantId) {
       // Links recorrentes compartilhados (pagarme_recurring_links) chegam sem tenant: atribui ao tenant pelo pagador
       // (mapeamento salvo, documento, e-mail ou telefone) só para comissão de afiliado; sem casar, fica "sem empresa vinculada".
@@ -193,6 +215,7 @@ Deno.serve(async (req) => {
       return json({ ok: true, warning: "tenant not resolved" });
     }
 
+    // ===== Seção: Ações por tipo de evento =====
     const now = new Date();
 
     // O Pagar.me manda invoice.paid E charge.paid para a MESMA mensalidade (com ids diferentes). Estender nos dois somava
@@ -276,6 +299,7 @@ Deno.serve(async (req) => {
           current_period_end: nextBilling || extended.toISOString(),
         })
         .eq("pagarme_subscription_id", subscriptionId!);
+    // Cobrança falhou: assinatura fica "atrasada"
     } else if (type === "charge.payment_failed" || type === "subscription.charge_failed") {
       await supabase
         .from("subscription_recurrences")
@@ -286,6 +310,7 @@ Deno.serve(async (req) => {
           last_charge_id: charge?.id || null,
         })
         .eq("pagarme_subscription_id", subscriptionId!);
+    // Assinatura cancelada/apagada
     } else if (type === "subscription.canceled" || type === "subscription.deleted") {
       await supabase
         .from("subscription_recurrences")
@@ -294,6 +319,7 @@ Deno.serve(async (req) => {
           canceled_at: now.toISOString(),
         })
         .eq("pagarme_subscription_id", subscriptionId!);
+    // Assinatura criada/atualizada: guarda a situação e o fim do período
     } else if (type === "subscription.created" || type === "subscription.updated") {
       const nextBilling = subscription?.next_billing_at || subscription?.current_cycle?.end_at || null;
       await supabase
@@ -305,6 +331,7 @@ Deno.serve(async (req) => {
         .eq("pagarme_subscription_id", subscriptionId!);
     }
 
+    // Registra o evento processado
     await supabase.from("webhook_logs").insert({
       webhook_type: `pagarme_subscription:${type}`,
       status_code: 200,

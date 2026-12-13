@@ -1,6 +1,12 @@
+/**
+ * Arquivo: pages/NotFound.tsx
+ * Página "404 - não encontrada", mostrada quando a rota não existe (Route path="*" em src/App.tsx).
+ * Registra no console qual endereço foi tentado e oferece link para voltar ao início.
+ */
 import { useLocation } from "react-router-dom";
 import { useEffect } from "react";
 
+/** Tela 404 (textos em inglês). */
 const NotFound = () => {
   const location = useLocation();
 

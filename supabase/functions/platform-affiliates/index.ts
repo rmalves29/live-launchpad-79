@@ -1,25 +1,35 @@
 // Programa de afiliados da plataforma Cartzy: clique, landing, lead, cadastro de afiliado e PIX do afiliado.
+// Quem chama: a landing pública de afiliados (clique, info, lead), a tela de cadastro de afiliado (signup)
+// e o painel do afiliado logado (update_pix). Ações: click, landing_info, lead, signup, update_pix.
+// Tabelas: platform_affiliates, platform_affiliate_clicks, platform_affiliate_leads, platform_affiliate_settings, profiles.
+// O cadastro cria o login do afiliado (status "pendente"); a aprovação é feita pelo super admin em outra tela.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { affiliateCodeFromName, normalizePhone, isValidEmail } from "./rules.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+/** Monta resposta JSON com CORS. */
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+// Conexão com o banco (service role) criada uma vez para todas as requisições
 const url = Deno.env.get("SUPABASE_URL")!;
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
 const sb = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+/** Converte em texto sem espaços nas pontas, limitado a max letras. */
 const s = (v: unknown, max = 300) => String(v ?? "").trim().slice(0, max);
 
+/** Calcula o hash SHA-256 (em hexadecimal) de um texto; usado para guardar o IP sem expor o número. */
 async function sha256(t: string) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
   return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Acha um afiliado APROVADO pelo código (só letras e números, maiúsculas). Devolve id, nome e código ou null. */
 async function approvedByCode(codigo: unknown) {
   const c = s(codigo, 30).toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!c) return null;
@@ -27,11 +37,13 @@ async function approvedByCode(codigo: unknown) {
   return data;
 }
 
+/** Número de WhatsApp (só dígitos) configurado para atendimento dos afiliados. */
 async function whatsappNumber() {
   const { data } = await sb.from("platform_affiliate_settings").select("affiliate_whatsapp").eq("id", 1).maybeSingle();
   return (data?.affiliate_whatsapp || "").replace(/\D/g, "");
 }
 
+/** Gera um código de afiliado ainda livre a partir do primeiro nome (tenta com número no fim; por último, número aleatório). */
 async function freeCode(nome: string) {
   const base = affiliateCodeFromName(nome);
   for (let i = 0; i < 50; i++) {
@@ -42,12 +54,14 @@ async function freeCode(nome: string) {
   return `${base.slice(0, 22)}${Math.floor(Math.random() * 1e6)}`;
 }
 
+// ===== Seção: Entrada da função (ações) =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
     const action = s(body?.action, 30);
 
+    // Registra um clique no link de um afiliado aprovado (IP guardado só como hash)
     if (action === "click") {
       const a = await approvedByCode(body.codigo);
       if (!a) return json({ success: true, valid: false });
@@ -61,11 +75,13 @@ Deno.serve(async (req) => {
       return json({ success: true, valid: true, codigo: a.codigo, nome: a.nome });
     }
 
+    // Dados da landing: WhatsApp de atendimento e o afiliado do código, se aprovado
     if (action === "landing_info") {
       const a = await approvedByCode(body.codigo);
       return json({ success: true, whatsapp: await whatsappNumber(), affiliate: a ? { codigo: a.codigo, nome: a.nome } : null });
     }
 
+    // Lead da landing (nome, WhatsApp, Instagram), ligado ao afiliado do link quando houver
     if (action === "lead") {
       const nome = s(body.nome, 120);
       const whatsapp = normalizePhone(s(body.whatsapp, 30));
@@ -77,6 +93,7 @@ Deno.serve(async (req) => {
       return json({ success: true, whatsapp: await whatsappNumber(), affiliate: a ? { codigo: a.codigo, nome: a.nome } : null });
     }
 
+    // Cadastro de afiliado: cria o login, o perfil com papel "affiliate" e a linha do afiliado com código livre
     if (action === "signup") {
       const nome = s(body.nome, 120);
       const email = s(body.email, 200).toLowerCase();
@@ -103,10 +120,12 @@ Deno.serve(async (req) => {
         });
         if (!error) ok = true; else if (error.code !== "23505") break;
       }
+      // Se não conseguiu gravar o afiliado, apaga o login criado para não deixar cadastro pela metade
       if (!ok) { await sb.auth.admin.deleteUser(uid); return json({ success: false, error: "Não foi possível concluir o cadastro" }); }
       return json({ success: true });
     }
 
+    // Afiliado logado troca a própria chave PIX
     if (action === "update_pix") {
       const auth = req.headers.get("Authorization") || "";
       if (!auth.startsWith("Bearer ")) return json({ error: "Unauthorized" }, 401);

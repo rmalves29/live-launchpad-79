@@ -7,23 +7,33 @@
 //      busca nome/foto do ganhador e grava o sorteio em group_raffles.
 // Quem está em vários grupos conta uma vez. Liberado só para as lojas de SORTEIO_GRUPOS_TENANTS.
 // Ações: groups | refresh_group | draw | history
+// Quem chama: tela src/pages/sorteio/GroupRaffle.tsx (login da loja, conferido por authorizeTenantCaller).
+// Tabelas: fe_groups, group_member_snapshots, fe_group_events, integration_whatsapp, customers, group_raffles.
+// APIs externas: Z-API ou UAZAPI (conforme o provedor do WhatsApp da loja) para ler membros e foto do ganhador.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { createUazapiClient, GroupNotFound } from "./uazapi-members.ts";
 import { applyEvents, buildPool, drawWinners, normPhone, phoneVariants, toMembers, type Member } from "./members.ts";
 
+/** Lojas liberadas para o sorteio por grupos (lista fixa no código). */
 export const SORTEIO_GRUPOS_TENANTS = ["b22bb1e6-e9a1-4469-aa4e-57ab13f29321"]; // FL Semi Joias
+/** Idade máxima (minutos) da leitura de um grupo para ele entrar no sorteio. */
 const MAX_AGE_MIN = 30;
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
+/** fetch com tempo limite (padrão 60 s); cancela a chamada se o WhatsApp demorar demais. */
 async function fetchT(url: string, init: RequestInit, ms = 60000) {
   const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
   try { return await fetch(url, { ...init, signal: c.signal }); } finally { clearTimeout(t); }
 }
 
+/**
+ * Lê os participantes de um grupo pela Z-API (tenta os metadados completos e, se falhar, os metadados "leves").
+ * Devolve a lista crua de participantes; dá erro se a resposta não trouxer participantes.
+ */
 async function membersZapi(cfg: any, jid: string): Promise<unknown[]> {
   const base = `https://api.z-api.io/instances/${cfg.zapi_instance_id}/token/${cfg.zapi_token}`;
   const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -36,6 +46,7 @@ async function membersZapi(cfg: any, jid: string): Promise<unknown[]> {
   return m.participants;
 }
 
+/** Busca a foto de perfil de um número pela Z-API (o nome volta vazio). Em qualquer erro devolve sem foto. */
 async function zapiContact(cfg: any, phone: string): Promise<{ image: string | null; name: string }> {
   try {
     const h: Record<string, string> = {};
@@ -46,11 +57,14 @@ async function zapiContact(cfg: any, phone: string): Promise<{ image: string | n
   } catch { return { image: null, name: "" }; }
 }
 
+/** Quantos minutos se passaram desde a data informada (infinito se não houver data). */
 const ageMin = (iso?: string | null) => iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity;
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   try {
+    // Valida a loja e quem está chamando; só lojas liberadas podem usar
     const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     const body = await req.json().catch(() => ({}));
     const tenantId = typeof body?.tenant_id === "string" ? body.tenant_id : "";
@@ -59,11 +73,13 @@ Deno.serve(async (req) => {
     if (!guard.ok) return guardResponse(guard, cors);
     if (!SORTEIO_GRUPOS_TENANTS.includes(tenantId)) return json({ success: false, error: "Sorteio por grupos não disponível para esta loja." }, 403);
 
+    // Grupos ativos da loja e configuração do WhatsApp (Z-API ou UAZAPI)
     const { data: groups } = await sb.from("fe_groups")
       .select("id, group_jid, group_name, participant_count, is_active, is_admin")
       .eq("tenant_id", tenantId).order("group_name");
     const activeGroups = (groups || []).filter((g: any) => g.is_active !== false && g.group_jid);
 
+    /** Carrega a última leitura de cada grupo (mapa por identificador do grupo). */
     const loadSnapshots = async () => {
       const { data } = await sb.from("group_member_snapshots")
         .select("group_jid, read_at, status, error, member_count, no_phone_count, members").eq("tenant_id", tenantId);
@@ -89,6 +105,7 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ---------------- histórico dos últimos 30 sorteios ----------------
     if (body.action === "history") {
       const { data } = await sb.from("group_raffles")
         .select("id, created_at, groups_count, participants_count, winners, groups_failed")
@@ -104,6 +121,7 @@ Deno.serve(async (req) => {
       if (!g) return json({ success: false, error: "Grupo não encontrado." }, 404);
       let row: any;
       try {
+        // Lê os membros pelo provedor da loja e separa quem veio sem número
         const raw = uaz ? await uaz.groupMembers(g.group_jid) : await membersZapi(cfg, g.group_jid);
         const { members, semNumero } = toMembers(raw);
         row = { status: "ok", error: null, member_count: members.length, no_phone_count: semNumero, members };
@@ -126,12 +144,14 @@ Deno.serve(async (req) => {
     if (body.action !== "draw") return json({ success: false, error: "Ação inválida" }, 400);
 
     // ---------------- sorteio ----------------
+    // Grupos escolhidos (ou todos), quantidade de ganhadores (1 a 20) e telefones a excluir
     const ids: string[] = Array.isArray(body.group_ids) ? body.group_ids.filter((x: unknown) => typeof x === "string") : [];
     const chosen = ids.length ? activeGroups.filter((g: any) => ids.includes(g.id)) : activeGroups;
     if (!chosen.length) return json({ success: false, error: "Escolha pelo menos um grupo." });
     const count = Math.max(1, Math.min(20, Math.floor(Number(body.winners) || 1)));
     const exclude: string[] = Array.isArray(body.exclude_phones) ? body.exclude_phones.map(normPhone).filter(Boolean) : [];
 
+    // Só entram grupos lidos com sucesso há no máximo 30 min; os outros vão para a lista "grupos fora"
     const snaps = await loadSnapshots();
     const fresh = chosen.filter((g: any) => { const s = snaps.get(g.group_jid); return s?.status === "ok" && ageMin(s.read_at) <= MAX_AGE_MIN; });
     const notUsed = chosen.filter((g: any) => !fresh.includes(g)).map((g: any) => {
@@ -152,6 +172,7 @@ Deno.serve(async (req) => {
       semNumero += Number(s.no_phone_count || 0);
     }
 
+    // Junta todos (cada número uma vez), tira admins, o número da loja e os excluídos; depois sorteia
     const { pool, admins } = buildPool(byGroup, { storePhones: [cfg?.connected_phone || ""], exclude });
     if (!pool.length) return json({ success: false, error: "Nenhum participante disponível para o sorteio.", grupos_fora: notUsed });
 
@@ -164,6 +185,7 @@ Deno.serve(async (req) => {
       return { ...w, name: (cust?.[0]?.name || "").trim() || info.name || w.name || "", whatsapp_name: info.name || null, image: info.image };
     }));
 
+    // Grava o sorteio no histórico (group_raffles); erro aqui só vai para o log
     const oldest = fresh.reduce((min: string | null, g: any) => { const r = snaps.get(g.group_jid)?.read_at; return !min || r < min ? r : min; }, null);
     const { data: saved, error } = await sb.from("group_raffles").insert({
       tenant_id: tenantId,

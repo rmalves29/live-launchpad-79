@@ -1,20 +1,36 @@
 // Vendas pelo Instagram — tipos, carga de dados e agregações do painel.
 // A live é detectada sozinha: cada media_id com comentários is_live = true é uma live.
+// Quem usa: painel src/pages/instagram/Index.tsx e as abas em src/components/instagram-vendas/ (LiveTab, ReportsTab, OrdersTab...).
+// Aqui ficam só tipos, regras de status, formatação, agrupamento de lives, resumo (summarize) e CSV; a carga do banco fica em useInstagramVendas.ts.
 
+// ===== Seção: Tipos (configuração, posts, sacolas, produtos, comentários) =====
+/** Como a live aceita códigos: só o produto em tela ou qualquer código. */
 export type LiveMode = 'on_screen' | 'all_codes';
+/** Configurações de vendas pelo Instagram da loja (tabela instagram_sales_settings). */
 export interface Settings { tenant_id: string; live_mode: LiveMode; reservation_minutes: number; post_send_delay_minutes: number; ignored_usernames: string[]; reservation_enabled?: boolean; msg_payment_link?: string | null; msg_ask_phone?: string | null }
+/** Post/reels configurado para vender (tabela instagram_sale_posts). */
 export interface SalePost { id: string; media_id: string; title: string | null; permalink: string | null; accepted_codes: string[] | null; ends_at: string | null; is_active: boolean; created_at: string }
+/** Sacola de uma cliente (tabela instagram_sale_bags): itens, total, status e envio do link. */
 export interface Bag { id: string; username: string | null; customer_phone: string | null; source: string; status: string; items_count: number; total_amount: number; last_comment_at: string; send_after: string | null; link_sent_at: string | null; reserved_until: string | null; last_error: string | null; media_id: string | null; order_id: number | null }
+/** Produto do catálogo (só os campos usados no painel). */
 export interface Product { id: number; code: string; name: string; stock: number; price: number; image_url: string | null }
+/** Comentário do Instagram (tabela instagram_live_comments) com o código achado e o que aconteceu com ele. */
 export interface CommentRow { id: string; username: string | null; comment_text: string; product_code: string | null; comment_status: string | null; matched_qty: number | null; created_at: string; is_live: boolean | null; media_id: string | null; order_id: number | null }
 
+// ===== Seção: Regras e formatação =====
+/** Status de comentário que significam "virou venda". */
 export const SOLD = new Set(['added', 'repeat_added', 'processed', 'order_created', 'cart_added']);
+/** Comentário conta como vendido se tem código e (status de venda ou pedido ligado). */
 export const isSold = (c: CommentRow) => !!c.product_code && (SOLD.has(String(c.comment_status)) || !!c.order_id);
 
+/** Formata número como R$. */
 export const money = (v: number) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+/** Data e hora curtas (dd/mm hh:mm) ou "—". */
 export const dt = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');
+/** Dia da semana + dd/mm. */
 export const day = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' });
 
+/** Nome e cor de cada status de sacola. */
 export const BAG_STATUS: Record<string, { label: string; tone: string }> = {
   open: { label: 'Sacola aberta', tone: 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300' },
   pending_phone: { label: 'Sem WhatsApp', tone: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' },
@@ -24,14 +40,18 @@ export const BAG_STATUS: Record<string, { label: string; tone: string }> = {
   cancelled: { label: 'Cancelada', tone: 'bg-muted text-muted-foreground' },
 };
 
+/** Nome mostrado para cada status de comentário. */
 export const COMMENT_STATUS: Record<string, string> = {
   added: 'Na sacola', repeat_added: 'Na sacola (+)', out_of_stock: 'Esgotado', not_found: 'Código não existe',
   not_for_live: 'Não é da live', not_on_screen: 'Fora do produto em tela', not_for_sale: 'Post não vende',
   ignored: 'Ignorado', no_code: 'Sem código', duplicate: 'Repetido',
 };
 
+// ===== Seção: Lives (detecção e agrupamento) =====
+/** Uma live no painel: início, fim, nº de comentários e se está no ar agora. */
 export interface LiveInfo { media_id: string; started_at: string; ended_at: string; comments: number; isNow: boolean }
 
+/** Live como o Instagram informou (tabela instagram_lives). */
 export interface IgLiveRow { media_id: string; status: string | null; started_at: string | null; last_seen_at: string | null; ended_at: string | null }
 
 /**
@@ -64,8 +84,12 @@ export function groupLives(comments: CommentRow[], igLives: IgLiveRow[] = []): L
     .sort((a, b) => Number(b.isNow) - Number(a.isNow) || b.started_at.localeCompare(a.started_at));
 }
 
+// ===== Seção: Resumo (números de uma live, post ou período) =====
+/** Números de um produto (código) no resumo. */
 export interface ProductStat { code: string; product: Product | null; comments: number; buyers: number; qty: number; revenue: number }
+/** Números de uma cliente no resumo. */
 export interface ClientStat { username: string; pieces: number; revenue: number; comments: number }
+/** Resumo completo usado pelos cartões, tabelas e CSV. */
 export interface Summary {
   comments: number; withCode: number; orders: number; revenue: number; clients: number; ticket: number; pieces: number;
   products: ProductStat[]; clientsTop: ClientStat[];
@@ -78,6 +102,7 @@ export function summarize(comments: CommentRow[], productsByCode: Map<string, Pr
   const orders = new Set<string>();
   let withCode = 0, revenue = 0, pieces = 0;
 
+    // Para cada comentário: conta por cliente; se tem código, conta por produto; se vendeu, soma peças e valor (qtd × preço do catálogo)
   for (const c of comments) {
     const user = (c.username || '').replace(/^@+/, '') || 'desconhecido';
     const cs = cli.get(user) || { username: user, pieces: 0, revenue: 0, comments: 0 };
@@ -101,6 +126,7 @@ export function summarize(comments: CommentRow[], productsByCode: Map<string, Pr
     cli.set(user, cs);
   }
 
+    // Clientes = quem comprou ao menos 1 peça; ticket = faturado ÷ clientes
   const buyers = [...cli.values()].filter((c) => c.pieces > 0);
   return {
     comments: comments.length,
@@ -115,6 +141,7 @@ export function summarize(comments: CommentRow[], productsByCode: Map<string, Pr
   };
 }
 
+// ===== Seção: Exportação CSV =====
 /** Baixa um CSV (separador ;, compatível com Excel pt-BR). */
 export function downloadCsv(filename: string, rows: Array<Array<string | number>>) {
   const esc = (v: string | number) => {
@@ -129,6 +156,7 @@ export function downloadCsv(filename: string, rows: Array<Array<string | number>
   URL.revokeObjectURL(a.href);
 }
 
+/** Linhas do CSV de um resumo: bloco de números, tabela de produtos e tabela de clientes (valores com vírgula). */
 export function summaryCsvRows(s: Summary): Array<Array<string | number>> {
   return [
     ['Resumo'],

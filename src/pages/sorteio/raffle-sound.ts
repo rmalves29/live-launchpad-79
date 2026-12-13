@@ -1,15 +1,25 @@
 // Sons do sorteio de eventos, feitos na hora com Web Audio (sem arquivos de áudio).
 // O áudio só é criado depois de um clique da usuária, como os navegadores exigem.
+// Quem usa: a janela do sorteio de eventos (EventRaffleModal), para o tique do giro, o suspense e a fanfarra do ganhador.
 
+/** Controles de som devolvidos ao sorteio: tique, suspense, fanfarra, mudo e fechar. */
 export interface SomSorteio {
+  /** Tique curto a cada troca de nome no giro. */
   tick(): void;
   /** Tensão crescente nos segundos finais do giro. */
   suspense(segundos: number): void;
+  /** Música de vitória quando a ganhadora aparece. */
   fanfarra(): void;
+  /** Liga/desliga o som sem parar o que está tocando. */
   mudo(valor: boolean): void;
+  /** Encerra o áudio de vez. */
   fechar(): void;
 }
 
+/**
+ * Cria o "aparelho de som" do sorteio. Recebe se deve começar mudo.
+ * Devolve os controles, ou nulo se o navegador não tiver Web Audio.
+ */
 export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
   const Ctx: typeof AudioContext | undefined = (window as any).AudioContext || (window as any).webkitAudioContext;
   if (!Ctx) return null;
@@ -17,6 +27,7 @@ export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
   try { ctx = new Ctx(); } catch { return null; }
   void ctx.resume().catch(() => {});
 
+  // Saída geral (volume/mudo) passando por um limitador para não estourar o som
   const saida = ctx.createGain();
   saida.gain.value = comecarMudo ? 0 : 1;
   const limitador = ctx.createDynamicsCompressor();
@@ -25,6 +36,7 @@ export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
   let ultimoTick = 0;
   let fechado = false;
 
+  /** Toca uma nota (frequência, início, duração e volume) com dois osciladores levemente desafinados. */
   const nota = (freq: number, inicio: number, dur: number, volume: number) => {
     const filtro = ctx.createBiquadFilter();
     filtro.type = 'lowpass';
@@ -47,6 +59,7 @@ export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
   };
 
   return {
+    /** Tique: um clique curto e agudo, no máximo um a cada 40 ms. */
     tick() {
       if (fechado) return;
       const t = ctx.currentTime;
@@ -63,6 +76,7 @@ export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
       o.start(t);
       o.stop(t + 0.07);
     },
+    /** Suspense: som grave que sobe e treme cada vez mais rápido durante os segundos informados. */
     suspense(segundos: number) {
       if (fechado || segundos <= 0.2) return;
       const t = ctx.currentTime;
@@ -90,6 +104,7 @@ export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
       o.start(t); tremor.start(t);
       o.stop(fim + 0.05); tremor.stop(fim + 0.05);
     },
+    /** Fanfarra: arpejo subindo e acorde final com um "prato" de ruído. */
     fanfarra() {
       if (fechado) return;
       const t = ctx.currentTime + 0.02;
@@ -119,10 +134,12 @@ export function criarSomSorteio(comecarMudo: boolean): SomSorteio | null {
       ruido.connect(agudo).connect(g).connect(saida);
       ruido.start(t + 1.02);
     },
+    /** Mudo: sobe ou baixa o volume geral suavemente. */
     mudo(valor: boolean) {
       if (fechado) return;
       saida.gain.setTargetAtTime(valor ? 0 : 1, ctx.currentTime, 0.015);
     },
+    /** Fechar: encerra o áudio (só uma vez). */
     fechar() {
       if (fechado) return;
       fechado = true;

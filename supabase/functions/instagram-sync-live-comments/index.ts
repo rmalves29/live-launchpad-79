@@ -1,11 +1,23 @@
+/**
+ * instagram-sync-live-comments — busca os comentários das lives do Instagram que estão no ar e os processa.
+ *
+ * Quem chama: o cron do banco (instagram-sync-live-comments-every-minute), a cada minuto; pode receber um tenant_id
+ * para sincronizar só uma loja. Serve de reforço ao webhook: pega comentários que a Meta não entregou.
+ * O que faz, para cada loja com Instagram ativo: lista as lives no ar, registra/atualiza cada live em instagram_lives
+ * (e encerra as que sumiram, gravando o relatório da live), busca os comentários novos (até 5 páginas de 100) e
+ * entrega cada um, do mais antigo para o mais novo, à função instagram-webhook (com a chave interna), que cria os pedidos.
+ * Tabelas: integration_instagram, instagram_lives, instagram_live_comments (para não repetir comentário já processado).
+ */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { saveLiveReport } from "../_shared/ig-live-report.ts";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// Máximo de páginas de comentários lidas por live em cada execução
 const MAX_PAGES = 5;
 
 // Nunca grava access_token em log.
@@ -13,6 +25,7 @@ function redactToken(text: string) {
   return text.replace(/access_token=[^&\s"]+/g, 'access_token=[REDACTED]');
 }
 
+// ===== Seção: Tipos (pedido recebido, integração e dados da API do Instagram) =====
 interface RequestBody {
   tenant_id?: string;
   limit?: number;
@@ -47,6 +60,7 @@ interface GraphMedia {
   permalink?: string;
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -63,6 +77,7 @@ Deno.serve(async (req) => {
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
+    // Integrações ativas com token (só a loja pedida, se vier tenant_id)
     let integrationsQuery = supabase
       .from('integration_instagram')
       .select('tenant_id, page_id, instagram_account_id, instagram_username, access_token, page_access_token')
@@ -79,6 +94,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ success: false, error: integrationError.message }, 200);
     }
 
+    // Sincroniza uma loja por vez e soma o resumo
     const results = [];
     for (const integration of (integrations || []) as InstagramIntegrationRecord[]) {
       results.push(await syncIntegration(supabase, supabaseUrl, integration, limit, timestamp));
@@ -103,6 +119,8 @@ Deno.serve(async (req) => {
   }
 });
 
+// ===== Seção: Sincronização de uma loja =====
+/** Sincroniza uma loja: lives no ar, comentários novos de cada live e entrega ao webhook. Devolve contagens e erros. */
 async function syncIntegration(
   supabase: ReturnType<typeof createClient>,
   supabaseUrl: string,
@@ -126,6 +144,7 @@ async function syncIntegration(
     return result;
   }
 
+  // Lives no ar agora na conta da loja
   const mediaUrl = `https://graph.instagram.com/v21.0/me/live_media?fields=id,media_product_type,status,comments_count,timestamp,permalink&limit=10&access_token=${encodeURIComponent(token)}`;
   const mediaResponse = await fetch(mediaUrl);
   const mediaJson = await mediaResponse.json().catch(() => ({}));
@@ -168,6 +187,7 @@ async function syncIntegration(
       const pageComments = Array.isArray(commentsJson?.data) ? commentsJson.data as GraphComment[] : [];
       result.comments_seen += pageComments.length;
 
+      // Separa os comentários desta página que ainda não foram processados
       const pageIds = pageComments.map((comment) => comment.id).filter(Boolean);
       const pageExisting = new Set<string>();
       if (pageIds.length > 0) {
@@ -207,6 +227,7 @@ async function syncIntegration(
         continue;
       }
 
+      // Monta o evento no mesmo formato que a Meta envia e entrega à função instagram-webhook
       const username = comment.username || comment.from?.username || '';
       const userId = comment.from?.id || username || comment.id;
       const webhookPayload = {
@@ -259,6 +280,8 @@ async function syncIntegration(
   return result;
 }
 
+// ===== Seção: Registro das lives =====
+/** Cria/atualiza cada live no ar em instagram_lives e encerra (com relatório) as que não aparecem mais. */
 async function trackLives(
   supabase: ReturnType<typeof createClient>,
   tenantId: string,
@@ -328,6 +351,7 @@ async function trackLives(
   }
 }
 
+/** Lê o corpo JSON do pedido (vazio se não for POST ou não tiver corpo). */
 async function readBody(req: Request): Promise<RequestBody> {
 
   if (req.method !== 'POST') return {};
@@ -336,6 +360,7 @@ async function readBody(req: Request): Promise<RequestBody> {
   return JSON.parse(text) as RequestBody;
 }
 
+/** Atalho para responder JSON com CORS e o status escolhido. */
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,

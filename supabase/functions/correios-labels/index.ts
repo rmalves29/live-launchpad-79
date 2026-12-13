@@ -4,6 +4,17 @@
 // 1. POST /prepostagem/v1/prepostagens/rotulo/assincrono/pdf -> idRecibo
 // 2. Polling em GET /prepostagem/v1/prepostagens/rotulo/assincrono/{idRecibo}
 // 3. Retorna PDF base64 ou pending: true
+//
+// Visão geral (o fluxo acima é só o do rótulo; a função faz mais):
+// Quem chama: tela de Etiquetas (pages/etiquetas/Index.tsx, src/lib/correios-labels-download.ts), telas de Integrações >
+// Correios (CorreiosCWSLabels, CorreiosBoxSettings, CorreiosAutoRemessaSettings), a função tracking-posted-sync e o
+// pg_cron a cada minuto (ação auto_sweep = criar remessa automática dos pedidos pagos).
+// Ações (campo action): auto_sweep, save_sender, create_prepostagem, create_shipment, get_label, get_labels_batch,
+// cancel_shipment, get_tracking, download_label. Fora o auto_sweep, só usuário logado da própria loja (ou super admin).
+// Usa: tabelas shipping_integrations (credenciais: cartão de postagem fica em refresh_token, contrato em scope e o
+// remetente em JSON em webhook_secret), orders, cart_items, customers, tenants, app_settings, correios_auto_remessa_log;
+// função do banco correios_rotulo (gera/baixa rótulo no lote); API CWS dos Correios; declaracao.ts (declaração em PDF).
+// Os campos melhor_envio_shipment_id / melhor_envio_tracking_code do pedido guardam o id da remessa e o rastreio dos Correios.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { desenharDeclaracao, faltaNaDeclaracao, type Declaracao } from "./declaracao.ts";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
@@ -21,22 +32,27 @@ import {
   type PessoaPostagem,
 } from "../_shared/correios-prepostagem.ts";
 
+// ===== Seção: Configuração =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+/** Endereço base da API dos Correios e prefixo dos logs desta função. */
 const CORREIOS_BASE = "https://api.correios.com.br";
 const LOG_PREFIX = "[correios-labels]";
 
 // ----- Cache de token em memória (válido enquanto a function estiver quente) -----
+/** Dados do cartão de postagem devolvidos na autenticação (contrato, número e DR). */
 interface CorreiosCartaoData {
   contrato?: string | null;
   numero?: string | null;
   dr?: number | null;
 }
 
+/** Token guardado em memória, com validade e dados do cartão. */
 interface TokenCache {
   token: string;
   expiresAt: number; // epoch ms
@@ -44,18 +60,23 @@ interface TokenCache {
 }
 const tokenCache = new Map<string, TokenCache>();
 
+// ===== Seção: Utilitários de limpeza de dados =====
+/** Escreve no log com o prefixo da função. */
 function log(...args: unknown[]) {
   console.log(LOG_PREFIX, ...args);
 }
 
+/** Deixa só os números. */
 function sanitizeDigits(value: string | null | undefined): string {
   return (value || "").replace(/\D/g, "");
 }
 
+/** Sigla do estado em maiúsculas, com 2 letras. */
 function sanitizeUF(uf: string | null | undefined): string {
   return (uf || "").trim().toUpperCase().slice(0, 2);
 }
 
+/** Telefone só com números (DDD + número), sem o 55 do Brasil. */
 function sanitizePhone(phone: string | null | undefined): string {
   const digits = sanitizeDigits(phone);
   // Mantém DDD + número, remove código do país se vier com 55
@@ -64,10 +85,12 @@ function sanitizePhone(phone: string | null | undefined): string {
   return digits;
 }
 
+/** CPF/CNPJ só com números. */
 function sanitizeCNPJ(cnpj: string | null | undefined): string {
   return sanitizeDigits(cnpj);
 }
 
+/** CEP só com números (8 dígitos). */
 function sanitizeCEP(cep: string | null | undefined): string {
   return sanitizeDigits(cep).slice(0, 8);
 }
@@ -133,6 +156,7 @@ function normalizeRemetente(raw: any, fallbackCep: string): any {
   };
 }
 
+// ATENÇÃO: sempre declara um item "Acessorios" com o valor total (ou R$ 50); a observação recebida não é usada.
 // Declaração de conteúdo obrigatória para alguns serviços (ex: Mini Envios).
 // Distribui o valor total do pedido em um único item genérico.
 function buildDeclaracaoConteudo(totalAmount: number | null | undefined, _observacao?: string): any[] {
@@ -149,6 +173,8 @@ function buildDeclaracaoConteudo(totalAmount: number | null | undefined, _observ
 }
 
 // ----- Autenticação com cache -----
+// Autentica na API dos Correios com usuário/senha da API + cartão de postagem (e o contrato, se a 1ª tentativa falhar).
+// Guarda o token em memória por 23 horas. Devolve o token e os dados do cartão.
 async function getCorreiosToken(
   clientId: string,
   clientSecret: string,
@@ -217,6 +243,8 @@ async function getCorreiosToken(
 }
 
 // ----- Buscar credenciais do tenant -----
+// ===== Seção: Credenciais e remetente da loja =====
+/** Credenciais e configuração dos Correios de uma loja (lidas de shipping_integrations). */
 interface CorreiosCredentials {
   tenant_id: string;
   client_id: string;
@@ -230,6 +258,8 @@ interface CorreiosCredentials {
   codigos_servico: CodigosServico;
 }
 
+// Lê a integração dos Correios da loja e devolve as credenciais; lança erro se faltar algo.
+// ATENÇÃO: não confere se a integração está ativa (o auto_sweep filtra ativas, as outras ações não).
 async function getCredentials(
   supabase: any,
   tenantId: string,
@@ -267,6 +297,7 @@ async function getCredentials(
 }
 
 // ----- ACTION: save_sender -----
+// Salva os dados do remetente (JSON) na integração da loja.
 async function actionSaveSender(
   supabase: any,
   tenantId: string,
@@ -284,6 +315,8 @@ async function actionSaveSender(
 }
 
 // ----- ACTION: download_label (fluxo novo) -----
+// ===== Seção: Download do rótulo (etiqueta) =====
+/** Resultado da tentativa de baixar a etiqueta: PDF em base64, pendente (ainda gerando) ou erro. */
 interface DownloadLabelResult {
   success: boolean;
   labelPdfBase64?: string | null;
@@ -317,6 +350,7 @@ function isCorreiosNativeId(id: string): boolean {
   return !!id && /^PR/i.test(id);
 }
 
+/** Converte a resposta em PDF para texto base64 (em pedaços, para não estourar a memória). */
 async function pdfResponseToBase64(resp: Response): Promise<string> {
   const buf = await resp.arrayBuffer();
   const bytes = new Uint8Array(buf);
@@ -328,6 +362,7 @@ async function pdfResponseToBase64(resp: Response): Promise<string> {
   return btoa(binary);
 }
 
+/** Baixa um PDF de um endereço externo informado pelos Correios. Devolve o base64 ou o texto do erro. */
 async function tryDownloadPdfFromUrl(url: string, token: string) {
   const resp = await fetch(url, {
     method: "GET",
@@ -357,11 +392,14 @@ async function tryDownloadPdfFromUrl(url: string, token: string) {
 const LABEL_WAIT_BUDGET_MS = 100_000;
 // Nenhuma chamada aos Correios pode ficar pendurada: sem limite, uma resposta que não chega faz a função inteira estourar os 150 s.
 const CORREIOS_FETCH_TIMEOUT_MS = 20_000;
+/** Faz a chamada com tempo máximo (20 s por padrão) para nada ficar pendurado. */
 function fetchComLimite(url: string, init: RequestInit = {}, ms = CORREIOS_FETCH_TIMEOUT_MS): Promise<Response> {
   return fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
 }
 const POLL_INTERVAL_MS = 5_000;
 
+// Pergunta aos Correios, a cada 5 s, se a etiqueta do recibo ficou pronta, até o prazo.
+// Devolve o PDF, um pedido para refazer a etiqueta (PPN-295/297), um erro definitivo ou "ainda gerando" (408).
 async function tryDownloadAsyncLabel(idRecibo: string, token: string, deadline = Date.now() + 50_000, intervalMs = POLL_INTERVAL_MS) {
   const url = `${CORREIOS_BASE}/prepostagem/v1/prepostagens/rotulo/download/assincrono/${idRecibo}`;
   const maxAttempts = Math.max(1, Math.ceil((deadline - Date.now()) / intervalMs));
@@ -539,6 +577,7 @@ async function fetchPrePostagemStatus(
 }
 
 // Status aceitos para emissão do rótulo (variações conhecidas da API Correios)
+/** Status da pré-postagem que permitem emitir a etiqueta (variações de escrita da API). */
 const VALID_PRE_POSTADO_STATUS = new Set([
   "PRE_POSTADO",
   "PREPOSTADO",
@@ -548,12 +587,14 @@ const VALID_PRE_POSTADO_STATUS = new Set([
   "PRÉPOSTADO",
 ]);
 
+/** Diz se o status permite emitir a etiqueta (qualquer texto com "POSTADO" também vale). */
 function isPrePostadoStatus(status: string | null | undefined): boolean {
   if (!status) return false;
   const normalized = status.toString().trim().toUpperCase();
   return VALID_PRE_POSTADO_STATUS.has(normalized) || normalized.includes("POSTADO");
 }
 
+// ===== Seção: Criação da pré-postagem (remessa) =====
 // Monta o remetente: dados salvos na integração (save_sender) ou, se não houver, os dados da empresa.
 async function remetenteDaEmpresa(supabase: any, creds: CorreiosCredentials): Promise<PessoaPostagem> {
   const salvo = normalizeRemetente(creds.webhook_secret, creds.from_cep);
@@ -640,6 +681,7 @@ async function recreatePrepostagemFromOrder(
   if (error) throw new Error(`Erro ao buscar pedido ${orderId}: ${error.message}`);
   if (!order) throw new Error(`Pedido ${orderId} não encontrado`);
 
+  // Busca ao mesmo tempo: itens do carrinho, CPF/e-mail da cliente, medidas padrão do sistema e caixa da loja
   const [itensRes, cliRes, cfgRes, caixaRes] = await Promise.all([
     order.cart_id
       ? supabase.from("cart_items").select("product_name, product_code, qty, unit_price").eq("cart_id", order.cart_id)
@@ -651,6 +693,7 @@ async function recreatePrepostagemFromOrder(
     supabase.from("tenants").select("shipping_box_length_cm, shipping_box_width_cm, shipping_box_height_cm").eq("id", creds.tenant_id).maybeSingle(),
   ]);
 
+  // Quantidade, valor declarado e descrição (nomes dos produtos ou "Semijoia"); peso padrão 50 g por peça
   const itens: any[] = itensRes.data || [];
   const qtd = itens.reduce((s: number, i: any) => s + (Number(i.qty) || 1), 0) || 1;
   const valor = itens.reduce((s: number, i: any) => s + (Number(i.unit_price) || 0) * (Number(i.qty) || 1), 0) || Number(order.total_amount) || 1;
@@ -682,6 +725,7 @@ async function recreatePrepostagemFromOrder(
     }
     throw new Error(`Este pedido não tem o serviço dos Correios escolhido (PAC, SEDEX ou Mini Envios), então não dá para criar a remessa sem arriscar postar no serviço errado.${dica}`);
   }
+  // Dados da remessa: remetente, destinatário, serviço, peso, medidas da caixa e conteúdo declarado
   const dadosBase = {
     remetente: await remetenteDaEmpresa(supabase, creds),
     destinatario: {
@@ -710,6 +754,7 @@ async function recreatePrepostagemFromOrder(
     valorDeclarado: valor,
   };
 
+  // Envia aos Correios, tentando códigos equivalentes do mesmo serviço se o cartão não tiver o código novo
   const { token } = await getCorreiosToken(creds.client_id, creds.client_secret, creds.cartao_postagem, creds.contrato);
   // Alguns cartões não têm o código novo do serviço: tenta o código equivalente do MESMO serviço
   let criada: { id: string; codigoObjeto: string | null } | null = null;
@@ -726,6 +771,7 @@ async function recreatePrepostagemFromOrder(
   }
   if (!criada) throw ultimoErro || new Error("Não foi possível criar a pré-postagem.");
 
+  // Grava no pedido o id da remessa e o código de rastreio (ainda NÃO marca como postado)
   // A pré-postagem apenas reserva o código; não confirma que o objeto foi enviado.
   const updateData: Record<string, unknown> = { melhor_envio_shipment_id: criada.id };
   if (criada.codigoObjeto) {
@@ -738,6 +784,8 @@ async function recreatePrepostagemFromOrder(
   return { idPrePostagem: criada.id, codigoObjeto: criada.codigoObjeto };
 }
 
+// Gera e baixa a etiqueta de uma pré-postagem. Se o id não é dos Correios (ex.: Melhor Envio) ou a pré-postagem
+// é inválida, recria pelo pedido. Pode continuar a espera de um recibo anterior. Devolve PDF, pendente ou erro.
 async function actionDownloadLabel(
   creds: CorreiosCredentials,
   prePostagemId: string,
@@ -852,6 +900,7 @@ async function actionDownloadLabel(
   }
   log(`✅ Pré-postagem ${effectiveId} pronta para emissão de rótulo`);
 
+  // Pede a etiqueta tentando 4 formatos de pedido, até 3 vezes cada, e espera o recibo até o prazo da chamada
   const cartaoNumero = cartaoData.numero || creds.cartao_postagem;
 
   // Payload oficial conforme manual Correios API v2.4 (abril/2025)
@@ -1007,7 +1056,9 @@ async function actionDownloadLabel(
   };
 }
 
+// ===== Seção: Ação create_prepostagem (cria remessa com dados enviados pela tela) =====
 // ----- ACTION: create_prepostagem -----
+// Cria a pré-postagem com os dados enviados, grava no pedido e já tenta baixar a etiqueta. Devolve id, rastreio e PDF.
 async function actionCreatePrepostagem(
   supabase: any,
   creds: CorreiosCredentials,
@@ -1101,6 +1152,7 @@ async function actionCreatePrepostagem(
     throw new Error(`idPrePostagem não retornado. Body: ${text}`);
   }
 
+  // ATENÇÃO: esta gravação no pedido filtra só pelo id, sem conferir a loja (tenant).
   // Salvar idPrePostagem no pedido (se vier order_id)
   if (payload.order_id) {
     const updateData: Record<string, unknown> = {
@@ -1147,19 +1199,23 @@ async function actionCreatePrepostagem(
   };
 }
 
+// ===== Seção: Remessa automática (auto_sweep) =====
 // ----- Criação automática da remessa quando o pedido é pago -----
 // Roda a cada minuto (pg_cron). Só age em empresas que ligaram "Criar remessa ao pagar" (shipping_integrations.service_codes.AutoRemessa)
 // e só em pedidos pagos, não cancelados, com frete dos Correios escolhido e SEM remessa. Cada pedido é "reservado" na tabela
 // correios_auto_remessa_log antes de ser processado, então duas execuções ao mesmo tempo nunca criam duas remessas para o mesmo pedido.
 // A remessa NÃO marca o pedido como enviado nem avisa o cliente: isso só acontece quando os Correios confirmam a postagem.
+// Devolve quantas lojas, remessas criadas, falhas e pedidos ignorados nesta rodada.
 async function autoSweep(supabase: any) {
   const inicio = Date.now();
+  // Lojas com a criação automática ligada
   const { data: integs } = await supabase.from("shipping_integrations").select("tenant_id, service_codes").eq("provider", "correios").eq("is_active", true);
   const tenants: string[] = (integs || [])
     .filter((i: any) => i.service_codes && (i.service_codes.AutoRemessa === true || i.service_codes.AutoRemessa === "true"))
     .map((i: any) => i.tenant_id);
   if (!tenants.length) return { success: true, empresas: 0, criadas: 0 };
 
+  // Pedidos pagos dos últimos 14 dias, com frete escolhido e sem remessa (fora "pagar na retirada"), até 60 por rodada
   const desde = new Date(Date.now() - 14 * 86400_000).toISOString();
   const { data: pedidos } = await supabase
     .from("orders")
@@ -1180,6 +1236,7 @@ async function autoSweep(supabase: any) {
   const credsPorEmpresa = new Map<string, CorreiosCredentials | null>();
   let criadas = 0, falhas = 0, ignoradas = 0;
 
+  // Reserva cada pedido no log antes de criar (evita remessa duplicada); refaz erro até 3 vezes ou se ficou parado 10 min
   for (const p of candidatos) {
     if (Date.now() - inicio > 80_000 || criadas + falhas >= 8) break; // o resto fica para a próxima rodada (1 min)
     const l = logDe.get(Number(p.id));
@@ -1214,6 +1271,7 @@ async function autoSweep(supabase: any) {
   return { success: true, empresas: tenants.length, criadas, falhas, ignoradas };
 }
 
+// ===== Seção: Rota principal (escolhe a ação) =====
 // ----- Handler principal -----
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -1230,6 +1288,7 @@ Deno.serve(async (req) => {
     const body = await req.json();
     const { action, tenant_id } = body;
 
+    // ATENÇÃO: a ação auto_sweep não confere quem chama (qualquer chamada dispara a rodada automática).
     // Chamada do agendamento (pg_cron): não tem empresa nem usuário; só age onde a empresa ligou a criação automática
     if (action === "auto_sweep") {
       const r = await autoSweep(supabase);
@@ -1265,11 +1324,13 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ===== Seção: Ações da tela de Etiquetas (por pedido) =====
     // ----- Ações usadas pela tela de Etiquetas (por pedido) -----
     const respostaJson = (obj: unknown) =>
       new Response(JSON.stringify(obj), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     const orderIdBody = body.order_id ?? body.orderId;
 
+    // create_shipment: cria a remessa do pedido (se já tem uma dos Correios, devolve a existente)
     if (action === "create_shipment") {
       if (!orderIdBody) return respostaJson({ success: false, error: "order_id é obrigatório" });
       try {
@@ -1291,6 +1352,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // get_label: baixa a etiqueta da remessa do pedido (pode devolver "pendente" com o recibo para chamar de novo)
     if (action === "get_label") {
       if (!orderIdBody) return respostaJson({ success: false, error: "order_id é obrigatório" });
       try {
@@ -1314,6 +1376,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // get_labels_batch: várias etiquetas (até 30) num PDF só, cada uma seguida da sua declaração de conteúdo
     if (action === "get_labels_batch") {
       // Várias etiquetas num PDF só. Os Correios travam quando várias pré-postagens vão no mesmo pedido de rótulo (PPN-291 sem fim),
       // então pedimos UMA por pré-postagem, em paralelo, e juntamos os PDFs aqui.
@@ -1376,6 +1439,7 @@ Deno.serve(async (req) => {
             return respostaJson({ success: false, error: `Não dá para gerar a declaração de conteúdo, então nenhuma etiqueta foi impressa. ${faltas.slice(0, 3).join(" · ")}${faltas.length > 3 ? ` (e mais ${faltas.length - 3})` : ""}` });
           }
         }
+        // Junta o que já veio de rodadas anteriores (recibos e PDFs) e tira as remessas já postadas
         const deadline = Date.now() + LABEL_WAIT_BUDGET_MS;
         // A4 = layout padrão dos Correios; Zebra = etiqueta térmica 100 x 150 mm
         const formato = body.formato === "zebra" ? "zebra" : null;
@@ -1468,6 +1532,7 @@ Deno.serve(async (req) => {
           return respostaJson({ success: false, pending: true, recibos, prontas, total: prIds.length, pdfs: novos, postados: [...postados] });
         }
 
+        // Tudo pronto: monta o PDF final na ordem escolhida (etiqueta + declaração de cada pedido)
         const { PDFDocument } = await import("npm:pdf-lib@1.17.1");
         const saida = await PDFDocument.create();
         for (const pr of prIds) {
@@ -1489,6 +1554,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // cancel_shipment: cancela a pré-postagem nos Correios (se for deles) e limpa remessa e rastreio do pedido
     if (action === "cancel_shipment") {
       if (!orderIdBody) return respostaJson({ success: false, error: "order_id é obrigatório" });
       try {
@@ -1523,6 +1589,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // get_tracking: consulta o rastreio oficial e marca o pedido como postado quando for o caso
     if (action === "get_tracking") {
       // Consulta o rastreio oficial; quando o objeto já foi postado, marca tracking_posted = true (o gatilho do banco dispara o WhatsApp).
       if (!orderIdBody) return respostaJson({ success: false, error: "order_id é obrigatório" });
@@ -1557,6 +1624,7 @@ Deno.serve(async (req) => {
       }
     }
 
+    // download_label: baixa a etiqueta de um id de pré-postagem informado diretamente
     if (action === "download_label") {
       const prePostagemId = body.prePostagem_id || body.idPrePostagem;
       if (!prePostagemId) {
@@ -1586,6 +1654,7 @@ Deno.serve(async (req) => {
       JSON.stringify({ success: false, error: `Ação desconhecida: ${action}` }),
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
+  // Erro geral: responde 500 com a mensagem
   } catch (err) {
     const message = (err as Error).message || "Erro desconhecido";
     log(`ERRO: ${message}`);

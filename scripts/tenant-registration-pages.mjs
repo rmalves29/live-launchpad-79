@@ -1,15 +1,32 @@
+/**
+ * Plugin do Vite (roda só no build) que gera páginas HTML estáticas de cadastro por loja:
+ *   /t/<slug>/cadastro-instagram/index.html  e  /t/<slug>/cadastro-instagram.html
+ * Para que serve: quando o link de cadastro é compartilhado (WhatsApp, Instagram), a prévia mostra
+ * o nome e o logo da LOJA, e não da plataforma. As tags <meta> precisam estar no HTML, antes do JavaScript.
+ * Quem usa: vite.config (plugin tenantRegistrationPages) no build de produção.
+ * Dados: lê a view pública `tenants_public` do Supabase (slug, name, logo_url) usando só a chave pública.
+ */
 import { readFile } from 'node:fs/promises';
 
+// Endereço oficial do app; usado no og:url das páginas geradas.
 const origin = 'https://app.cartzy.com.br';
+// Troca caracteres especiais por entidades HTML (evita quebrar/injetar HTML com o nome da loja).
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
+/**
+ * Monta o HTML de cadastro de UMA loja a partir do index.html do build.
+ * Recebe: o HTML modelo e a loja ({ slug, name, logo_url }). Devolve: o HTML com título e meta tags da loja.
+ * Lança erro se o slug for inválido ou a loja não tiver nome.
+ */
 export function renderTenantRegistrationHtml(template, tenant) {
+  // Validação: slug só com letras minúsculas, números, "_" e "-"; nome obrigatório.
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(tenant.slug) || !tenant.name?.trim()) {
     throw new Error('Invalid public store branding');
   }
   const name = escapeHtml(tenant.name.trim());
   const route = `/t/${tenant.slug}/cadastro-instagram`;
+  // Logo só entra na prévia se for um endereço https válido.
   let image = '';
   try {
     const url = new URL(tenant.logo_url);
@@ -38,6 +55,7 @@ export function renderTenantRegistrationHtml(template, tenant) {
       }
     </script>`;
 
+  // Remove título e meta tags de descrição/og/twitter do modelo e injeta as da loja antes do </head>.
   return template
     .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, '')
     .replace(/<meta\b[^>]*>/gi, tag =>
@@ -45,12 +63,17 @@ export function renderTenantRegistrationHtml(template, tenant) {
     .replace('</head>', `${metadata}\n</head>`);
 }
 
+/**
+ * Busca todas as lojas ativas na view pública `tenants_public`, de 1000 em 1000 (paginação).
+ * Devolve a lista de lojas { slug, name, logo_url }.
+ */
 async function loadActiveBrands() {
   // Reuse only the public client configuration, never server-side credentials.
   const client = await readFile(new URL('../src/integrations/supabase/client.ts', import.meta.url), 'utf8');
   const url = client.match(/const SUPABASE_URL\s*=\s*"([^"]+)"/)?.[1];
   const key = client.match(/const SUPABASE_PUBLISHABLE_KEY\s*=\s*"([^"]+)"/)?.[1];
   if (!url || !key) throw new Error('Public Supabase configuration not found');
+  // Paginação: pede blocos de 1000 até vir uma página menor que 1000 (fim da lista).
   const stores = [];
   for (let offset = 0; ; offset += 1000) {
     const endpoint = new URL('/rest/v1/tenants_public', url);
@@ -67,6 +90,10 @@ async function loadActiveBrands() {
   }
 }
 
+/**
+ * Plugin do Vite. No fim do build, para cada loja ativa, grava as duas versões da página de cadastro.
+ * Recebe (opcional) a função que carrega as lojas — útil para testes.
+ */
 export function tenantRegistrationPages(loadBrands = loadActiveBrands) {
   return {
     name: 'tenant-registration-pages',

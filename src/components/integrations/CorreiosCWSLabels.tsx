@@ -1,3 +1,11 @@
+/**
+ * CorreiosCWSLabels — cartão "Etiquetas Correios — Histórico" (contrato direto com os Correios, API CWS).
+ * Usado por: CorreiosIntegration.tsx (tela Integrações > Correios).
+ * O que faz: lista as últimas 100 pré-postagens da loja (pedidos em `orders` cujo melhor_envio_shipment_id começa com "PR")
+ * e deixa baixar a etiqueta em PDF (uma, as selecionadas ou todas), escolher o formato (A4 ou Zebra 100x150)
+ * e copiar os códigos de rastreio. O download é feito por `baixarEtiquetasCorreios` (src/lib/correios-labels-download),
+ * que chama a Edge Function `correios-labels` e espera os Correios gerarem o PDF.
+ */
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -11,10 +19,12 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { baixarEtiquetasCorreios, lerFormatoSalvo, salvarFormato, type FormatoEtiqueta } from '@/lib/correios-labels-download';
 import { Loader2, Download, Clock, Package, Info, RefreshCcw, Copy } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface CorreiosCWSLabelsProps {
   tenantId: string;
 }
 
+/** Colunas do pedido usadas na lista (o id da pré-postagem fica em melhor_envio_shipment_id). */
 interface OrderRow {
   id: number;
   customer_name: string | null;
@@ -28,19 +38,24 @@ interface OrderRow {
   is_paid: boolean;
 }
 
+// ===== Seção: Componente, estado e ações =====
+/** Cartão com o histórico de pré-postagens e os botões de baixar/copiar. */
 export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) {
   const { toast } = useToast();
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [bulkDownloading, setBulkDownloading] = useState(false);
+  // Formato da etiqueta (A4 ou Zebra) fica guardado no navegador entre visitas.
   const [formato, setFormato] = useState<FormatoEtiqueta>(lerFormatoSalvo);
   const trocarFormato = (f: FormatoEtiqueta) => {
     setFormato(f);
     salvarFormato(f);
   };
 
+  /** Chama a Edge Function `correios-labels` com o corpo dado (repassada para a função de download). */
   const invokeLabels = (body: Record<string, unknown>) => supabase.functions.invoke('correios-labels', { body });
 
+  /** Marca/desmarca um pedido na seleção. */
   const toggle = (id: number) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -49,6 +64,7 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
       return next;
     });
 
+  /** Baixa as etiquetas dos pedidos informados num PDF só, avisando o andamento e os pedidos já postados (que ficam de fora). */
   const baixarVarias = async (ids: number[]) => {
     if (ids.length === 0) return;
     setBulkDownloading(true);
@@ -72,6 +88,7 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
     }
   };
 
+  /** Copia para a área de transferência os códigos de rastreio da lista (um por linha). */
   const copiarCodigos = (lista: OrderRow[]) => {
     const comCodigo = lista.filter((o) => o.melhor_envio_tracking_code);
     if (comCodigo.length === 0) {
@@ -82,6 +99,7 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
     toast({ title: 'Códigos copiados', description: `${comCodigo.length} código(s), um por linha.` });
   };
 
+  // Busca as 100 pré-postagens mais recentes da loja (shipment_id começando com "PR").
   const { data: orders, isLoading, refetch } = useQuery({
     queryKey: ['correios-labels-history', tenantId],
     queryFn: async () => {
@@ -102,6 +120,7 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
     enabled: !!tenantId,
   });
 
+  /** Baixa a etiqueta de um pedido só. */
   const handleDownload = async (order: OrderRow) => {
     if (!order.melhor_envio_shipment_id) return;
     setDownloadingId(String(order.id));
@@ -115,11 +134,13 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
     }
   };
 
+  /** Pendente = já tem pré-postagem (PR...) mas ainda não tem código de rastreio. */
   const isPending = (order: OrderRow) => {
     const id = order.melhor_envio_shipment_id || '';
     return id.startsWith('PR') && !order.melhor_envio_tracking_code;
   };
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -154,6 +175,7 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
               </AlertDescription>
             </Alert>
 
+            {/* Barra de ações: formato, selecionar, baixar e copiar códigos */}
             {orders && orders.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-2 text-sm">
@@ -188,6 +210,7 @@ export default function CorreiosCWSLabels({ tenantId }: CorreiosCWSLabelsProps) 
               </div>
             )}
 
+            {/* Lista das pré-postagens */}
             {isLoading ? (
               <div className="flex justify-center py-8">
                 <Loader2 className="h-6 w-6 animate-spin" />

@@ -1,19 +1,27 @@
+/**
+ * InstagramProfileAvatar — foto de perfil do Instagram conectado (usada em InstagramIntegration).
+ * Tenta primeiro a Edge Function instagram-profile-avatar (com tenant_id e um carimbo de tempo para não usar cache)
+ * e, se a imagem falhar, tenta a URL profile_picture_url salva. Se nenhuma funcionar, mostra um ícone de usuário.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { User } from 'lucide-react';
 
 import { Avatar } from '@/components/ui/avatar';
 
+/** Props: loja (tenantId), @ do perfil e URL da foto já salva (opcional). */
 interface InstagramProfileAvatarProps {
   tenantId: string;
   username?: string | null;
   profilePictureUrl?: string | null;
 }
 
+/** Componente do avatar. Troca para a próxima fonte quando a imagem dá erro. */
 export default function InstagramProfileAvatar({
   tenantId,
   username,
   profilePictureUrl,
 }: InstagramProfileAvatarProps) {
+  // Lista de fontes da foto, em ordem de preferência, sem repetidas
   const sources = useMemo(() => {
     const candidates: string[] = [];
 
@@ -35,6 +43,7 @@ export default function InstagramProfileAvatar({
     return Array.from(new Set(candidates.filter(Boolean)));
   }, [tenantId, profilePictureUrl]);
 
+  // Qual fonte está sendo tentada agora (volta para a primeira quando a lista muda)
   const [sourceIndex, setSourceIndex] = useState(0);
 
   useEffect(() => {
@@ -43,6 +52,7 @@ export default function InstagramProfileAvatar({
 
   const currentSrc = sources[sourceIndex] ?? null;
 
+  // Sem fonte restante: mostra o ícone padrão
   const showFallback = !currentSrc;
 
   return (

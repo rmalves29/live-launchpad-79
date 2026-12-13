@@ -1,8 +1,17 @@
+/**
+ * AdminLinks — "Links do Sistema": índice de todas as rotas/páginas do Cartzy para o super admin.
+ *
+ * Quem usa: rota "/admin/links" do App.tsx (RequireAuth).
+ * O que faz: só mostra a lista fixa "groups" abaixo, separada por área, com descrição e nível de acesso.
+ * Rotas com parâmetro (":slug") aparecem como texto sem link; links externos abrem em nova aba.
+ * Não consulta o banco. Ao criar uma página nova no App.tsx, acrescente-a aqui manualmente.
+ */
 import { Link } from "react-router-dom";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ExternalLink } from "lucide-react";
 
+/** Um item da lista: caminho, nome, descrição, quem pode acessar e se é link externo. */
 type LinkItem = {
   path: string;
   label: string;
@@ -11,8 +20,10 @@ type LinkItem = {
   external?: boolean;
 };
 
+/** Um grupo de links com título (ex.: "Cadastros"). */
 type Group = { title: string; items: LinkItem[] };
 
+// ===== Seção: Lista fixa de rotas, por área =====
 const groups: Group[] = [
   {
     title: "Público / Institucional",
@@ -108,6 +119,7 @@ const groups: Group[] = [
   },
 ];
 
+/** Página que desenha os grupos em cartões. */
 export default function AdminLinks() {
   return (
     <div className="max-w-[1600px] mx-auto px-6 py-8">
@@ -118,6 +130,7 @@ export default function AdminLinks() {
         </p>
       </header>
 
+      {/* Um cartão por grupo, com os links dentro */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {groups.map((group) => (
           <Card key={group.title} className="p-5">

@@ -1,3 +1,9 @@
+/**
+ * Testes (bun test) de baixarEtiquetasCorreios (correios-labels-download.ts).
+ * Simulam a função do servidor ("invoke") para conferir: repetição de rodadas enquanto os Correios
+ * entregam etiquetas, desistência sem avanço, limite de rodadas, reenvio dos PDFs já prontos
+ * e aviso de pedidos já postados.
+ */
 import { describe, it, expect } from 'bun:test';
 import { baixarEtiquetasCorreios, MAX_RODADAS } from './correios-labels-download';
 

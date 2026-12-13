@@ -1,7 +1,14 @@
 // Regras puras da contratação direta (testadas em rules_test.ts).
+/**
+ * Arquivo rules.ts — regras "puras" (sem banco) da contratação direta, usadas pela edge function self-signup.
+ * Contém: validação de CPF/CNPJ, e-mail e WhatsApp, anti-robô do formulário, planos e preços, permissões de cada plano
+ * e os textos das mensagens de WhatsApp (boas-vindas e avisos ao dono). Testado em rules_test.ts.
+ */
 
+/** Deixa só os números de um valor qualquer. */
 export const onlyDigits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
+/** Confere se o CPF é válido (11 dígitos, não repetidos, dígitos verificadores corretos). */
 export function isValidCpf(v: string): boolean {
   const d = onlyDigits(v);
   if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false;
@@ -14,6 +21,7 @@ export function isValidCpf(v: string): boolean {
   return true;
 }
 
+/** Confere se o CNPJ é válido (14 dígitos, não repetidos, dígitos verificadores corretos). */
 export function isValidCnpj(v: string): boolean {
   const d = onlyDigits(v);
   if (d.length !== 14 || /^(\d)\1+$/.test(d)) return false;
@@ -26,6 +34,7 @@ export function isValidCnpj(v: string): boolean {
   return calc(12) === Number(d[12]) && calc(13) === Number(d[13]);
 }
 
+/** Aceita CPF ou CNPJ válido. */
 export const isValidDocument = (v: string) => isValidCpf(v) || isValidCnpj(v);
 
 /** Mesmo formato do banco (platform_norm_whatsapp): DDI 55 e nono dígito em celular. */
@@ -37,11 +46,14 @@ export function whatsappKey(v: unknown): string | null {
   return "55" + d;
 }
 
+/** Limpa o Instagram: tira endereço do site, arroba, parâmetros; tudo minúsculo, até 60 letras. */
 export const normInstagram = (v: unknown) =>
   String(v ?? "").trim().toLowerCase().replace(/^https?:\/\/(www\.)?instagram\.com\//, "").replace(/^@/, "").replace(/[/?#].*$/, "").slice(0, 60);
 
+/** Validação simples de formato de e-mail. */
 export const isValidEmail = (v: string) => /^[^\s@,()]+@[^\s@,()]+\.[^\s@,()]{2,}$/.test(v);
 
+/** Tempo mínimo (ms) que uma pessoa leva para preencher o formulário; menos que isso é tratado como robô. */
 export const MIN_FILL_MS = 4000;
 // O preenchimento automático do navegador às vezes completa o campo-isca. Robô
 // preenche e envia em segundos; uma pessoa leva bem mais que isso para passar
@@ -54,13 +66,17 @@ export function looksLikeBot(honeypot: unknown, startedAt: unknown, now = Date.n
   return String(honeypot ?? "").trim() !== "" && now - t < HONEYPOT_HUMAN_MS;
 }
 
+// ===== Seção: Planos, preços e permissões =====
+/** Planos que podem ser contratados direto: só Live, só Grupos WhatsApp ou combo. */
 export const SIGNUP_PLANS = ["live", "grupos_vip", "completo"] as const;
 export type SignupPlan = typeof SIGNUP_PLANS[number];
+/** Nome de cada plano para mostrar na tela e nas mensagens. */
 export const PLAN_LABELS: Record<SignupPlan, string> = {
   live: "Sistema de Live",
   grupos_vip: "Sistema de Grupos WhatsApp",
   completo: "Combo Live + Grupos WhatsApp",
 };
+/** Lê o plano enviado; qualquer valor desconhecido vira "live". */
 export const parsePlan = (v: unknown): SignupPlan =>
   (SIGNUP_PLANS as readonly string[]).includes(String(v)) ? v as SignupPlan : "live";
 
@@ -69,9 +85,11 @@ export function planPrice(p: SignupPlan, cfg: { plan_price?: unknown; combo_pric
   const n = (v: unknown, d: number) => { const x = Number(v); return Number.isFinite(x) && x > 0 ? x : d; };
   return p === "completo" ? n(cfg?.combo_price, 499) : n(cfg?.plan_price, 299);
 }
+/** Preço de todos os planos de uma vez (para a tela de contratação). */
 export const planPrices = (cfg: { plan_price?: unknown; combo_price?: unknown } | null | undefined) =>
   Object.fromEntries(SIGNUP_PLANS.map((p) => [p, planPrice(p, cfg)])) as Record<SignupPlan, number>;
 
+/** Liga/desliga módulos da loja conforme o plano; o plano só de grupos limita o acesso ao Fluxo de Envio. */
 export const planFlags = (p: SignupPlan) =>
   p === "grupos_vip"
     ? { enable_live: false, enable_loja_live: false, enable_sendflow: true, access_scope: "fluxo_envio" as string | null }
@@ -79,6 +97,8 @@ export const planFlags = (p: SignupPlan) =>
       ? { enable_live: true, enable_loja_live: true, enable_sendflow: true, access_scope: null as string | null }
       : { enable_live: true, enable_loja_live: true, enable_sendflow: false, access_scope: null as string | null };
 
+// ===== Seção: Textos das mensagens de WhatsApp =====
+/** Mensagem de boas-vindas ao cliente depois do pagamento, com login e link para agendar o onboarding. */
 export function welcomeSelfSignup(contato: string, empresa: string, email: string, link: string): string {
   return `Olá, ${contato.split(" ")[0] || ""}! 👋 Pagamento confirmado — seja bem-vinda ao Cartzy!
 
@@ -92,6 +112,7 @@ A conta da *${empresa}* já está ativa.
 ${link}`;
 }
 
+/** Formata número como valor em reais (ex.: R$ 299,00). */
 const brl = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 
 /** Aviso ao dono quando uma contratação direta é paga. */

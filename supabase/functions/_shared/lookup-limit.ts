@@ -5,15 +5,23 @@
 // Um celular barrado NÃO fica liberado depois: só é marcado como liberado quando passa no limite.
 // Usa public.rate_limit_hits / rate_limit_hit (só o service role acessa). Falha aberta: erro no
 // limitador nunca trava a live.
+//
+// Quem usa: Edge Function live-shop.
 
+/** Janela (10 min) e limites de celulares diferentes por aparelho e por IP. */
 export const LOOKUP_WINDOW_SECONDS = 600;
 export const LOOKUP_MAX_PER_DEVICE = 5;
 export const LOOKUP_MAX_PER_IP = 60;
 const MARK_MAX = 1_000_000; // marcação "já liberado": nunca estoura
 
+/** Cliente Supabase (sem tipo). */
 // deno-lint-ignore no-explicit-any
 type Db = any;
 
+/**
+ * Registra uma tentativa na chave pelo RPC rate_limit_hit. Devolve true se ainda está dentro do limite.
+ * Em qualquer erro devolve true (falha aberta).
+ */
 async function hit(sb: Db, key: string, max: number, windowSeconds: number): Promise<boolean> {
   try {
     const { data, error } = await sb.rpc('rate_limit_hit', { p_key: key, p_max: max, p_window_seconds: windowSeconds });
@@ -36,6 +44,7 @@ async function marked(sb: Db, key: string, windowSeconds: number, now: number): 
   }
 }
 
+/** Calcula o hash SHA-256 de um texto e devolve em hexadecimal (para não guardar IP nem telefone em claro). */
 async function sha256Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -58,6 +67,7 @@ export async function lookupAllowed(
   phone: string,
   now = Date.now(),
 ): Promise<boolean> {
+  // Monta as chaves (hashes) do aparelho, do IP, do celular e das marcações de "já liberado"
   const W = LOOKUP_WINDOW_SECONDS;
   const device = await sha256Hex(`${tenantId}:${ip}:${deviceId}`);
   const ipKey = await sha256Hex(`${tenantId}:${ip}`);
@@ -68,8 +78,10 @@ export async function lookupAllowed(
   // Celular já liberado neste aparelho na janela: não conta de novo.
   if (await marked(sb, okDevice, W, now)) return true;
 
+  // Conta um celular novo no limite do aparelho (5 por janela)
   if (!(await hit(sb, `live-lookup-dev:${device}`, LOOKUP_MAX_PER_DEVICE, W))) return false;
 
+  // Conta no limite do IP (60 por janela) só se esse celular ainda não foi liberado nesse IP; depois marca como liberado
   if (!(await marked(sb, okIp, W, now))) {
     if (!(await hit(sb, `live-lookup-ip:${ipKey}`, LOOKUP_MAX_PER_IP, W))) return false;
     await hit(sb, okIp, MARK_MAX, W);

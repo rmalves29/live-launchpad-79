@@ -6,6 +6,9 @@
  *      • cliente bloqueado   → mensagem "Cliente bloqueado"
  *      • não encontrado      → vai para Estado B
  *  - Estado B: mostra o @ digitado e pede o WhatsApp para criar o cadastro
+ * Usado na vitrine pública da loja (pages/TenantStorefront.tsx) antes de adicionar produto ao carrinho.
+ * Edge Function usada: `storefront-lookup-by-instagram` (busca pelo @ e slug da loja). Se ela falhar, segue para o passo do telefone.
+ * Quem cria o cadastro/carrinho é o pai, na função onConfirm({ instagram, phone }).
  */
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -16,11 +19,13 @@ import { Loader2, ArrowLeft, AtSign } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
+/** Identidade que o modal devolve para o pai: telefone (só dígitos, sem 55) e @ do Instagram (sem o "@"). */
 export interface StorefrontIdentity {
   phone: string;
   instagram: string;
 }
 
+/** Propriedades do modal. */
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -31,18 +36,23 @@ interface Props {
   tenantSlug: string;
 }
 
+// ===== Seção: Funções de limpeza/validação de @ e telefone =====
+/** Tira espaços e o "@" do começo do Instagram. */
 function sanitizeInstagram(v: string): string {
   return v.trim().replace(/^@+/, '').replace(/\s+/g, '');
 }
+/** Deixa só os dígitos do telefone e remove o 55 do Brasil quando vier com mais de 11 dígitos. */
 function sanitizePhone(v: string): string {
   let clean = v.replace(/\D/g, '');
   if (clean.startsWith('55') && clean.length > 11) clean = clean.slice(2);
   return clean;
 }
+/** Telefone brasileiro válido = 10 ou 11 dígitos (DDD + número). */
 function isValidBrPhone(v: string): boolean {
   const c = sanitizePhone(v);
   return c.length === 10 || c.length === 11;
 }
+/** Máscara enquanto digita: (11) 99999-9999 ou (11) 9999-9999. */
 function formatPhoneInput(v: string): string {
   const d = v.replace(/\D/g, '').slice(0, 11);
   if (d.length <= 2) return d;
@@ -51,8 +61,10 @@ function formatPhoneInput(v: string): string {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
+/** Passo atual do modal: pedir o @ ou pedir o WhatsApp. */
 type Step = 'instagram' | 'phone';
 
+/** Modal de identificação do cliente na vitrine (passo do @ e passo do WhatsApp). */
 export default function IdentifyCustomerDialog({
   open,
   onOpenChange,
@@ -81,6 +93,8 @@ export default function IdentifyCustomerDialog({
     onOpenChange(next);
   };
 
+  // ===== Seção: Passo A — procurar o cliente pelo @ =====
+  /** Procura o @ na loja: achou com telefone -> confirma direto; bloqueado -> erro; não achou ou deu erro -> pede o WhatsApp. */
   const handleLookupInstagram = async () => {
     setError(null);
     const ig = sanitizeInstagram(instagram);
@@ -129,6 +143,8 @@ export default function IdentifyCustomerDialog({
     }
   };
 
+  // ===== Seção: Passo B — confirmar com o WhatsApp =====
+  /** Valida @ e telefone e devolve para o pai criar o cadastro/adicionar ao carrinho. */
   const handleConfirmPhone = async () => {
     setError(null);
     const ig = sanitizeInstagram(instagram);
@@ -144,6 +160,7 @@ export default function IdentifyCustomerDialog({
     await onConfirm({ instagram: ig, phone: ph });
   };
 
+  // Enter nos campos dispara a ação do passo
   const onKeyDownInstagram = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && !lookupLoading) handleLookupInstagram();
   };
@@ -151,9 +168,11 @@ export default function IdentifyCustomerDialog({
     if (e.key === 'Enter' && !loading) handleConfirmPhone();
   };
 
+  // ===== Seção: Tela =====
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
+        {/* Passo A: campo do @ do Instagram */}
         {step === 'instagram' && (
           <>
             <DialogHeader>
@@ -197,6 +216,7 @@ export default function IdentifyCustomerDialog({
           </>
         )}
 
+        {/* Passo B: mostra o @ escolhido e pede o WhatsApp */}
         {step === 'phone' && (
           <>
             <DialogHeader>

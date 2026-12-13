@@ -1,3 +1,13 @@
+/**
+ * AgenteIA — Chat com o "Agente de IA" da loja: perguntas sobre vendas, clientes, estoque, mensagens e fotos.
+ *
+ * Quem usa: rota "/agente-ia" do App.tsx (RequireTenantAuth).
+ * O que faz: envia a pergunta (com o histórico da conversa e, opcionalmente, uma imagem em base64 de até 5 MB)
+ * para a edge function "ai-agent" via fetch e lê a resposta em streaming (formato SSE "data: {...}",
+ * igual ao da OpenAI), escrevendo o texto do assistente aos poucos na tela.
+ * Os botões de sugestão já mandam perguntas prontas; "Analisar Produtos" pede para a IA olhar as fotos dos produtos.
+ * ATENÇÃO: a chamada usa a chave pública (SUPABASE_PUBLISHABLE_KEY) e manda o tenant_id do navegador, sem o token do usuário logado
+ */
 import { useState, useRef, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -23,12 +33,14 @@ import {
   X
 } from "lucide-react";
 
+/** Uma mensagem do chat (usuário ou assistente), com imagem opcional. */
 interface Message {
   role: "user" | "assistant";
   content: string;
   image_url?: string;
 }
 
+/** Perguntas prontas mostradas quando a conversa está vazia. */
 const suggestedQuestions = [
   { icon: TrendingUp, label: "Análise de Vendas", question: "Qual foi o faturamento total e o ticket médio dos pedidos pagos?" },
   { icon: Users, label: "Top Clientes", question: "Liste os top 10 clientes em duas visões: 1) Clientes com maior NÚMERO de pedidos (ranking por quantidade de compras) e 2) Clientes com maior VALOR GASTO (ranking por total financeiro). Mostre nome, telefone e os valores de cada ranking." },
@@ -38,6 +50,7 @@ const suggestedQuestions = [
   { icon: ImageIcon, label: "Analisar Produtos", question: "Analise as imagens dos meus produtos e sugira melhorias nas fotos", analyzeImages: true },
 ];
 
+/** Página do Agente de IA. */
 export default function AgenteIA() {
   const { tenantId } = useTenantContext();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -49,12 +62,16 @@ export default function AgenteIA() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Rola o chat para a última mensagem sempre que chega texto novo
+  // ATENÇÃO: o ref está no Root do ScrollArea (overflow-hidden); quem rola é o Viewport, então isso provavelmente não rola nada
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages]);
 
+  // ===== Seção: Imagem anexada =====
+  /** Lê a imagem escolhida (só imagem, até 5 MB) e guarda em base64 para enviar e para a prévia. */
   const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -78,6 +95,7 @@ export default function AgenteIA() {
     reader.readAsDataURL(file);
   };
 
+  /** Tira a imagem anexada e limpa o campo de arquivo. */
   const removeImage = () => {
     setSelectedImage(null);
     setImagePreview(null);
@@ -86,12 +104,18 @@ export default function AgenteIA() {
     }
   };
 
+  // ===== Seção: Conversa com a IA (streaming) =====
+  /**
+   * Envia a mensagem para a edge function "ai-agent" e vai mostrando a resposta conforme chega.
+   * Recebe o texto, a imagem (opcional) e se deve analisar as fotos dos produtos da loja.
+   */
   const streamChat = async (userMessage: string, imageUrl?: string, analyzeProductImages?: boolean) => {
     if (!tenantId) {
       toast.error("Tenant não identificado");
       return;
     }
 
+    // Mostra a pergunta na tela e limpa o campo
     const userMsg: Message = { 
       role: "user", 
       content: userMessage,
@@ -104,6 +128,7 @@ export default function AgenteIA() {
 
     let assistantContent = "";
 
+    // Chamada à edge function (histórico vai sem imagens, só texto)
     try {
       const resp = await fetch(
         `${SUPABASE_URL}/functions/v1/ai-agent`,
@@ -133,10 +158,12 @@ export default function AgenteIA() {
 
       if (!resp.body) throw new Error("No response body");
 
+      // Leitura do streaming linha a linha
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let textBuffer = "";
 
+      // Atualiza (ou cria) a última bolha do assistente com o texto acumulado
       const updateAssistant = (content: string) => {
         assistantContent = content;
         setMessages(prev => {
@@ -166,6 +193,7 @@ export default function AgenteIA() {
           const jsonStr = line.slice(6).trim();
           if (jsonStr === "[DONE]") break;
 
+          // Se o JSON veio cortado, devolve a linha ao buffer e espera o próximo pedaço
           try {
             const parsed = JSON.parse(jsonStr);
             const content = parsed.choices?.[0]?.delta?.content as string | undefined;
@@ -180,6 +208,7 @@ export default function AgenteIA() {
         }
       }
 
+      // Processa o que sobrou no buffer depois que o streaming terminou
       // Final flush
       if (textBuffer.trim()) {
         for (let raw of textBuffer.split("\n")) {
@@ -203,6 +232,7 @@ export default function AgenteIA() {
     } catch (error) {
       console.error("AI Agent error:", error);
       toast.error(error instanceof Error ? error.message : "Erro ao processar mensagem");
+      // ATENÇÃO: se a resposta já tinha começado a chegar, isso apaga a bolha do assistente, não a pergunta
       // Remove user message if failed
       setMessages(prev => prev.slice(0, -1));
     } finally {
@@ -210,11 +240,14 @@ export default function AgenteIA() {
     }
   };
 
+  // ===== Seção: Ações dos botões =====
+  /** Envia o texto digitado (com a imagem anexada, se houver). */
   const handleSend = () => {
     if (!input.trim() || isLoading) return;
     streamChat(input.trim(), selectedImage || undefined);
   };
 
+  /** Enter envia; Shift+Enter quebra linha. */
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -222,23 +255,28 @@ export default function AgenteIA() {
     }
   };
 
+  /** Clique numa pergunta sugerida. */
   const handleSuggestionClick = (question: string, analyzeImages?: boolean) => {
     streamChat(question, undefined, analyzeImages);
   };
 
+  /** Copia a resposta do assistente. */
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     toast.success("Copiado para a área de transferência!");
   };
 
+  /** Começa uma conversa nova (limpa tudo). */
   const clearChat = () => {
     setMessages([]);
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="container mx-auto p-4 max-w-5xl">
       <Card className="border-border/50 bg-card/50 backdrop-blur-sm">
         <CardHeader className="pb-4">
+          {/* Título e botão "Nova conversa" */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="p-2 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5">

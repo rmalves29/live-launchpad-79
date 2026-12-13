@@ -1,10 +1,18 @@
+/**
+ * Arquivo: whatsapp-templates.ts
+ * Lê, salva e apaga os modelos de mensagem do WhatsApp da loja (tabela whatsapp_templates).
+ * Quem usa: tela de Templates (src/pages/whatsapp/Templates.tsx) e tela do SendFlow (src/pages/sendflow/Index.tsx).
+ * Regra: só pode existir UM modelo por tipo em cada loja; ao salvar, os repetidos do mesmo tipo são apagados.
+ */
 import type { Database } from '@/integrations/supabase/types';
 import { getBrasiliaDateTimeISO } from '@/lib/date-utils';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Tipos de modelo (enum whatsapp_template_type do banco) e a linha da tabela. */
 export type WhatsAppTemplateType = Database['public']['Enums']['whatsapp_template_type'];
 type WhatsAppTemplateRow = Database['public']['Tables']['whatsapp_templates']['Row'];
 
+/** Dados para salvar um modelo (com editingId = editar um existente). */
 type SaveWhatsAppTemplateInput = {
   content: string;
   editingId?: number | null;
@@ -15,6 +23,7 @@ type SaveWhatsAppTemplateInput = {
   type: WhatsAppTemplateType;
 };
 
+/** Descobre a loja (a informada ou a atual do supabaseTenant) e abre a tabela sem filtro automático. Erro se não houver loja. */
 const getTenantTemplateContext = (explicitTenantId?: string) => {
   const tenantId = explicitTenantId || supabaseTenant.getTenantId();
 
@@ -28,6 +37,7 @@ const getTenantTemplateContext = (explicitTenantId?: string) => {
   };
 };
 
+/** Modelo mais recente de um tipo (ou null se não houver). */
 export async function getLatestWhatsAppTemplate(type: WhatsAppTemplateType, explicitTenantId?: string) {
   const { tenantId, table } = getTenantTemplateContext(explicitTenantId);
 
@@ -44,6 +54,7 @@ export async function getLatestWhatsAppTemplate(type: WhatsAppTemplateType, expl
   return data;
 }
 
+/** Lista os modelos da loja, só o mais recente de cada tipo. */
 export async function listLatestWhatsAppTemplates(explicitTenantId?: string) {
   const { tenantId, table } = getTenantTemplateContext(explicitTenantId);
 
@@ -56,6 +67,7 @@ export async function listLatestWhatsAppTemplates(explicitTenantId?: string) {
 
   if (error) throw error;
 
+  // Fica só com o primeiro (mais recente) de cada tipo
   const latestByType = new Map<WhatsAppTemplateType, WhatsAppTemplateRow>();
 
   for (const template of data ?? []) {
@@ -67,6 +79,10 @@ export async function listLatestWhatsAppTemplates(explicitTenantId?: string) {
   return Array.from(latestByType.values());
 }
 
+/**
+ * Salva um modelo: edita o informado, ou atualiza o já existente do mesmo tipo, ou cria um novo.
+ * Depois apaga os repetidos do mesmo tipo e, se o tipo mudou, os do tipo antigo. Devolve o id que ficou.
+ */
 export async function saveWhatsAppTemplate({
   content,
   editingId,
@@ -81,6 +97,7 @@ export async function saveWhatsAppTemplate({
   let keptId = editingId ?? null;
   const activeFlag = isActive ?? true;
 
+  // Editando: atualiza direto pelo id
   if (editingId) {
     const { error: updateError } = await table
       .update({ content, title: title ?? null, type, is_active: activeFlag, updated_at: updatedAt })
@@ -89,6 +106,7 @@ export async function saveWhatsAppTemplate({
 
     if (updateError) throw updateError;
   } else {
+    // Novo: se já existe modelo desse tipo, reaproveita o mais recente; senão cria
     const { data: existingTemplates, error: existingError } = await table
       .select('id')
       .eq('tenant_id', tenantId)
@@ -129,6 +147,7 @@ export async function saveWhatsAppTemplate({
     throw new Error('Não foi possível identificar o template salvo.');
   }
 
+  // Limpeza: apaga os outros modelos do mesmo tipo (fica só um por tipo)
   const { data: sameTypeTemplates, error: sameTypeError } = await table
     .select('id')
     .eq('tenant_id', tenantId)
@@ -149,6 +168,7 @@ export async function saveWhatsAppTemplate({
     if (deleteDuplicatesError) throw deleteDuplicatesError;
   }
 
+  // Se mudou o tipo na edição, apaga os modelos do tipo antigo
   if (originalType && originalType !== type) {
     const { error: deleteOldTypeError } = await table
       .delete()
@@ -161,6 +181,7 @@ export async function saveWhatsAppTemplate({
   return keptId;
 }
 
+/** Apaga todos os modelos de um tipo da loja. */
 export async function deleteWhatsAppTemplate(type: WhatsAppTemplateType, explicitTenantId?: string) {
   const { tenantId, table } = getTenantTemplateContext(explicitTenantId);
 

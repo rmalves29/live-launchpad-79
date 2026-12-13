@@ -1,14 +1,27 @@
+/**
+ * Edge Function cobranca-process — envia, em segundo plano, a cobrança em massa por WhatsApp (tela WhatsApp > Cobrança).
+ * Quem chama: pages/whatsapp/Cobranca.tsx (cria o trabalho em sending_jobs e chama esta função com job_id e tenant_id);
+ * a própria função se chama de novo quando está perto do limite de tempo (continua de onde parou).
+ * Usa: tabelas sending_jobs (lista de clientes, progresso, pausa/cancelamento) e whatsapp_messages (registro de cada envio);
+ * envia pela função zapi-proxy (texto, imagem, botão com link e etiqueta).
+ * Regras anti-bloqueio: espera entre mensagens com variação de ±25%, pausa longa a cada N mensagens, pequenas variações
+ * de emoji e caractere invisível; para sozinha depois de 3 falhas seguidas de WhatsApp desconectado.
+ */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+// ===== Seção: Configuração e tipos =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+/** Tempo máximo de uma execução (2 min); perto disso a função salva o progresso e se chama de novo. */
 const MAX_EXECUTION_MS = 120_000;
 
+/** Uma cliente da cobrança: telefone, nome, pedido, total, link de pagamento e itens (para preencher a mensagem). */
 interface CobrancaCustomer {
   phone: string;
   name?: string;
@@ -18,6 +31,7 @@ interface CobrancaCustomer {
   items?: Array<{ product_name: string; product_code: string; qty: number; unit_price: number }>;
 }
 
+/** Dados do trabalho salvos em sending_jobs: clientes, texto, imagem, botão, etiqueta, tempos de espera e contadores. */
 interface CobrancaJobData {
   customers: CobrancaCustomer[];
   messageTemplate: string;
@@ -34,20 +48,28 @@ interface CobrancaJobData {
   errorCount?: number;
 }
 
+// ===== Seção: Montagem da mensagem =====
+/** Espera o tempo informado em milissegundos. */
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/** Formata um valor como dinheiro brasileiro (R$ 1.234,56). */
 function fmtBRL(n: number): string {
   return `R$ ${Number(n || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+/** Deixa o telefone só com números e garante o 55 (Brasil) na frente. */
 function normalizePhone(phone: string): string {
   let p = (phone || "").replace(/\D/g, "");
   if (p.startsWith("55")) p = p.slice(2);
   return "55" + p;
 }
 
+/**
+ * Troca as variáveis do texto pelos dados da cliente: nome (primeiro nome), produtos, total/valor, pedido e link.
+ * Sem nome, tira o nome da saudação; sem itens, apaga a linha dos produtos. Devolve o texto pronto.
+ */
 function renderTemplate(tpl: string, c: CobrancaCustomer): string {
   let out = tpl || "";
   const rawName = (c.name || "").trim();
@@ -84,6 +106,8 @@ function renderTemplate(tpl: string, c: CobrancaCustomer): string {
   return out;
 }
 
+// ===== Seção: Anti-bloqueio (variações e tempos de espera) =====
+/** Emojis que podem ser trocados por um parecido, para as mensagens não saírem todas iguais. */
 const EMOJI_VARIATIONS: Record<string, string[]> = {
   "✅": ["☑️", "✔️", "👍", "💚"],
   "🎉": ["🥳", "✨", "🎊", "💫"],
@@ -103,6 +127,7 @@ function invisibleCharPosition(text: string): number {
   return options[Math.floor(Math.random() * options.length)];
 }
 
+/** Às vezes troca um emoji (30%) e às vezes põe um caractere invisível (60%), para variar o texto. */
 function addVariation(message: string): string {
   let result = message;
   if (Math.random() < 0.3) {
@@ -120,6 +145,7 @@ function addVariation(message: string): string {
   return result;
 }
 
+/** Calcula a espera em milissegundos com variação de até 25% para mais ou para menos (mínimo 0,5 s). */
 function humanizedDelayMs(baseSeconds: number): number {
   // ±25% jitter
   const ms = baseSeconds * 1000;
@@ -127,6 +153,8 @@ function humanizedDelayMs(baseSeconds: number): number {
   return Math.max(500, Math.round(ms + (Math.random() * 2 - 1) * jitter));
 }
 
+// ===== Seção: Chamadas a outras funções =====
+/** Chama a função zapi-proxy com a ação pedida (enviar texto, imagem, botão, etiqueta). Devolve ok, dados e erro. */
 async function callZapiProxy(
   supabaseUrl: string,
   serviceKey: string,
@@ -152,6 +180,7 @@ async function callZapiProxy(
   }
 }
 
+/** Chama esta mesma função de novo para continuar o trabalho (usada perto do limite de tempo). */
 async function selfReinvoke(supabaseUrl: string, serviceKey: string, jobId: string, tenantId: string) {
   try {
     const r = await fetch(`${supabaseUrl}/functions/v1/cobranca-process`, {
@@ -169,6 +198,7 @@ async function selfReinvoke(supabaseUrl: string, serviceKey: string, jobId: stri
   }
 }
 
+// ===== Seção: Rota principal (só agenda o trabalho e responde 202) =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   observeCaller(req, "cobranca-process"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -185,6 +215,7 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Carrega o trabalho da loja; se já terminou ou foi cancelado, não faz nada
     const { data: job, error: jobErr } = await supabase
       .from("sending_jobs").select("*").eq("id", job_id).eq("tenant_id", tenant_id).single();
     if (jobErr || !job) {
@@ -216,6 +247,11 @@ Deno.serve(async (req) => {
   }
 });
 
+// ===== Seção: Laço de envio =====
+/**
+ * Envia a cobrança cliente por cliente a partir de onde parou, salvando o progresso em sending_jobs.
+ * Para quando o trabalho é pausado/cancelado, quando o WhatsApp cai 3 vezes seguidas ou perto do limite de tempo.
+ */
 async function processCobranca({
   supabase, supabaseUrl, serviceKey, job, jobId, tenantId,
 }: {
@@ -225,6 +261,7 @@ async function processCobranca({
   const start = Date.now();
   const isNearTimeout = () => Date.now() - start >= MAX_EXECUTION_MS;
 
+  // Lê a configuração do trabalho (com valores padrão: 15 s entre mensagens, pausa de 120 s a cada 10)
   const jd: CobrancaJobData = job.job_data || ({} as any);
   const customers = jd.customers || [];
   const messageTemplate = jd.messageTemplate || "";
@@ -248,6 +285,7 @@ async function processCobranca({
 
   const startIdx = Number(job.current_index || 0);
 
+  /** Salva até onde foi (índice) e os contadores de enviadas/erros no trabalho. */
   async function persistProgress(idx: number, extra: Record<string, any> = {}) {
     await supabase.from("sending_jobs").update({
       processed_items: idx,
@@ -258,12 +296,14 @@ async function processCobranca({
     }).eq("id", jobId);
   }
 
+  /** Lê o status atual do trabalho (para respeitar pausa e cancelamento feitos pela tela). */
   async function fetchStatus(): Promise<string> {
     const { data } = await supabase.from("sending_jobs").select("status").eq("id", jobId).single();
     return data?.status || "running";
   }
 
   for (let i = startIdx; i < customers.length; i++) {
+    // Perto do limite de tempo: salva e continua numa nova execução
     if (isNearTimeout()) {
       console.log(`[cobranca-process] ⏱️ Near timeout at index ${i}, reinvoking...`);
       await persistProgress(i);
@@ -271,6 +311,7 @@ async function processCobranca({
       return;
     }
 
+    // Respeita cancelamento e pausa feitos pela tela
     const status = await fetchStatus();
     if (status === "cancelled") {
       console.log(`[cobranca-process] Cancelled at index ${i}`);
@@ -286,6 +327,7 @@ async function processCobranca({
       return;
     }
 
+    // Prepara a mensagem da cliente e o botão (só vale se tiver texto e link começando com http)
     const c = customers[i];
     const phone = normalizePhone(c.phone);
     const personalized = renderTemplate(messageTemplate, c);
@@ -341,6 +383,7 @@ async function processCobranca({
       }
 
       const resp = mainResp!;
+      // Decide se falhou: erro HTTP, mensagem de erro sem id de mensagem, ou WhatsApp desconectado
       const payloadErr: string | null =
         resp.data && typeof resp.data === "object" && (resp.data.error || resp.data.message)
           ? String(resp.data.error || resp.data.message)
@@ -397,6 +440,7 @@ async function processCobranca({
       errorCount++;
     }
 
+    // Registra o envio em whatsapp_messages (tipo bulk)
     // Log in whatsapp_messages
     try {
       await supabase.from("whatsapp_messages").insert({
@@ -416,6 +460,7 @@ async function processCobranca({
 
     await persistProgress(i + 1);
 
+    // Espera até a próxima mensagem, conferindo a cada 2 s se foi pausado/cancelado ou se o tempo está acabando
     // Inter-message delay (skip after last)
     if (i < customers.length - 1) {
       const isPauseTick = messagesBeforePause > 0 && (i + 1) % messagesBeforePause === 0;
@@ -448,6 +493,7 @@ async function processCobranca({
     }
   }
 
+  // Terminou todas as clientes: marca o trabalho como concluído
   // Done
   await supabase.from("sending_jobs").update({
     status: "completed",

@@ -1,17 +1,29 @@
 // Leitor de comentários da live do TikTok -> Cartzy.
 // Roda no computador da loja durante a live. Cada comentário é enviado para o Cartzy, que
 // reconhece o código do produto (ex.: C200), lança o pedido e manda o WhatsApp pela loja.
+//
+// Como funciona (resumo para quem vai mexer):
+//   1. Na primeira vez pede a "chave do leitor" (gerada no Cartzy) e guarda em config.json nesta pasta.
+//   2. Pergunta o @ da conta que está ao vivo e abre uma sessão no Cartzy (ação start).
+//   3. Conecta na live pela biblioteca tiktok-live-connector; cada comentário entra numa fila e é
+//      enviado, um por vez e na ordem, para a função tiktok-live-comment do Supabase (ação comment).
+//   4. Quando a live acaba ou a pessoa aperta Ctrl+C, envia o que sobrou na fila e fecha a sessão (ação end).
+// A chave vai no cabeçalho x-reader-key; o Cartzy usa a tabela tiktok_live_settings para saber de qual loja ela é.
+// Tudo o que aparece na tela também é gravado num arquivo de log diário (log-AAAA-MM-DD.txt).
 import { TikTokLiveConnection, WebcastEvent, ControlEvent } from 'tiktok-live-connector';
 import { createInterface } from 'node:readline/promises';
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+// ===== Seção: Configuração e utilidades =====
+// Pasta do programa, arquivo de configuração, endereço padrão da função no Supabase e arquivo de log do dia.
 const DIR = dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = join(DIR, 'config.json');
 const DEFAULT_ENDPOINT = 'https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/tiktok-live-comment';
 const LOG_PATH = join(DIR, `log-${new Date().toISOString().slice(0, 10)}.txt`);
 
+// Cores para o texto no terminal.
 const cor = {
   verde: (t) => `\x1b[32m${t}\x1b[0m`,
   amarelo: (t) => `\x1b[33m${t}\x1b[0m`,
@@ -20,6 +32,7 @@ const cor = {
   negrito: (t) => `\x1b[1m${t}\x1b[0m`,
 };
 
+// Hora atual, função de log (tela + arquivo, sem as cores) e pausa em milissegundos.
 const hora = () => new Date().toLocaleTimeString('pt-BR');
 const log = (msg) => {
   console.log(`${cor.cinza(hora())} ${msg}`);
@@ -27,16 +40,19 @@ const log = (msg) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Lê o config.json (chave, endereço e última live usada); se não existir ou estiver quebrado, devolve vazio.
 function loadConfig() {
   if (!existsSync(CONFIG_PATH)) return {};
   try { return JSON.parse(readFileSync(CONFIG_PATH, 'utf8')); } catch { return {}; }
 }
 
+// ===== Seção: Perguntas iniciais (chave e @ da live) =====
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const config = loadConfig();
 
 console.log(cor.negrito('\n=== Cartzy · Leitor da live do TikTok ===\n'));
 
+// Primeira execução: pede a chave e salva no config.json.
 if (!config.key) {
   console.log('Primeira vez: cole a chave do leitor.');
   console.log(cor.cinza('(No Cartzy: menu Live > Automação TikTok > Configuração > Chave do programa leitor)'));
@@ -47,12 +63,16 @@ if (!config.key) {
 }
 const ENDPOINT = config.endpoint || DEFAULT_ENDPOINT;
 
+// Pergunta o @ da live (Enter repete o último usado) e guarda para a próxima vez.
 const sugestao = config.last_live ? ` [Enter = @${config.last_live}]` : '';
 let liveUser = (await rl.question(`@ da conta que está AO VIVO no TikTok${sugestao}: `)).trim().replace(/^@+/, '');
 if (!liveUser && config.last_live) liveUser = config.last_live;
 if (!liveUser) { console.log(cor.vermelho('Informe o @ da live.')); process.exit(1); }
 writeFileSync(CONFIG_PATH, JSON.stringify({ ...config, endpoint: ENDPOINT, last_live: liveUser }, null, 2));
 
+// ===== Seção: Comunicação com o Cartzy =====
+// Envia uma ação para a função tiktok-live-comment, com até 3 tentativas (espera 1 s, 2 s...).
+// Chave recusada (401/403) é erro fatal e não tenta de novo. Devolve a resposta em JSON.
 async function callCartzy(body, tentativas = 3) {
   for (let i = 1; i <= tentativas; i++) {
     try {
@@ -74,6 +94,7 @@ async function callCartzy(body, tentativas = 3) {
   }
 }
 
+// Abre a sessão da live no Cartzy; se falhar, explica e fecha o programa.
 let sessionId;
 try {
   const start = await callCartzy({ action: 'start', live_username: liveUser });
@@ -116,10 +137,12 @@ async function processarFila() {
   enviando = false;
 }
 
+// ===== Seção: Conexão com a live do TikTok =====
 const connection = new TikTokLiveConnection(liveUser);
 let encerrando = false;
 let liveAcabou = false;
 
+// Cada comentário novo vira um item na fila (usuário, id, texto e id do comentário para evitar duplicado).
 connection.on(WebcastEvent.CHAT, (data) => {
   const user = data?.user || {};
   const username = String(user.uniqueId || data?.uniqueId || '').trim();
@@ -135,23 +158,27 @@ connection.on(WebcastEvent.CHAT, (data) => {
   processarFila();
 });
 
+// A live terminou no TikTok: encerra o programa.
 connection.on(WebcastEvent.STREAM_END, () => {
   liveAcabou = true;
   log(cor.amarelo('A live terminou no TikTok.'));
   encerrar();
 });
 
+// Conexão caiu sem a live ter acabado: tenta reconectar.
 connection.on(ControlEvent.DISCONNECTED, () => {
   if (encerrando || liveAcabou) return;
   log(cor.amarelo('Conexão com a live caiu. Tentando reconectar...'));
   conectar();
 });
 
+// Avisos de erro do TikTok só aparecem no log.
 connection.on(ControlEvent.ERROR, (err) => {
   const msg = err?.info || err?.exception?.message || '';
   if (msg) log(cor.cinza(`Aviso do TikTok: ${msg}`));
 });
 
+// Tenta conectar na live; se a conta ainda não estiver ao vivo, tenta de novo a cada 15 s.
 async function conectar() {
   while (!encerrando) {
     try {
@@ -168,6 +195,7 @@ async function conectar() {
   }
 }
 
+// Encerramento: espera até 20 s a fila esvaziar, desconecta do TikTok, fecha a sessão no Cartzy e sai.
 async function encerrar() {
   if (encerrando) return;
   encerrando = true;
@@ -180,7 +208,9 @@ async function encerrar() {
   process.exit(0);
 }
 
+// Ctrl+C também encerra de forma organizada.
 process.on('SIGINT', encerrar);
 rl.on('SIGINT', encerrar);
 
+// Início: conecta na live.
 await conectar();

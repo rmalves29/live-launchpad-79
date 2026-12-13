@@ -1,5 +1,10 @@
 // Pré-cadastro de empresas com aprovação por WhatsApp (instância OrderZap).
 // Ações de tela exigem super_admin; "whatsapp_reply" é interna (service role, chamada pelo zapi-webhook).
+// Edge function "tenant-onboarding". Quem chama: tela de pré-cadastros (src/pages/empresas/OnboardingRequestsDialog.tsx)
+// e o zapi-webhook (quando o aprovador responde no WhatsApp). Ações: create, resend, cancel, approve, whatsapp_reply.
+// Tabelas: tenant_onboarding_requests, tenants, tenant_credentials, profiles, app_settings (número aprovador),
+// integration_whatsapp. Função do banco: platform_affiliate_attach_tenant. Mensagens saem pela loja Order Zap
+// (função zapi-send-message). Pré-cadastro pendente expira sozinho (status "expirado") quando passa do prazo.
 // deno-lint-ignore-file no-explicit-any
 import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -8,10 +13,13 @@ import {
   randomShortCode, samePhone, slugFromName, upsertTenantAdmin, welcomeMessage,
 } from "../_shared/tenant-onboarding.ts";
 
+// ===== Seção: Configuração =====
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Resposta JSON com os cabeçalhos CORS. */
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
@@ -20,6 +28,8 @@ const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const sb = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
 
+// ===== Seção: Funções auxiliares =====
+/** Manda WhatsApp pelo número da Order Zap. Devolve null se deu certo ou o texto do erro. */
 async function sendWhatsApp(phone: string, message: string): Promise<string | null> {
   const digits = String(phone || "").replace(/\D/g, "");
   if (digits.length < 10) return "telefone inválido";
@@ -35,16 +45,19 @@ async function sendWhatsApp(phone: string, message: string): Promise<string | nu
   return null;
 }
 
+/** Telefone de quem aprova os cadastros (app_settings.onboarding_approver_phone), só números. */
 async function approverPhone(): Promise<string> {
   const { data } = await sb.from("app_settings").select("onboarding_approver_phone").limit(1).maybeSingle();
   return String(data?.onboarding_approver_phone || "").replace(/\D/g, "");
 }
 
+/** Marca como "expirado" todo pré-cadastro pendente que passou da data de validade. */
 async function expireOld() {
   await sb.from("tenant_onboarding_requests").update({ status: "expirado" })
     .eq("status", "pendente").lt("expires_at", new Date().toISOString());
 }
 
+/** Manda ao aprovador a mensagem de aprovação (com o código curto) e registra quando foi enviada. */
 async function sendApproval(row: any): Promise<string | null> {
   const phone = await approverPhone();
   if (!phone) return "configure o número aprovador";
@@ -53,6 +66,7 @@ async function sendApproval(row: any): Promise<string | null> {
   return err;
 }
 
+/** Gera um slug livre (não usado por loja nem por outro pré-cadastro pendente/processando), até 20 letras. */
 async function freeSlug(base: string): Promise<string> {
   base = base || "loja";
   for (let i = 0; i < 30; i++) {
@@ -77,11 +91,13 @@ async function approve(id: string): Promise<{ ok: boolean; text: string; status:
     return { ok: false, status: cur?.status || "inexistente", text: `Cadastro já está ${cur?.status || "indisponível"}.` };
   }
   const password = onboardingPassword(row.slug, row.password_suffix);
+  /** Marca o pré-cadastro como "erro" com a mensagem e devolve o texto de erro para o aprovador. */
   const fail = async (msg: string) => {
     await sb.from("tenant_onboarding_requests").update({ status: "erro", error_message: msg }).eq("id", id);
     return { ok: false, status: "erro", text: `❌ Erro ao criar ${row.company_name}: ${msg}` };
   };
 
+  // Cria a empresa ativa com o período de teste (padrão 31 dias); tenta outro slug se colidir (erro 23505)
   const access = moduleAccess(row.sells_live, row.sells_bazar);
   const end = new Date(Date.now() + Number(row.trial_days || 31) * 864e5).toISOString();
   let tenantId: string | null = null;
@@ -98,6 +114,7 @@ async function approve(id: string): Promise<{ ok: boolean; text: string; status:
   }
   if (!tenantId) return await fail("endereço (slug) indisponível");
 
+  // Cria o login do administrador; se falhar, desfaz a empresa
   await sb.from("tenant_credentials").insert({ tenant_id: tenantId, email: row.admin_email, password_hash: "", is_active: true });
   const admin = await upsertTenantAdmin(sb, {
     tenant_id: tenantId, email: row.admin_email, password,
@@ -114,6 +131,7 @@ async function approve(id: string): Promise<{ ok: boolean; text: string; status:
     if (affErr) console.error("[tenant-onboarding] vincular afiliado:", affErr.message);
   }
 
+  // Marca aprovado e manda as boas-vindas (com a senha) para a cliente
   await sb.from("tenant_onboarding_requests").update({
     status: "aprovado", approved_at: new Date().toISOString(), tenant_id: tenantId, error_message: null,
   }).eq("id", id);
@@ -127,12 +145,17 @@ async function approve(id: string): Promise<{ ok: boolean; text: string; status:
   return { ok: true, status: "aprovado", text: `✅ ${row.company_name} criada e boas-vindas enviadas.` };
 }
 
+/** Cancela um pré-cadastro que ainda está pendente. Devolve o código curto ou null se não estava pendente. */
 async function cancel(id: string) {
   const { data } = await sb.from("tenant_onboarding_requests").update({ status: "cancelado" })
     .eq("id", id).eq("status", "pendente").select("short_code").maybeSingle();
   return data;
 }
 
+/**
+ * Trata a resposta do aprovador no WhatsApp (chamada interna pelo zapi-webhook). Só aceita se vier do número
+ * aprovador e da instância da Order Zap; aprova ou cancela o cadastro pelo código curto e responde ao aprovador.
+ */
 async function handleReply(body: any) {
   const parsed = parseApprovalReply(body?.text);
   if (!parsed) return json({ handled: false });
@@ -156,6 +179,7 @@ async function handleReply(body: any) {
   return json({ handled: true });
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -168,6 +192,7 @@ Deno.serve(async (req) => {
       return await handleReply(body);
     }
 
+    // Demais ações: só super_admin logado
     if (!authHeader.startsWith("Bearer ")) return json({ error: "Unauthorized" }, 401);
     const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } } });
     const { data: u } = await userClient.auth.getUser();
@@ -175,6 +200,7 @@ Deno.serve(async (req) => {
     const { data: prof } = await sb.from("profiles").select("role").eq("id", u.user.id).single();
     if (prof?.role !== "super_admin") return json({ error: "Forbidden: super_admin role required" }, 403);
 
+    // ----- create: grava o pré-cadastro (código curto único) e pede aprovação ao aprovador -----
     if (action === "create") {
       const s = (v: unknown, max = 300) => String(v ?? "").trim().slice(0, max);
       const company_name = s(body.company_name, 120);

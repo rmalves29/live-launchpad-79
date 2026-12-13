@@ -1,11 +1,19 @@
+/**
+ * public-checkout-customer-address — devolve os dados cadastrados de uma cliente (nome, e-mail, CPF e endereço)
+ * pelo telefone, para preencher o checkout público automaticamente.
+ * Quem chama: o checkout público (/t/:slug/checkout), com { tenant_id, phone }. Tabela: customers. Sempre responde 200.
+ * ATENÇÃO: é pública e sem limite de tentativas; quem souber o id da loja e um telefone recebe CPF e endereço da cliente.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -23,6 +31,7 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    // Busca a cliente da loja pelo telefone (só dígitos)
     const { data, error } = await supabase
       .from("customers")
       .select("name, email, cpf, cep, street, number, complement, neighborhood, city, state")

@@ -1,10 +1,19 @@
+/**
+ * Edge function "whatsapp-official-oauth-url" — monta o link de login da Meta (Facebook) para a loja conectar a API
+ * oficial do WhatsApp. Quem chama: src/components/integrations/WhatsAppOfficialIntegration.tsx.
+ * Devolve só a URL; a volta do login é tratada pela whatsapp-official-auth-callback. A loja vai no parâmetro "state".
+ * Segredos usados: FACEBOOK_APP_ID e, se houver, WHATSAPP_EMBEDDED_CONFIG_ID (cadastro incorporado da Meta).
+ * Não confere login de quem chama nem acessa o banco.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -28,6 +37,7 @@ serve(async (req) => {
       });
     }
 
+    // Permissões pedidas à Meta: gerenciar a conta WhatsApp Business, enviar mensagens e gerenciar o negócio
     const scopes = ['whatsapp_business_management', 'whatsapp_business_messaging', 'business_management'].join(',');
     const params = new URLSearchParams({
       client_id: APP_ID,

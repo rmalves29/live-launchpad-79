@@ -1,23 +1,36 @@
+/**
+ * mandabem-shipping: cota o frete na Manda Bem (PAC, SEDEX e Mini Envios) para um CEP de destino.
+ *
+ * Quem chama: o cálculo de frete do sistema (src/lib/shipping-utils.ts) e a tela de integração Manda Bem.
+ * Recebe tenant_id, to_postal_code e a lista de produtos (peso, medidas, valor e quantidade).
+ * Tabela: shipping_integrations (credenciais, CEP de origem e serviços ligados pela loja).
+ * API externa: https://mandabem.com.br/ws/valor_envio. As respostas passam pelo cache de cotação (withQuoteCache).
+ * Devolve a lista de opções ordenada do mais barato para o mais caro. Sempre responde HTTP 200.
+ */
 import { withQuoteCache } from "../_shared/shipping-quote-cache.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS da resposta. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// Endereço base do webservice da Manda Bem.
 const WS_BASE = "https://mandabem.com.br/ws";
 
 // Serviços suportados pelo webservice do Manda Bem
 const SERVICES = ["PAC", "SEDEX", "PACMINI"] as const;
 
+// Nome mostrado para cada serviço.
 const SERVICE_LABEL: Record<string, string> = {
   PAC: "PAC",
   SEDEX: "SEDEX",
   PACMINI: "Mini Envios",
 };
 
+/** Converte valor que pode vir como texto pt-BR ("1.234,56") ou número para número (0 se inválido). */
 function toNumber(value: unknown): number {
   if (typeof value === "number") return value;
   let raw = String(value ?? "").trim();
@@ -29,18 +42,21 @@ function toNumber(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** Monta o corpo no formato de formulário (chave=valor) que o webservice espera. */
 function form(params: Record<string, string | number>): string {
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) body.append(k, String(v));
   return body.toString();
 }
 
+// ===== Seção: Entrada principal (com cache de cotação) =====
 serve(withQuoteCache("mandabem", async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+        // Validações: loja e CEP de destino obrigatórios.
     const { tenant_id, to_postal_code, products } = await req.json();
 
     console.log("[mandabem-shipping] Request:", { tenant_id, to_postal_code, products_count: products?.length });
@@ -63,6 +79,7 @@ serve(withQuoteCache("mandabem", async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+        // Integração ativa e credenciais da loja; precisa também do CEP de origem.
     const { data: integration } = await supabase
       .from("shipping_integrations")
       .select("*")
@@ -101,6 +118,7 @@ serve(withQuoteCache("mandabem", async (req) => {
     let maxWidth = 0;
     let maxLength = 0;
 
+        // Sem produtos: usa um pacote padrão (0,3 kg, R$ 50, 2x16x20 cm). Com produtos: soma peso e valor, pega as maiores medidas.
     const list = Array.isArray(products) ? products : [];
     if (list.length === 0) {
       totalWeight = 0.3;
@@ -139,12 +157,14 @@ serve(withQuoteCache("mandabem", async (req) => {
     const options: any[] = [];
     const errors: string[] = [];
 
+        // Cota cada serviço ligado, um por vez.
     for (const servico of wanted) {
       // PACMINI tem limites rígidos de peso/dimensão
       if (servico === "PACMINI" && (totalWeight > 0.3 || maxHeight > 4 || maxWidth > 16 || maxLength > 24)) {
         continue;
       }
 
+            // Medidas com os mínimos aceitos (altura 1, largura 11, comprimento 16).
       const payload: Record<string, string | number> = {
         plataforma_id: plataformaId,
         plataforma_chave: plataformaChave,
@@ -158,6 +178,7 @@ serve(withQuoteCache("mandabem", async (req) => {
         valor_seguro: totalValue.toFixed(2),
       };
 
+            // Chamada à Manda Bem e leitura da resposta.
       const response = await fetch(`${WS_BASE}/valor_envio`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -208,6 +229,7 @@ serve(withQuoteCache("mandabem", async (req) => {
       }
     }
 
+        // Mais barato primeiro; sem nenhuma opção devolve o primeiro erro.
     options.sort((a, b) => a.price - b.price);
 
     console.log("[mandabem-shipping] Opções válidas:", options.length, "erros:", errors);

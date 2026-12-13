@@ -1,0 +1,320 @@
+# Comentários no código — 13/12/2026
+
+Branch `comentarios-codigo`. Pedido do Rafael: explicar em português, em cada arquivo, o que cada parte faz, para um programador humano entender rápido. **Nenhuma linha de código mudou**: só entraram comentários.
+
+## Como foi conferido
+
+- Cada um dos 564 arquivos .ts/.tsx/.js de `src/`, `supabase/functions/`, `scripts/` e `tiktok-live-reader/` foi compilado sem comentários antes e depois (esbuild, minify-whitespace): a impressão digital (sha256) é idêntica nos 564.
+- O build de produção do front (`vite build`) gerou arquivos JS **byte a byte iguais** antes e depois (373 arquivos; o plugin `tenant-registration-pages` foi desligado só para a comparação porque precisa de rede).
+- Testes (`cd tests && npm test`): 366 testes, 362 passam e os mesmos 4 falham antes e depois (`bling-assinatura`: "Deno is not defined", falha que já existia).
+- Diretivas (`@ts-ignore`, `eslint-disable-next-line`, `deno-lint-ignore`) continuam coladas na linha que protegem.
+- Ficaram de fora de propósito: `src/integrations/supabase/types.ts` (gerado), `src/components/ui/` (shadcn), migrations SQL e os 4 `_shared/live-*.ts` que os testes exigem iguais às cópias em `src/lib`.
+
+## Os mais sérios (ver primeiro)
+
+Segurança e dinheiro, achados durante a leitura. Nada foi corrigido nesta branch.
+
+- `supabase/functions/pagarme-webhook`: o aviso da Pagar.me não é conferido (nem assinatura nem consulta) antes de marcar pedidos como pagos. Usa também duas variáveis antes de declarar no caminho alternativo (erro 500).
+- `supabase/functions/infinitepay-webhook`: se a consulta à InfinitePay falha, o próprio aviso que diz "pago" marca o pedido como pago; a busca do pedido pelo nsu pode casar com o pedido errado.
+- `supabase/functions/zapi-webhook`: quando a cliente responde "não", "pare" ou "cancelar" no privado, o código age como se fosse "sim".
+- `supabase/functions/whatsapp-official-webhook`, `frenet-webhook`, `bling-webhook`, `melhor-envio-webhook`: avisos aceitos sem conferir assinatura ou loja.
+- `supabase/functions/instagram-auth-callback` e `whatsapp-official-auth-callback`: o "state" do login é o id da loja puro, então dá para ligar uma conta a outra loja.
+- `supabase/functions/ai-agent`, `bling-sync-orders`, `bling-sync-products`, `bling-list-stores`, `bling-resync-original-stock`, `bling-fill-images`, `omie-*`, `process-meus-correios`, `push-send-campaign`, `sentry-proxy`: não conferem se quem chama é da loja do tenant_id recebido.
+- `supabase/functions/public-checkout-customer-address`, `storefront-lookup-by-instagram`, `storefront-resolve-visitor`: devolvem dados da cliente (CPF, endereço, telefone) com pouca proteção.
+- `src/components/TenantsManager.tsx`: senha do admin gravada em texto puro em tenant_credentials (contra o AGENTS.md).
+- `src/components/billing/PagarmeSubscribeDialog.tsx`: número e CVV do cartão saem do navegador sem tokenização.
+- `supabase/functions/pagarme-create-order`: preço e dias do plano vêm do navegador sem conferência no servidor.
+- `src/components/ViewOrderDialog.tsx` e `src/pages/pedidos/PublicCheckout.tsx`: desconto de cupom calculado no navegador (contra a regra "dinheiro só no servidor").
+- Etiquetas `frenet-labels`, `mandae-labels`, `mandabem-labels`, `superfrete-labels`: dividem valores por 100 como se fossem centavos (valor declarado pode sair 100 vezes menor).
+- `src/pages/whatsapp/Cobranca.tsx`: envio agendado de cobrança gravado num formato que nenhum vigia executa.
+
+## Todos os avisos ATENÇÃO deixados no código (278)
+
+Cada um está no próprio arquivo, na linha indicada, como comentário `ATENÇÃO`. São observações de quem leu o código; confirme antes de corrigir.
+
+### Telas (src) (155)
+
+- `src/App.tsx:152` ATENÇÃO: SuperAdminOnly e RafaelOnly são criados dentro do AppContent; a cada nova renderização viram componentes novos e a tela protegida é remontada (perde estado).
+- `src/components/AvailabilitySettings.tsx:5` ATENÇÃO: a tabela `app_settings` usada aqui não tem filtro de empresa (tenant); parece uma configuração global da plataforma.
+- `src/components/CompanySettings.tsx:52` ATENÇÃO: se não houver tenantId, loading nunca vira false e a tela fica girando para sempre.
+- `src/components/CouponsManager.tsx:119` ATENÇÃO: nesse modo legado (supabaseTenant.raw) a busca não filtra por empresa e pode listar cupons de outras lojas.
+- `src/components/EditOrderDialog.tsx:123` ATENÇÃO: usa o estado isPaid da tela; se o lojista trocar o select para "Pendente" antes, alterações em pedido pago passam sem assinatura e sem registro em audit_logs.
+- `src/components/EditOrderDialog.tsx:436` ATENÇÃO: o registro em audit_logs é gravado antes da remoção; se a remoção falhar, o log fica mesmo assim.
+- `src/components/GiftsManager.tsx:125` ATENÇÃO: neste modo legado (supabaseTenant.raw) a busca não filtra por empresa e pode listar presentes de outras lojas.
+- `src/components/GiftsManager.tsx:376` Quantidade disponível. ATENÇÃO: o texto de ajuda abaixo usa a palavra "brinde"; o dono prefere "presente" nos textos.
+- `src/components/IntegrationsChecklist.tsx:141` ATENÇÃO: aqui a prioridade é InfinitePay > Mercado Pago > Pagar.me, mas quem cobra de verdade (_shared/payment-provider.ts) usa InfinitePay > Pagar.me > Mercado Pago; com Pagar.me e MP ativos o cartão mostra o gateway errado.
+- `src/components/RequireTenantAuth.tsx:31` ATENÇÃO: esta marca é global do módulo e não volta a false ao sair/trocar de conta; depois do primeiro acesso a tela de carregamento não aparece mais.
+- `src/components/RequireTenantAuth.tsx:195` ATENÇÃO: o comentário abaixo diz "não liberar até verificar", mas sem cache válido o código segue e libera a página antes da verificação terminar.
+- `src/components/SendingControl.tsx:55` ATENÇÃO: um agendamento pausado pela lista de agendados também aparece aqui como "Envio Pausado"; o "Continuar" daqui envia na hora, sem esperar o horário agendado.
+- `src/components/SendingProgressLive.tsx:407` ATENÇÃO: o sendflow-process marca duplicata como "error" (janela de 60 min), não como "skipped"; o texto abaixo fala em "15 minutos" e trata puladas como duplicata, o que não bate com o servidor.
+- `src/components/SendingProgressLive.tsx:503` ATENÇÃO: este bloco chama setState durante a renderização (React desaconselha); funciona, mas é um ponto frágil.
+- `src/components/SendingProgressLive.tsx:587` ATENÇÃO: o texto fala em "últimos 2 minutos", mas o aviso só aparece após 8 min sem avanço (STUCK_THRESHOLD_MS).
+- `src/components/TenantIntegrationsPage.tsx:278` ATENÇÃO: se a loja não tem o Bling liberado, a aba inicial "bling" não existe e a tela abre sem nenhuma aba selecionada.
+- `src/components/TenantLoader.tsx:35` ATENÇÃO: hasEverLoaded e hasRendered não mudam o resultado — todos os caminhos abaixo renderizam os filhos (código que sobrou de uma versão antiga com tela de carregamento).
+- `src/components/TenantSimulator.tsx:57` ATENÇÃO: abre "/<slug>", mas a vitrine fica em "/t/<slug>" (src/App.tsx); esse endereço cai na página "não encontrada".
+- `src/components/TenantsManager.tsx:244` ATENÇÃO: grava a senha do admin em texto puro em tenant_credentials.password_hash (AGENTS.md diz para nunca guardar a senha ali).
+- `src/components/TenantsManager.tsx:314` ATENÇÃO: também aqui a senha nova vai em texto puro para tenant_credentials (e não muda o login real do Supabase Auth).
+- `src/components/ThermalReceipt.tsx:53` ATENÇÃO: esta interface (e o import de useRef) não é usada — o arquivo só exporta as funções de impressão.
+- `src/components/ThermalReceipt.tsx:89` ATENÇÃO: nomes, endereço e observação entram no HTML sem "escapar" caracteres especiais (um "<" no texto vira HTML na impressão).
+- `src/components/ViewOrderDialog.tsx:128` ATENÇÃO: este desconto é calculado no navegador e grava o total do pedido direto; o AGENTS.md diz que dinheiro só é calculado no servidor (_shared/regras-pedido.ts).
+- `src/components/ViewOrderDialog.tsx:327` ATENÇÃO: com cupom aplicado o total já vem com desconto, então este "frete" (total − produtos) sai menor que o real (e o "Valor total" do resumo também).
+- `src/components/WhatsAppSupportButton.tsx:30` ATENÇÃO: os dois números são fictícios ("5511999999999"); os botões Financeiro e Vendas abrem uma conversa com número inválido.
+- `src/components/billing/PagarmeSubscribeDialog.tsx:83` ATENÇÃO: os dados do cartão (número e CVV) saem do navegador abertos para a Edge Function, sem tokenização no navegador.
+- `src/components/fluxo-envio/AutoMessagesManager.tsx:272` ATENÇÃO: a janela não tem campo para escolher o cupom — coupon_code fica vazio em automações novas, e a lista "coupons" carregada no início não é usada na tela.
+- `src/components/fluxo-envio/CampaignDetailDialog.tsx:253` ATENÇÃO: apaga também vínculos com grupos que não aparecem na tela (inativos/sem admin) e não confere erro do delete/insert.
+- `src/components/fluxo-envio/ExportContactsDialog.tsx:171` ATENÇÃO: depois de gerar, mudar os filtros não limpa o CSV; "Baixar CSV" baixa o resultado antigo até reabrir a janela.
+- `src/components/fluxo-envio/GroupsManager.tsx:16` ATENÇÃO: useAuth é importado mas não é usado neste arquivo.
+- `src/components/fluxo-envio/GroupsManager.tsx:54` ATENÇÃO: totalCount é preenchido mas não aparece na tela (o selo usa groups.length filtrado).
+- `src/components/fluxo-envio/MessageComposer.tsx:570` ATENÇÃO: se mudar para "Imediato" ao editar, scheduled_at vira null mas o status segue 'pending' e nada chama fe-send-message aqui.
+- `src/components/fluxo-envio/ReportsCharts.tsx:11` ATENÇÃO: "Cell" é importado mas não é usado.
+- `src/components/fluxo-envio/SequenceSteps.tsx:140` ATENÇÃO: "patch" usa a lista de etapas de quando o upload começou; o que foi digitado durante o upload pode ser desfeito.
+- `src/components/integrations/BagyIntegration.tsx:13` ATENÇÃO: o ícone "Download" (importado mais abaixo) não é usado neste arquivo.
+- `src/components/integrations/BlingBulkAddressSync.tsx:76` ATENÇÃO: consulta sem paginação; pode vir limitada ao máximo de linhas padrão do Supabase (1000 pedidos).
+- `src/components/integrations/BlingIntegration.tsx:294` ATENÇÃO: esta chamada não envia o token de login (Authorization), diferente das outras chamadas desta tela.
+- `src/components/integrations/BlingOrdersSyncPanel.tsx:82` ATENÇÃO: syncedCount é sempre 0 (código morto) — o selo "sincronizado(s)" nunca aparece.
+- `src/components/integrations/BlingPaymentSettings.tsx:39` ATENÇÃO: usa a mesma queryKey ['bling-integration', tenantId] do BlingIntegration.tsx, mas com outra função de busca (cache compartilhado).
+- `src/components/integrations/BlingProductsSyncPanel.tsx:100` ATENÇÃO: o botão "Reenviar estoque" (dryRun false) grava no Bling direto, sem pedir confirmação.
+- `src/components/integrations/CorreiosBulkLabels.tsx:96` ATENÇÃO: inclui também os pedidos sem endereço completo, cujo checkbox individual fica desabilitado.
+- `src/components/integrations/InfinitePayIntegration.tsx:9` ATENÇÃO: os textos da tela ainda citam "App Max", que já foi removido do sistema (migração remove_appmax).
+- `src/components/integrations/InstagramLiveComments.tsx:46` ATENÇÃO: liberação de recurso por id de loja escrito no código (não é uma configuração).
+- `src/components/integrations/InstagramLiveComments.tsx:112` ATENÇÃO: consulta duplicada com a do useEffect acima.
+- `src/components/integrations/InstagramLiveComments.tsx:192` ATENÇÃO: apaga TODOS os comentários da loja em `instagram_live_comments` (não só os da live atual) e sem pedir confirmação.
+- `src/components/integrations/InstagramLiveReport.tsx:103` ATENÇÃO: busca todos os ids de uma vez (sem lotes) e não filtra pedidos cancelados — a receita pode incluir cancelados e a URL pode ficar grande demais.
+- `src/components/integrations/MandaeIntegration.tsx:57` ATENÇÃO: os IDs dos serviços Econômico/Rápido são guardados nas colunas client_secret e webhook_secret (reaproveitadas), não em colunas próprias.
+- `src/components/integrations/MeusCorreiosIntegration.tsx:56` ATENÇÃO: colunas reaproveitadas — token fica em token_type, cartão de postagem em refresh_token, remetente em scope e o dicionário de serviços em webhook_secret.
+- `src/components/integrations/OlistPushPanel.tsx:45` ATENÇÃO: "c" (pulados) é somado mas nunca aparece na tela.
+- `src/components/integrations/OmieIntegration.tsx:210` ATENÇÃO: a empresa escolhida é procurada aqui mas não entra no payload — omie_empresa_id/omie_empresa_nome não são salvos por esta tela.
+- `src/components/integrations/PagarMeIntegration.tsx:167` ATENÇÃO: o aviso diz que o Mercado Pago foi desativado, mas este arquivo não mexe em integration_mp (e o salvar mantém o is_active atual).
+- `src/components/produtos/CategoriasManagerDialog.tsx:66` ATENÇÃO: esta consulta não tem limite/paginação; com mais de 1000 produtos o Supabase corta o resultado e a contagem fica menor que a real.
+- `src/components/support/KnowledgeFileUpload.tsx:75` ATENÇÃO: formatFileSize não é usada em lugar nenhum deste arquivo (código sem uso).
+- `src/components/support/KnowledgeFileUpload.tsx:139` ATENÇÃO: a validação compara só o começo do tipo ("application/", "text/", ...), então qualquer arquivo "application/*" (ex.: .zip) passa.
+- `src/components/support/SupportKnowledgeManager.tsx:304` ATENÇÃO: este setState roda durante a renderização e só copia as configurações salvas se o formulário ainda estiver sem telefone (se o telefone salvo for vazio, o formulário nunca recebe os dados do banco).
+- `src/components/tenant/PrintLabelsDialog.tsx:508` ATENÇÃO: o caractere ignorado ainda conta na posição (i + 1) do dígito verificador, então um código com acento/caractere especial gera código de barras com verificador errado.
+- `src/hooks/useAuth.tsx:67` ATENÇÃO: com StrictMode (só em desenvolvimento) o efeito roda 2 vezes; a 2ª sai aqui sem registrar o ouvinte de login, pois a 1ª já foi desmontada. Em produção não acontece.
+- `src/hooks/useCustomShippingOptions.ts:23` ATENÇÃO: este hook não é usado por nenhuma tela hoje (só a função fetchCustomShippingOptions abaixo é usada).
+- `src/hooks/useCustomShippingOptions.ts:246` ATENÇÃO: DEFAULT_SHIPPING_OPTION não é usado em nenhum lugar do src (código sem uso).
+- `src/hooks/useSendingActivity.ts:13` ATENÇÃO: nenhuma tela usa este hook hoje (só isSendingActive é usado, pelo useSessionTimeout), então a marca de envio ativo nunca é ligada.
+- `src/hooks/useSendingJob.ts:7` ATENÇÃO: a função useSendingJob() não é chamada em nenhum lugar do código (parece código antigo, de quando o envio rodava no navegador).
+- `src/hooks/useSessionTimeout.tsx:13` ATENÇÃO: setTimeout só aceita até ~24,8 dias; 365 dias "dá a volta" no navegador e o aviso dispara bem antes (cerca de 17 dias). A checagem ao abrir o app usa os 365 dias certos.
+- `src/hooks/useTenant.ts:10` ATENÇÃO: esta lógica é praticamente a mesma de contexts/TenantContext.tsx (duas implementações para a mesma coisa).
+- `src/lib/auth-password.ts:76` ATENÇÃO: qualquer erro com status 400 também conta como senha errada (e soma uma falha no limite de tentativas).
+- `src/lib/phone-utils.ts:81` ATENÇÃO: com DDD inválido ou válido o retorno é o mesmo (`55${clean}`); o if só serve para registrar o aviso no console.
+- `src/lib/shipping-utils.ts:78` ATENÇÃO: a lista de prioridade abaixo está desatualizada: a ordem real (PROVIDER_PRIORITY) tem Frete Barato logo depois de SuperFrete.
+- `src/lib/supabase-tenant.ts:79` ATENÇÃO: o tenant recuperado do login é gravado com setTenantId, mas esta consulta continua usando a variável tenantId lida antes (null).
+- `src/lib/supabase-tenant.ts:151` ATENÇÃO: aqui (then/catch) o filtro da empresa não é somado; delete() executado sem eq/in/neq não fica restrito à empresa (sobra só o RLS do banco).
+- `src/pages/Auth.tsx:302` ATENÇÃO: telefone (11) 99999-9999 e e-mail suporte@orderzap.com.br parecem dados de exemplo/antigos
+- `src/pages/EnviosAtivos.tsx:8` ATENÇÃO: "Retomar" aqui só muda o status para "running" e não chama o sendflow-runner; um SendFlow retomado por aqui só volta a andar quando o sendflow-watchdog reanimar (após ~10 min).
+- `src/pages/EnviosAtivos.tsx:192` ATENÇÃO: a opção "SendFlow" filtra o tipo mass_message; envios do tipo "sendflow" (os da tela SendFlow) só aparecem em "Todos os tipos".
+- `src/pages/Index.tsx:18` ATENÇÃO: o texto "Sistema de relatórios restaurado e diagnóstico de conexão ativo." parece sobra de uma correção antiga.
+- `src/pages/LandingFluxoEnvio.tsx:44` ATENÇÃO: WHATSAPP_URL é declarado mas não é usado em nenhum lugar desta página.
+- `src/pages/LandingFluxoEnvio.tsx:255` ATENÇÃO: este botão (e os de "Criar conta"/"Quero testar" abaixo) não volta o modo para cadastro: se a pessoa clicou antes em "Entrar", a janela abre em login.
+- `src/pages/LandingFluxoEnvio.tsx:593` ATENÇÃO: /privacy-policy e /terms-of-use não existem nas rotas (src/App.tsx usa /politica-de-privacidade e /termos-de-uso): estes links caem na página 404.
+- `src/pages/RenovarAssinatura.tsx:171` ATENÇÃO: este return acontece antes dos useState/useEffect abaixo (hooks depois de um return condicional quebram a regra do React se o perfil mudar).
+- `src/pages/TenantStorefront.tsx:323` ATENÇÃO: o domínio app.cartzy.com.br está fixo no código (não usa o endereço atual do navegador)
+- `src/pages/admin/Comunicados.tsx:255` ATENÇÃO: o valor salvo é ISO em UTC e é mostrado com slice(0, 16) no campo local; ao reeditar a hora aparece deslocada (ex.: +3h)
+- `src/pages/admin/Erros.tsx:39` ATENÇÃO: URL e chave anon estão repetidas aqui em vez de virem do client/variáveis de ambiente
+- `src/pages/admin/Erros.tsx:399` ATENÇÃO: o botão "Anterior" volta sempre para a primeira página (fetchIssues(null)), não para a página anterior
+- `src/pages/admin/MonitoramentoMensagens.tsx:218` ATENÇÃO: o cartão "Enviadas no privado" mostra o campo received_private (nome sugere recebidas)
+- `src/pages/afiliados/Cadastro.tsx:52` ATENÇÃO: o texto fala em 20% fixo, mas o % real vem das configurações do programa (pode ser outro)
+- `src/pages/afiliados/Painel.tsx:57` ATENÇÃO: setMinPayout nunca é chamado — o saque mínimo mostrado é sempre R$ 50, mesmo que o admin mude nas configurações
+- `src/pages/agente-ia/Index.tsx:9` ATENÇÃO: a chamada usa a chave pública (SUPABASE_PUBLISHABLE_KEY) e manda o tenant_id do navegador, sem o token do usuário logado
+- `src/pages/agente-ia/Index.tsx:66` ATENÇÃO: o ref está no Root do ScrollArea (overflow-hidden); quem rola é o Viewport, então isso provavelmente não rola nada
+- `src/pages/agente-ia/Index.tsx:235` ATENÇÃO: se a resposta já tinha começado a chegar, isso apaga a bolha do assistente, não a pergunta
+- `src/pages/clientes/Index.tsx:219` ATENÇÃO: esta busca de pedidos em páginas não tem ordenação fixa; sem ordem, o banco pode repetir ou pular pedidos entre uma página e outra.
+- `src/pages/clientes/Index.tsx:553` ATENÇÃO: a busca de pedidos não é paginada, então o banco devolve no máximo o limite padrão (1000 pedidos).
+- `src/pages/clientes/Index.tsx:1542` ATENÇÃO: a busca dos pedidos do cliente não traz tenant_order_number, então o título mostra sempre o id interno do pedido.
+- `src/pages/clientes/Index.tsx:1969` ATENÇÃO: a busca do histórico não traz tenant_order_number, customer_cpf nem observation; por isso o número mostrado é o id interno, o CPF vem do último cliente aberto em "Ver dados" (pode ser de outra pessoa) e o frete aparece como "Retirada / Não informado".
+- `src/pages/clientes/Index.tsx:2114` ATENÇÃO: o "Ticket Médio" é a receita dividida pelo número de pedidos pagos, mas a descrição diz "por cliente".
+- `src/pages/comunicacao/push/Index.tsx:261` ATENÇÃO: o comentário acima diz "só os ativos", mas aqui entram todos os ids do grupo (ativos e inativos); o filtro de ativos fica a cargo da função push-send-campaign.
+- `src/pages/comunicacao/push/Index.tsx:400` ATENÇÃO: salva a cada tecla digitada; se o template ainda não existe e a pessoa digita rápido, pode criar linhas repetidas antes do primeiro insert voltar.
+- `src/pages/config/Index.tsx:141` ATENÇÃO: data e tipo do evento são fixos (mock) e appSettings ainda é null aqui, então "Disponibilidade" sempre mostra 3 dias.
+- `src/pages/design-preview/_components/ManualPreview.tsx:25` ATENÇÃO: desconto e frete são números fixos de exemplo (17,89 não é exatamente 5% do subtotal) — é só mockup.
+- `src/pages/empresas/Index.tsx:413` ATENÇÃO: os campos "Motivo do Bloqueio" e "Observações" do formulário não entram aqui, então nunca são salvos.
+- `src/pages/empresas/Index.tsx:636` ATENÇÃO: erros ao apagar credenciais e perfis são ignorados; os usuários de login (auth) não são apagados aqui.
+- `src/pages/empresas/Index.tsx:1643` ATENÇÃO: password_hash hoje é sempre gravado vazio, então o botão de olho não mostra senha nenhuma
+- `src/pages/etiquetas/Index.tsx:347` ATENÇÃO: o campo de busca diz "pedido, cliente ou código de rastreio", mas aqui só procura pelo nome da cliente.
+- `src/pages/etiquetas/Index.tsx:849` ATENÇÃO: fora Mandae/Manda Bem, sempre chama melhor-envio-labels, mesmo se o pedido for Frenet ou SuperFrete.
+- `src/pages/etiquetas/Index.tsx:1014` ATENÇÃO: chama sempre melhor-envio-labels, qualquer que seja a transportadora do pedido.
+- `src/pages/fluxo-envio/Pagamento.tsx:71` ATENÇÃO: os outros planos falam em "campanhas" nesta linha; aqui o texto diz "Grupos" (provável erro de texto).
+- `src/pages/live/LiveShop.tsx:1664` ATENÇÃO: no "pagar na retirada" aparece o selo "✓ Pago", mas o pagamento ainda vai ser feito na loja.
+- `src/pages/loja-live/KitsManager.tsx:60` ATENÇÃO: só os 500 primeiros ids têm nome buscado; além disso a etiqueta mostra só "#id".
+- `src/pages/loja-live/LiveOrdersManager.tsx:96` ATENÇÃO: os totais leem no máximo 20.000 pedidos (20 páginas de 1000); acima disso os cards ficam menores que o real.
+- `src/pages/loja-live/QtyPricingManager.tsx:98` ATENÇÃO: há try/finally sem catch; se a cotação der erro, nenhum aviso aparece para a pessoa.
+- `src/pages/loja-live/RouletteManager.tsx:118` ATENÇÃO: usa o `cfg` da tela, então também grava a regra que estiver editada e ainda não salva em "Salvar regra".
+- `src/pages/pedidos/Index.tsx:148` ATENÇÃO: activeView/setActiveView não são usados em nenhum outro lugar do arquivo (sobra de versão antiga).
+- `src/pages/pedidos/Index.tsx:213` ATENÇÃO: estes filtros só são lidos pela sendBroadcastMessage, que não é chamada (não há tela para eles).
+- `src/pages/pedidos/Index.tsx:572` ATENÇÃO: função não é chamada em nenhum lugar deste arquivo (código sem uso).
+- `src/pages/pedidos/Index.tsx:854` ATENÇÃO: ao reverter o cancelamento só volta is_cancelled=false; o estoque devolvido não é reservado de novo aqui.
+- `src/pages/pedidos/Index.tsx:1249` ATENÇÃO: nomes e observação entram no HTML sem escapar caracteres (< > ") — texto com HTML pode quebrar a impressão.
+- `src/pages/pedidos/Index.tsx:1378` ATENÇÃO: função não é chamada em nenhum lugar deste arquivo (código sem uso).
+- `src/pages/pedidos/Index.tsx:1384` ATENÇÃO: esta consulta não pagina (o Supabase devolve no máx. 1000 linhas) e não exclui pedidos cancelados.
+- `src/pages/pedidos/Index.tsx:1485` ATENÇÃO: não envia pelo WhatsApp de fato — só grava em `whatsapp_messages` (o comentário abaixo diz que o envio foi removido).
+- `src/pages/pedidos/Index.tsx:1774` ATENÇÃO: com o filtro "Todos", pedidos cancelados também entram no total vendido, na contagem e no ticket médio.
+- `src/pages/pedidos/Index.tsx:1800` ATENÇÃO: regra fixa para uma empresa específica (id escrito no código) — usada mais abaixo para mudar a tela dessa loja.
+- `src/pages/pedidos/Live.tsx:89` ATENÇÃO: este tipo não é usado em nenhum lugar do arquivo (código morto).
+- `src/pages/pedidos/Live.tsx:315` ATENÇÃO: sem filtro de data traz todos os pedidos LIVE da empresa numa consulta só (o Supabase limita a quantidade de linhas devolvidas).
+- `src/pages/pedidos/Live.tsx:559` ATENÇÃO: diferente da tela Manual, esta busca não exclui pedidos cancelados.
+- `src/pages/pedidos/Live.tsx:580` ATENÇÃO: o total já é gravado aqui, antes de o item entrar no carrinho; se o item for recusado depois (limite ou estoque), o total fica maior que os itens.
+- `src/pages/pedidos/Live.tsx:773` ATENÇÃO: a gravação só confere se o estoque ainda é maior que zero (não se continua igual ao lido); não é totalmente atômica.
+- `src/pages/pedidos/Live.tsx:990` ATENÇÃO: aqui o estoque volta lendo e gravando (não atômico), diferente da exclusão do pedido, que usa a função do banco.
+- `src/pages/pedidos/Live.tsx:1377` ATENÇÃO: o fragmento de cada pedido não tem chave (key); o React reclama no console
+- `src/pages/pedidos/Manual.tsx:135` ATENÇÃO: esta função não é usada em nenhum lugar da tela (código morto).
+- `src/pages/pedidos/Manual.tsx:295` ATENÇÃO: o total novo é calculado com o valor lido antes (não é atômico); dois lançamentos simultâneos podem perder um valor.
+- `src/pages/pedidos/Manual.tsx:473` ATENÇÃO: não é atômico (lê na tela e grava o resultado); dois lançamentos ao mesmo tempo podem deixar o estoque errado.
+- `src/pages/pedidos/Manual.tsx:683` ATENÇÃO: a coluna Valor mostra o preço normal, mas o lançamento usa o promocional quando existe
+- `src/pages/pedidos/PublicCheckout.tsx:389` ATENÇÃO: o comentário acima fala em 4 integrações, mas o código consulta 3 (Pagar.me, Mercado Pago e InfinitePay).
+- `src/pages/pedidos/PublicCheckout.tsx:1180` ATENÇÃO: o uso do cupom é contado aqui, antes de o pagamento ser confirmado e somando ao valor que a tela tem (não atômico).
+- `src/pages/pedidos/PublicCheckout.tsx:1181` ATENÇÃO: com presente aplicado, o id usado é o do presente (tabela gifts) e não há contador; com cupom do vendedor não há id.
+- `src/pages/pedidos/PublicCheckout.tsx:1546` ATENÇÃO: repete (e esconde dentro da tela) a função de mesmo nome importada de lib/utils.
+- `src/pages/produtos/Index.tsx:728` ATENÇÃO: para produto com variações, o estoque copiado é a soma das variações (o pai na lista guarda essa soma), e a cópia sai sem variações.
+- `src/pages/produtos/Index.tsx:828` ATENÇÃO: altera só os produtos pai marcados; as variações deles continuam com a categoria antiga.
+- `src/pages/produtos/Index.tsx:1174` ATENÇÃO: toda linha importada grava o produto como ativo, então um produto inativo atualizado pela planilha volta a ficar ativo.
+- `src/pages/produtos/Index.tsx:1628` ATENÇÃO: a frase abaixo termina incompleta ("... preço individuais, e").
+- `src/pages/relatorios/Index.tsx:44` ATENÇÃO: este carregamento da tela do Agente IA não é usado em lugar nenhum desta tela (código morto).
+- `src/pages/relatorios/Index.tsx:118` ATENÇÃO: a aba inicial lida da URL fica guardada mas não é usada na tela.
+- `src/pages/relatorios/Index.tsx:123` ATENÇÃO: os resultados "vendas do período" e "estatísticas dia/mês/ano" são calculados mas não aparecem na tela.
+- `src/pages/relatorios/Index.tsx:154` ATENÇÃO: este cache de nomes de grupos nunca é usado.
+- `src/pages/relatorios/Index.tsx:289` ATENÇÃO: as buscas de itens de carrinho desta tela não são paginadas; com muitos pedidos podem vir só as primeiras 1000 linhas.
+- `src/pages/relatorios/Index.tsx:1318` ATENÇÃO: o filtro de tipo de venda não é enviado para essa função, então a comparação ignora Live/Bazar.
+- `src/pages/relatorios/Index.tsx:1356` ATENÇÃO: quando a função do banco responde, o filtro de tipo de venda (Live/Bazar) não é aplicado nos KPIs e no gráfico.
+- `src/pages/relatorios/Index.tsx:1649` ATENÇÃO: este efeito e o de baixo rodam juntos na abertura da tela, então tudo é carregado duas vezes.
+- `src/pages/relatorios/Index.tsx:1718` ATENÇÃO: o comentário ao lado diz que respeita o tipo de venda, mas isso só vale quando a função do banco falha (ver carregamento da série diária).
+- `src/pages/sendflow/Index.tsx:1079` ATENÇÃO: o texto do botão compara com products.length (todos, inclusive variações e sem estoque), mas a ação usa só os produtos visíveis; o texto pode não mudar para "Desmarcar Todos".
+- `src/pages/sendflow/Index.tsx:1422` ATENÇÃO: a estimativa usa sempre a pausa fixa (perGroupDelaySeconds), mesmo com o Modo Anti-Bloqueio (pausa aleatória) ligado.
+- `src/pages/sorteio/Index.tsx:174` ATENÇÃO: busca todos os clientes da loja (sem filtrar pelos telefones sem nome); com muitos clientes pode ficar lento ou vir incompleto.
+- `src/pages/sorteio/Index.tsx:189` ATENÇÃO: o comentário abaixo descreve uma fórmula antiga; o peso real é a própria receita (mínimo 1).
+- `src/pages/tenant/CadastroInstagram.tsx:57` ATENÇÃO: vários textos desta tela (ex.: "Loja não especificada", "válido", "serão") estão gravados com o caractere
+- `src/pages/whatsapp/Cobranca.tsx:173` ATENÇÃO: a URL da API do WhatsApp é carregada mas não é usada em nenhum lugar desta tela.
+- `src/pages/whatsapp/Cobranca.tsx:218` ATENÇÃO: esta função não é mais chamada nesta tela (as variáveis agora são trocadas no servidor, em cobranca-process).
+- `src/pages/whatsapp/Cobranca.tsx:345` ATENÇÃO: esta função não é chamada nesta tela (a tag agora vai no job e é aplicada pelo servidor).
+- `src/pages/whatsapp/Cobranca.tsx:782` ATENÇÃO: o agendado é gravado como tipo mass_message com status running e início no futuro; o vigia de agendados
+- `src/pages/whatsapp/Templates.tsx:38` ATENÇÃO: as variáveis listadas aqui usam chave simples (ex.: {nome}), mas os modelos padrão abaixo e as funções de envio
+
+### Código compartilhado do servidor (_shared) (8)
+
+- `supabase/functions/_shared/anti-block-delay.ts:16` ATENÇÃO: o cabeçalho acima está desatualizado: fala em 5-15s (os valores abaixo são 3-8s e 8-20s) e em saudações
+- `supabase/functions/_shared/asaas.ts:7` ATENÇÃO: admin-push-notify.ts tem uma constante com o mesmo nome apontando para outra loja (a "orderzap" de platform.ts).
+- `supabase/functions/_shared/bling-order-helpers.ts:140` ATENÇÃO: o comentário logo abaixo (sobre atualizar endereço de contato) ficou solto; não há essa função neste arquivo.
+- `supabase/functions/_shared/bling-order-helpers.ts:185` ATENÇÃO: "PAC Mini" cai na regra de PAC antes de chegar na regra de Mini Envios.
+- `supabase/functions/_shared/bling-product-sync.ts:343` ATENÇÃO: aqui usa só o depósito escolhido na integração; sem escolha, a variação nova nasce com estoque 0
+- `supabase/functions/_shared/coupon-eligibility.ts:7` ATENÇÃO: nenhuma edge function importa este arquivo hoje; só o teste tests/checkout-cupom.test.mjs usa a checagem de data.
+- `supabase/functions/_shared/postage-confirmation.ts:75` ATENÇÃO: se a consulta falhar, devolve false (o ERP NÃO pode confirmar) — escolha conservadora, não é erro.
+- `supabase/functions/_shared/uazapi-api.ts:86` ATENÇÃO: função não usada em nenhum lugar (não é exportada nem chamada neste arquivo) — código morto.
+
+### Funções do servidor (supabase/functions) (115)
+
+- `supabase/functions/affiliate-booking/index.ts:243` ATENÇÃO: a data de onboarding da loja é gravada ANTES de conferir se a remarcação deu certo (se o horário estiver ocupado, a loja fica com a data nova mesmo assim).
+- `supabase/functions/affiliate-meeting-reminders/index.ts:55` ATENÇÃO: sem número do aprovador o laço para, mas os alertas já foram marcados como enviados (não serão reenviados).
+- `supabase/functions/ai-agent/index.ts:32` ATENÇÃO: não confere se quem chama pertence à loja do tenant_id (só registra a chamada); qualquer um com o id pode consultar os dados da loja.
+- `supabase/functions/ai-agent/index.ts:63` ATENÇÃO: apesar de "sem limite", o Supabase devolve no máximo 1000 linhas por consulta por padrão; lojas grandes ficam com pedidos faltando.
+- `supabase/functions/bagy-sync/index.ts:9` ATENÇÃO: só a ação restore_stock confere quem está chamando; as demais aceitam qualquer tenant_id.
+- `supabase/functions/bagy-sync/index.ts:298` ATENÇÃO: o filtro aceita só pedidos com cancelado vazio (nulo); um pedido com cancelado igual a falso fica de fora.
+- `supabase/functions/bagy-sync/index.ts:505` ATENÇÃO: tudo abaixo do retorno desta ação é código morto (nunca roda); ficou do comportamento antigo.
+- `supabase/functions/bagy-sync/index.ts:655` ATENÇÃO: se o mesmo produto aparecer em dois itens do pedido, os dois cálculos partem do mesmo saldo e só um deles vale.
+- `supabase/functions/bagy-sync/index.ts:674` ATENÇÃO: aqui só os primeiros 250 produtos da Bagy são consultados para achar pelo SKU.
+- `supabase/functions/bling-fill-images/index.ts:58` ATENÇÃO: não há verificação de quem está chamando (qualquer tenant_id é aceito) e o token do Bling não é renovado se estiver vencido.
+- `supabase/functions/bling-import-products/index.ts:347` ATENÇÃO: os campos stock_updated e stock_changed continuam na resposta, mas agora vêm sempre zerados/vazios.
+- `supabase/functions/bling-import-products/index.ts:381` ATENÇÃO: quando o ID do Bling não confere, basta o produto ter algum código ERP para passar; o código não é comparado com o do Bling.
+- `supabase/functions/bling-list-stores/index.ts:33` ATENÇÃO: não há verificação de quem está chamando; qualquer chamada com um tenant_id consegue ler ou alterar a loja do Bling dessa empresa.
+- `supabase/functions/bling-refresh-tokens/index.ts:325` ATENÇÃO: aqui qualquer resposta 401 (ou texto com invalid_grant) desativa a integração, critério mais solto que o usado no Bling acima.
+- `supabase/functions/bling-resync-original-stock/index.ts:11` ATENÇÃO: não há verificação de quem está chamando; qualquer chamada com um tenant_id mexe no estoque do Bling dessa empresa.
+- `supabase/functions/bling-resync-original-stock/index.ts:77` ATENÇÃO: a busca aceita o primeiro depósito "padrão" OU apenas ativo (situação 1), então pode escolher um depósito ativo que não é o padrão.
+- `supabase/functions/bling-sync-orders/index.ts:11` ATENÇÃO: esta função não confere quem está chamando; qualquer chamada com um tenant_id age sobre os pedidos dessa empresa.
+- `supabase/functions/bling-sync-orders/index.ts:709` ATENÇÃO: a comparação de nomes é bem solta (um nome contido no outro); pode escolher um contato errado com nome parecido.
+- `supabase/functions/bling-sync-orders/index.ts:1126` ATENÇÃO: ao juntar itens com o mesmo produto do Bling, fica o preço do primeiro; no modo sem estoque todos os itens usam o mesmo produto técnico e viram uma linha só.
+- `supabase/functions/bling-sync-orders/index.ts:1498` ATENÇÃO: cada parcela é o total dividido e arredondado; a soma das parcelas pode diferir do total em alguns centavos.
+- `supabase/functions/bling-sync-orders/index.ts:1569` ATENÇÃO: o pedido é enviado com número no formato OZ-id (às vezes com sufixo), mas a busca do pedido já existente usa só o id do pedido.
+- `supabase/functions/bling-sync-orders/index.ts:2664` ATENÇÃO: este segundo bloco de test_payload nunca roda, porque a mesma ação já aparece antes (código morto).
+- `supabase/functions/bling-sync-orders/index.ts:2837` ATENÇÃO: o corpo da requisição já foi lido no início; ler de novo uma cópia costuma falhar, e aí a trava do pedido não é liberada.
+- `supabase/functions/bling-sync-products/index.ts:9` ATENÇÃO: não confere login nem permissão de quem chama; basta enviar o tenant_id.
+- `supabase/functions/bling-sync-products/index.ts:216` ATENÇÃO: se nenhum tiver o código exato, devolve o primeiro da lista (pode ligar ao produto errado).
+- `supabase/functions/bling-sync-products/index.ts:290` ATENÇÃO: lógica de token parecida existe em _shared/bling-product-sync.ts e em bling-webhook (duplicada).
+- `supabase/functions/bling-webhook/index.ts:59` ATENÇÃO: faz o mesmo que a função de token de _shared/bling-product-sync.ts (lógica duplicada).
+- `supabase/functions/bling-webhook/index.ts:202` ATENÇÃO: avisos de pedido não conferem assinatura nem a loja; a busca pelo número do pedido não filtra a loja (tenant).
+- `supabase/functions/cleanup-fe-group-events/index.ts:21` ATENÇÃO: estas duas funções de CSV estão copiadas igual em cleanup-cron-logs (poderiam ir para _shared).
+- `supabase/functions/correios-labels/index.ts:159` ATENÇÃO: sempre declara um item "Acessorios" com o valor total (ou R$ 50); a observação recebida não é usada.
+- `supabase/functions/correios-labels/index.ts:262` ATENÇÃO: não confere se a integração está ativa (o auto_sweep filtra ativas, as outras ações não).
+- `supabase/functions/correios-labels/index.ts:1155` ATENÇÃO: esta gravação no pedido filtra só pelo id, sem conferir a loja (tenant).
+- `supabase/functions/correios-labels/index.ts:1291` ATENÇÃO: a ação auto_sweep não confere quem chama (qualquer chamada dispara a rodada automática).
+- `supabase/functions/create-infinitepay-payment/index.ts:162` ATENÇÃO: os pedidos são atualizados só pelo id, sem conferir se são da loja informada nem se estão em aberto.
+- `supabase/functions/create-payment/index.ts:163` ATENÇÃO: o @ do Instagram enviado pela cliente não é copiado aqui, então a gravação do Instagram mais abaixo nunca acontece.
+- `supabase/functions/create-payment/index.ts:358` ATENÇÃO: os pedidos são atualizados só pelo id, sem conferir se são da loja informada nem se estão em aberto.
+- `supabase/functions/create-payment/index.ts:469` ATENÇÃO: a ordem abaixo cita "App Max", mas esse gateway não existe neste código.
+- `supabase/functions/fe-campaign-redirect/index.ts:148` ATENÇÃO: grupo sem limite de participantes conta 0 vagas aqui; se todos forem sem limite, a soma fica 0 e a criação de grupo é disparada a cada clique.
+- `supabase/functions/fe-campaign-redirect/index.ts:209` ATENÇÃO: o comentário abaixo diz "sem pixel", mas este redirecionamento 302 vale para os dois casos (com e sem pixel).
+- `supabase/functions/fe-list-groups/index.ts:59` ATENÇÃO: o comentário abaixo fala em normalizar o 9º dígito, mas esta função só tira o 55 do começo (o 9º dígito é tratado em phonesMatch).
+- `supabase/functions/fe-list-groups/index.ts:103` ATENÇÃO: função não usada neste arquivo (o código chama direto a busca de informações do grupo).
+- `supabase/functions/fe-list-groups/index.ts:508` ATENÇÃO: o campo "_include" abaixo é calculado mas não é usado depois — todos os grupos são gravados.
+- `supabase/functions/fe-refresh-group-links/index.ts:8` ATENÇÃO: não há trava de quem chama — a verificação de chamador só registra (não bloqueia); qualquer um com o tenant_id dispara a atualização.
+- `supabase/functions/fe-return-automation-dispatcher/index.ts:63` ATENÇÃO: a pendência só muda de status depois do envio; se duas execuções se sobrepuserem (12 envios x 5 s = ~60 s), o mesmo convite pode sair duas vezes.
+- `supabase/functions/fe-return-automation-trigger/index.ts:206` ATENÇÃO: a chamada de outra função não lança erro quando o envio falha (o erro vem no retorno), então a pendência pode ser marcada "rewarded" mesmo sem a mensagem sair.
+- `supabase/functions/fe-send-message/index.ts:240` ATENÇÃO: aqui a opção "marcar todos" (mention_all) não é usada — ela só funciona no envio pela Z-API.
+- `supabase/functions/fe-spawn-group/index.ts:18` ATENÇÃO: não há trava de quem chama — a verificação de chamador só registra (não bloqueia).
+- `supabase/functions/fe-spawn-group/index.ts:205` ATENÇÃO: a leitura (acima) e a gravação da data da última criação não são uma operação única; dois pedidos quase simultâneos ainda podem criar dois grupos.
+- `supabase/functions/fluxo-ensure-whatsapp/index.ts:118` ATENÇÃO: esta gravação filtra só pela loja (não pelo provedor); se a loja tiver também uma linha de Z-API, ela recebe o token da UazAPI.
+- `supabase/functions/frenet-labels/index.ts:10` ATENÇÃO: não há trava de quem chama — a verificação de chamador só registra (não bloqueia).
+- `supabase/functions/frenet-labels/index.ts:143` ATENÇÃO: aqui o total do pedido e o preço dos itens são divididos por 100 (como se fossem centavos); outras funções de etiqueta usam esses valores em reais.
+- `supabase/functions/frenet-webhook/index.ts:9` ATENÇÃO: não há conferência de assinatura/segredo do webhook e o pedido é buscado só pelo id (sem loja); qualquer um que chame pode alterar o rastreio de um pedido.
+- `supabase/functions/infinitepay-webhook/index.ts:64` ATENÇÃO: a busca é por "contém nsu=<valor>" no link; um nsu que seja começo de outro (ex.: 12 e 123) pode casar com o pedido errado.
+- `supabase/functions/infinitepay-webhook/index.ts:148` ATENÇÃO: com isto, se a confirmação na InfinitePay falhar, basta o próprio webhook dizer "pago" para marcar o pedido — anula a defesa contra webhook falso descrita no topo.
+- `supabase/functions/instagram-auth-callback/index.ts:9` ATENÇÃO: o "state" é o tenant_id puro, sem assinatura ou conferência; quem montar o link com o código de outra loja liga a sua conta do Instagram a ela.
+- `supabase/functions/instagram-webhook/index.ts:765` ATENÇÃO: o valor mostrado na DM usa o preço normal do produto, mesmo quando o carrinho usou o preço promocional.
+- `supabase/functions/instagram-webhook/index.ts:1371` ATENÇÃO: a variável link_cadastro é trocada pelo link do checkout (não pelo link de cadastro).
+- `supabase/functions/live-shop/index.ts:606` ATENÇÃO: os dois primeiros comentários acima falam do reconhecimento por IP e dos interruptores da vitrine, não desta função.
+- `supabase/functions/live-shop/index.ts:1399` ATENÇÃO: soma 1 ao uso do cupom lendo o valor antigo; dois pedidos ao mesmo tempo podem contar só um uso.
+- `supabase/functions/live-shop/index.ts:1596` ATENÇÃO: o uso do cupom é somado lendo o valor antigo (pode perder contagem com pedidos simultâneos).
+- `supabase/functions/mandabem-labels/index.ts:193` ATENÇÃO: divide o total do pedido por 100 (como se estivesse em centavos); em outras partes o total é gravado em reais.
+- `supabase/functions/mandabem-labels/index.ts:226` ATENÇÃO: o preço unitário também é dividido por 100, mesma dúvida de centavos x reais.
+- `supabase/functions/mandae-labels/index.ts:201` ATENÇÃO: o comentário acima diz que o total está em centavos, mas em outras partes (ex.: live-shop) ele é gravado em reais.
+- `supabase/functions/mandae-labels/index.ts:525` ATENÇÃO: o resultado da Mandaê não é conferido; a resposta diz "cancelado" mesmo se a API recusar.
+- `supabase/functions/melhor-envio-labels/index.ts:580` ATENÇÃO: este caminho compra TODAS as remessas que estiverem no carrinho do Melhor Envio, não só a deste pedido.
+- `supabase/functions/melhor-envio-labels/index.ts:769` ATENÇÃO: se nenhum resultado tiver o mesmo código, usa o primeiro da busca (pode ligar a remessa errada).
+- `supabase/functions/melhor-envio-webhook/index.ts:117` ATENÇÃO: assinatura inválida só gera aviso no log; o pedido é atualizado mesmo assim (e sem assinatura nem confere).
+- `supabase/functions/meuscorreios-shipping/index.ts:273` ATENÇÃO: este plano C devolve preços estimados fixos (18,90 / 28,90 / 45,90) como sucesso, só marcando fallback.
+- `supabase/functions/mp-webhook/index.ts:248` ATENÇÃO: esta função não é chamada em lugar nenhum do arquivo (código morto, a política atual ignora cancelamentos).
+- `supabase/functions/omie-list-stores/index.ts:5` ATENÇÃO: o tenant_id recebido não é usado e a função não confere quem está chamando (só repassa as chaves ao Omie).
+- `supabase/functions/omie-sync-orders/index.ts:6` ATENÇÃO: a função não confere se quem chama é usuário da loja; usa a chave service role com o tenant_id recebido.
+- `supabase/functions/omie-sync-orders/index.ts:150` ATENÇÃO: os itens já vêm na busca de pedidos acima, mas são lidos de novo aqui pelo cart_id (leitura duplicada).
+- `supabase/functions/omie-sync-orders/index.ts:200` ATENÇÃO: nesse caso o omie_order_id fica vazio, então o pedido volta na próxima busca e é tentado de novo a cada sincronização.
+- `supabase/functions/omie-sync-products/index.ts:6` ATENÇÃO: a função não confere se quem chama é usuário da loja; usa a chave service role com o tenant_id recebido.
+- `supabase/functions/pagarme-create-order/index.ts:6` ATENÇÃO: preço e dias do plano vêm do navegador e não são conferidos com uma tabela de planos no servidor.
+- `supabase/functions/pagarme-create-subscription-v2/index.ts:141` ATENÇÃO: o comentário abaixo fala em 8 letras, mas o código usa as 12 primeiras letras do tenant_id.
+- `supabase/functions/pagarme-create-subscription-v2/index.ts:305` ATENÇÃO: com situação "active" a validade é estendida mesmo se a primeira cobrança ainda não aparece como paga.
+- `supabase/functions/pagarme-webhook/index.ts:9` ATENÇÃO: o aviso não é conferido (nem assinatura nem consulta na API da Pagar.me) antes de marcar pedidos como pagos.
+- `supabase/functions/pagarme-webhook/index.ts:153` ATENÇÃO: a linha abaixo usa paymentMethod e pmInstallments, que só são declarados mais abaixo no mesmo bloco;
+- `supabase/functions/pagarme-webhook/index.ts:338` ATENÇÃO: esta função não é chamada em lugar nenhum do arquivo (código morto; a política atual ignora cancelamentos).
+- `supabase/functions/process-meus-correios/index.ts:8` ATENÇÃO: a função não confere se quem chama é usuário da loja; usa a chave service role com o tenant_id recebido.
+- `supabase/functions/prospect-agent/index.ts:160` ATENÇÃO: lê todos os leads sem limite; se a tabela passar do limite padrão de linhas do Supabase, a checagem de duplicado pode falhar.
+- `supabase/functions/public-checkout-customer-address/index.ts:5` ATENÇÃO: é pública e sem limite de tentativas; quem souber o id da loja e um telefone recebe CPF e endereço da cliente.
+- `supabase/functions/push-send-campaign/index.ts:7` ATENÇÃO: só registra quem chama (não bloqueia); não confere se o usuário é da loja antes de disparar a campanha.
+- `supabase/functions/push-track-click/index.ts:27` ATENÇÃO: soma o clique pela função do banco E de novo pela atualização direta logo abaixo; se a função existir, o clique conta 2 vezes.
+- `supabase/functions/sendflow-check-scheduled/index.ts:70` ATENÇÃO: não confere se a linha foi mesmo atualizada; se outro ciclo já pegou o job (0 linhas), ele é disparado de novo mesmo assim.
+- `supabase/functions/sendflow-process/index.ts:884` ATENÇÃO: esta espera não checa pausa nem tempo limite; com pausa fixa grande (a tela aceita até 3600 s) a execução pode estourar o tempo.
+- `supabase/functions/sendflow-watchdog/index.ts:49` ATENÇÃO: conta só tarefas "pending"; uma tarefa presa em "running" (status que o sendflow-process usa) não entra na conta e o job pode ser dado como concluído sem enviá-la.
+- `supabase/functions/sendflow-watchdog/index.ts:71` ATENÇÃO: o sendflow-process marca tarefas como "running", não "processing"; este filtro provavelmente nunca acha nada (o sendflow-process já reprocessa as "running" sozinho).
+- `supabase/functions/sentry-proxy/index.ts:6` ATENÇÃO: não confere login nem se quem chama é administrador; qualquer pessoa com a URL da função consegue ler os erros.
+- `supabase/functions/storefront-add-to-cart/index.ts:246` ATENÇÃO: a baixa não é 100% atômica — o filtro só exige estoque maior que zero, e não que o estoque
+- `supabase/functions/storefront-lookup-by-instagram/index.ts:10` ATENÇÃO: devolve o telefone e o nome da cliente para quem souber o @ do Instagram; o único freio é o limite de chamadas.
+- `supabase/functions/storefront-resolve-visitor/index.ts:6` ATENÇÃO: pessoas diferentes na mesma rede (mesmo IP) recebem o telefone de quem comprou antes por ali.
+- `supabase/functions/superfrete-labels/index.ts:161` ATENÇÃO: tabela de nome de serviço para código não é usada em lugar nenhum (código morto).
+- `supabase/functions/superfrete-labels/index.ts:212` ATENÇÃO: divide o total e o preço dos itens por 100 (como se fossem centavos); se o pedido guardar em reais,
+- `supabase/functions/superfrete-labels/index.ts:427` ATENÇÃO: limpa o pedido e responde sucesso mesmo se o SuperFrete recusar o cancelamento.
+- `supabase/functions/support-chat/index.ts:200` ATENÇÃO: o histórico já inclui a mensagem atual (salva logo acima) e ela é mandada de novo no fim,
+- `supabase/functions/sync-address-bling/index.ts:131` ATENÇÃO: o comentário abaixo fala em usar o cadastro da cliente como reserva, mas o código só usa o pedido
+- `supabase/functions/sync-address-bling/index.ts:220` ATENÇÃO: pela busca por nome pega o primeiro contato que aparecer, que pode ser outra pessoa com nome parecido.
+- `supabase/functions/uazapi-instance-manager/index.ts:52` ATENÇÃO: o usuário lido aqui não é usado depois (quem valida o acesso é a checagem logo abaixo).
+- `supabase/functions/uazapi-webhook/index.ts:238` ATENÇÃO: este registro de órfão usa a coluna "payload", que não aparece na tabela (ela tem raw_payload);
+- `supabase/functions/uazapi-webhook/index.ts:328` ATENÇÃO: grava o primeiro id da lista como zapi_zaap_id em TODAS as mensagens atualizadas de uma vez.
+- `supabase/functions/waitlist-expire-reservations/index.ts:7` ATENÇÃO: apesar da frase acima, a função NÃO chama o próximo da fila (isso é a waitlist-process-next).
+- `supabase/functions/waitlist-expire-reservations/index.ts:53` ATENÇÃO: se houver gatilho no banco que devolve estoque ao cancelar o pedido, o estoque volta em dobro aqui.
+- `supabase/functions/waitlist-process-next/index.ts:145` ATENÇÃO: grava o estoque calculado a partir da leitura anterior (não subtrai no banco); com duas baixas ao
+- `supabase/functions/whatsapp-official-auth-callback/index.ts:8` ATENÇÃO: a loja vem do parâmetro "state" sem assinatura nem conferência; quem montar o link pode ligar a conta
+- `supabase/functions/whatsapp-official-webhook/index.ts:6` ATENÇÃO: o POST não confere a assinatura da Meta; qualquer um que souber o id do número pode gravar mensagens falsas.
+- `supabase/functions/zapi-proxy/index.ts:47` ATENÇÃO: esta função não é usada em nenhum lugar deste arquivo (código morto).
+- `supabase/functions/zapi-send-paid-order/index.ts:48` ATENÇÃO: no fim sempre devolve verdadeiro (só registra um aviso), então na prática nunca bloqueia ninguém.
+- `supabase/functions/zapi-send-product-canceled/index.ts:52` ATENÇÃO: no fim sempre devolve verdadeiro (só registra um aviso), então na prática nunca bloqueia ninguém.
+- `supabase/functions/zapi-webhook/index.ts:851` ATENÇÃO: apesar do título, este filtro não bloqueia nada — grupo fora da lista só gera um log e segue.
+- `supabase/functions/zapi-webhook/index.ts:949` ATENÇÃO: esta lista de padrões não é usada depois (código morto).
+- `supabase/functions/zapi-webhook/index.ts:1196` ATENÇÃO: este aviso de esgotado só sai pela Z-API; loja na uazapi não recebe o aviso, mas o resultado marca como enviado.
+- `supabase/functions/zapi-webhook/index.ts:1820` ATENÇÃO: o comentário "Handle message status callbacks" logo acima é antigo; esta função trata conexão/desconexão.
+- `supabase/functions/zapi-webhook/index.ts:2864` ATENÇÃO: respostas de "não/pare/cancelar" também seguem o mesmo caminho do "sim" abaixo (a cliente recebe o link

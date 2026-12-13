@@ -2,7 +2,10 @@
 // Grade, antecedência, janela de dias úteis, limite diário e conflitos.
 // Fuso: horário de Brasília. O Brasil não tem horário de verão desde 2019, então o
 // deslocamento é fixo (-03:00) e configurável em agenda_config.fuso_offset.
+// Quem usa: assinar-site (agenda de reuniões do site / Asaas). Configuração vem de agenda_config (texto chave = valor).
+// ===== Seção: Tipos =====
 
+/** Regras da grade de horários já convertidas em números (minutos, limites, feriados, fuso). */
 export interface Grade {
   dias: number[]; // 0=dom ... 6=sáb
   janelas: [number, number][]; // minutos desde 00:00 local, ex.: [[540,720],[840,1140]]
@@ -17,21 +20,26 @@ export interface Grade {
   offsetMin: number; // -180
 }
 
+/** Uma reunião que já ocupa a agenda (início e duração em minutos). */
 export interface Ocupado {
   inicio: Date;
   duracao: number;
 }
 
+/** Um horário oferecido: início com fuso e a hora "HH:MM" para mostrar. */
 export interface Horario {
   inicio: string;
   hora: string;
 }
+/** Um dia com seus horários livres e o rótulo curto (ex.: "seg, 03/11"). */
 export interface Dia {
   data: string;
   rotulo: string;
   horarios: Horario[];
 }
 
+// ===== Seção: Grade padrão e leitura da configuração =====
+/** Valores padrão da agenda (em texto, como ficam guardados em agenda_config). */
 export const GRADE_PADRAO = {
   grade_dias: "1,2,3,4,5",
   grade_janelas: "09:00-12:00,14:00-19:00",
@@ -46,11 +54,13 @@ export const GRADE_PADRAO = {
   fuso_offset: "-03:00",
 };
 
+// Converte "HH:MM" em minutos desde a meia-noite.
 const hm = (s: string) => {
   const [h, m] = s.trim().split(":").map(Number);
   return h * 60 + (m || 0);
 };
 
+/** Converte um fuso no formato "-03:00" em minutos (ex.: -180); se inválido, usa -180 (Brasília). */
 export function parseOffset(s: string): number {
   const m = /^([+-])(\d{2}):?(\d{2})$/.exec(s.trim());
   if (!m) return -180;
@@ -58,6 +68,10 @@ export function parseOffset(s: string): number {
   return m[1] === "-" ? -v : v;
 }
 
+/**
+ * Monta a grade a partir da configuração salva: campo vazio usa o padrão e números fora do limite
+ * são presos ao mínimo/máximo permitido. Janelas no formato "09:00-12:00,14:00-19:00".
+ */
 export function gradeDeConfig(cfg: Record<string, string | undefined>): Grade {
   const g = (k: keyof typeof GRADE_PADRAO) => (cfg[k] ?? "").trim() || GRADE_PADRAO[k];
   const num = (k: keyof typeof GRADE_PADRAO, min: number, max: number) => {
@@ -85,6 +99,7 @@ export function gradeDeConfig(cfg: Record<string, string | undefined>): Grade {
   };
 }
 
+// ===== Seção: Datas no fuso da agenda =====
 const z = (n: number) => String(n).padStart(2, "0");
 const DIAS_CURTOS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 const DIAS_LONGOS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
@@ -102,6 +117,7 @@ export function local(d: Date, offsetMin: number) {
   };
 }
 
+/** Escreve o fuso em minutos no formato "-03:00". */
 export function offsetStr(offsetMin: number) {
   const s = offsetMin < 0 ? "-" : "+";
   const a = Math.abs(offsetMin);
@@ -114,18 +130,23 @@ function instante(data: string, minutos: number, offsetMin: number): Date {
   return new Date(Date.UTC(y, m - 1, d, 0, 0) + minutos * 60000 - offsetMin * 60000);
 }
 
+/** Rótulo curto do dia (ex.: "seg, 03/11"). */
 export function rotuloDia(d: Date, offsetMin: number) {
   const p = local(d, offsetMin);
   return `${DIAS_CURTOS[p.dow]}, ${z(p.dia)}/${z(p.mes)}`;
 }
+/** Rótulo longo do dia (ex.: "segunda, 03/11"). */
 export function rotuloDiaLongo(d: Date, offsetMin: number) {
   const p = local(d, offsetMin);
   return `${DIAS_LONGOS[p.dow]}, ${z(p.dia)}/${z(p.mes)}`;
 }
+/** Hora local "HH:MM" de um instante. */
 export function horaLocal(d: Date, offsetMin: number) {
   return local(d, offsetMin).hora;
 }
 
+// ===== Seção: Geração de horários livres =====
+/** Diz se um horário (com o intervalo de folga antes e depois) bate com alguma reunião ocupada. */
 function conflita(ini: Date, g: Grade, ocupados: Ocupado[]): boolean {
   const s = ini.getTime();
   const fim = s + g.duracao * 60000;
@@ -157,6 +178,7 @@ export function segundaDaSemana(data: string): string {
  */
 export function gerarSlots(g: Grade, ocupados: Ocupado[], porDia: Record<string, number>, agora = new Date()): Dia[] {
   const out: Dia[] = [];
+  // Soma as reuniões por semana (segunda a domingo) para o limite semanal.
   const corte = agora.getTime() + g.antecedencia * 60000;
   const porSemana: Record<string, number> = {};
   for (const [d, n] of Object.entries(porDia)) {
@@ -164,6 +186,7 @@ export function gerarSlots(g: Grade, ocupados: Ocupado[], porDia: Record<string,
     porSemana[s] = (porSemana[s] ?? 0) + n;
   }
   let data = local(agora, g.offsetMin).data;
+  // Anda dia a dia até juntar os dias úteis pedidos ou chegar ao horizonte.
   for (let i = 0; i <= g.horizonteDias && out.length < g.janelaDiasUteis; i++) {
     const meiaNoite = instante(data, 0, g.offsetMin);
     const dow = local(meiaNoite, g.offsetMin).dow;
@@ -171,6 +194,7 @@ export function gerarSlots(g: Grade, ocupados: Ocupado[], porDia: Record<string,
     const semanaCheia = (porSemana[segundaDaSemana(data)] ?? 0) >= g.limiteSemana;
     if (g.dias.includes(dow) && !g.feriados.has(data) && !diaCheio && !semanaCheia) {
       const horarios: Horario[] = [];
+      // Percorre cada janela do dia de "duração + intervalo" em "duração + intervalo", pulando o que for antes da antecedência ou ocupado.
       for (const [a, b] of g.janelas) {
         for (let t = a; t + g.duracao <= b; t += g.duracao + g.intervalo) {
           const c = instante(data, t, g.offsetMin);
@@ -186,6 +210,7 @@ export function gerarSlots(g: Grade, ocupados: Ocupado[], porDia: Record<string,
   return out;
 }
 
+/** Confere se o horário escolhido está entre os horários livres gerados. */
 export function slotValido(dias: Dia[], inicio: Date): boolean {
   const t = inicio.getTime();
   return dias.some((d) => d.horarios.some((h) => new Date(h.inicio).getTime() === t));
@@ -193,6 +218,10 @@ export function slotValido(dias: Dia[], inicio: Date): boolean {
 
 /* ───────────── validação de entrada ───────────── */
 
+/**
+ * Normaliza telefone brasileiro: tira o 55 e zeros da frente, exige 10 ou 11 dígitos, DDD de 11 a 99
+ * e, se tiver 11 dígitos, o terceiro tem de ser 9. Devolve com 55 na frente, ou null se for inválido.
+ */
 export function normalizePhone(input: unknown): string | null {
   if (typeof input !== "string") return null;
   let d = input.replace(/\D/g, "");
@@ -205,12 +234,15 @@ export function normalizePhone(input: unknown): string | null {
   return "55" + d;
 }
 
+/** Limpa um texto digitado: troca caracteres de controle por espaço, junta espaços e corta no tamanho máximo. */
 export function texto(v: unknown, max: number): string {
   if (typeof v !== "string") return "";
   // remove caracteres de controle e espaços repetidos
   return v.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+// ===== Seção: Opções do formulário e rótulos =====
+/** Valores aceitos em cada pergunta do formulário do site. */
 export const ENUMS = {
   canal_venda: ["grupos", "live", "os_dois"],
   maior_caos: ["postar_grupo", "eu_quero_perdido", "cobrar_pix", "pos_live", "tudo"],
@@ -226,6 +258,7 @@ export const DOR_TEXTO: Record<string, string> = {
   pos_live: "o pós-live até de madrugada",
   tudo: "a bagunça dos pedidos",
 };
+/** Rótulos legíveis das respostas do formulário. */
 export const ROTULOS: Record<string, string> = {
   grupos: "Grupos de WhatsApp",
   live: "Live",
@@ -239,6 +272,8 @@ export const ROTULOS: Record<string, string> = {
   fixo: "Tem alguém fixo",
 };
 
+// ===== Seção: Origem do cadastro (UTM e identificadores de anúncio) =====
+/** Campos de origem/rastreamento que são guardados junto com o cadastro. */
 export const ATTR_KEYS = [
   "utm_source",
   "utm_medium",
@@ -256,6 +291,7 @@ export const ATTR_KEYS = [
   "referrer",
 ] as const;
 
+/** Copia só os campos de origem conhecidos, já limpos e com até 300 caracteres cada. */
 export function attribution(v: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   if (!v || typeof v !== "object") return out;

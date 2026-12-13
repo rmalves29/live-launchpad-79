@@ -1,3 +1,14 @@
+/**
+ * InstagramLiveComments — aba "LIVE" da integração com o Instagram: comentários da live chegando em tempo real.
+ * Usado por: InstagramIntegration.tsx (só aparece com o Instagram conectado).
+ * O que faz:
+ *  - lê os últimos 50 comentários de live da tabela `instagram_live_comments` e escuta novos/alterados pelo Supabase Realtime;
+ *  - "Sincronizar Live" chama a Edge Function `instagram-sync-live-comments` (busca no Instagram o que o webhook não trouxe);
+ *  - "Salvar" baixa os comentários em .txt; "Limpar" apaga os comentários da loja no banco;
+ *  - abas Painel (InstagramLiveInsights) e Relatório de Lives (InstagramLiveReport);
+ *  - só para a loja Mania de Mulher: aba extra "Todos os Comentários" (InstagramPostComments, protegida por InstagramCommentsBoundary).
+ * Cor do código do produto: added / repeat_added / not_for_live / out_of_stock / not_found (ver STATUS_CONFIG).
+ */
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -13,6 +24,8 @@ import InstagramLiveReport from './InstagramLiveReport';
 import InstagramLiveInsights from './InstagramLiveInsights';
 
 
+// ===== Seção: Tipos e configurações =====
+/** Um comentário salvo em `instagram_live_comments` (comment_status diz o que aconteceu com o pedido). */
 interface LiveComment {
   id: string;
   username: string | null;
@@ -24,12 +37,16 @@ interface LiveComment {
   created_at: string;
 }
 
+/** Propriedades: id da loja (tenant). */
 interface InstagramLiveCommentsProps {
   tenantId: string;
 }
 
+/** Id fixo da loja Mania de Mulher, a única que vê a aba "Todos os Comentários".
+ * ATENÇÃO: liberação de recurso por id de loja escrito no código (não é uma configuração). */
 const MANIA_DE_MULHER_TENANT_ID = '08f2b1b9-3988-489e-8186-c60f0c0b0622';
 
+/** Rótulo, bolinha colorida e cor do selo para cada status do comentário (também vira a legenda da tela). */
 const STATUS_CONFIG: Record<string, { label: string; color: string; bgClass: string }> = {
   added: {
     label: 'Adicionado',
@@ -58,12 +75,15 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bgClass: str
   },
 };
 
+/** Escolhe a configuração de cor do comentário: pelo status; sem status, "Adicionado" se achou o produto, senão "Não encontrado". */
 function getStatusConfig(status: string | null, productFound: boolean | null) {
   if (status && STATUS_CONFIG[status]) return STATUS_CONFIG[status];
   if (productFound) return STATUS_CONFIG.added;
   return STATUS_CONFIG.not_found;
 }
 
+// ===== Seção: Componente e dados =====
+/** Painel de comentários da live (versão normal ou versão com a aba extra da Mania de Mulher). */
 export default function InstagramLiveComments({ tenantId }: InstagramLiveCommentsProps) {
   const [comments, setComments] = useState<LiveComment[]>([]);
   const [listening, setListening] = useState(false);
@@ -73,6 +93,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
 
   const isManiadeMulher = tenantId === MANIA_DE_MULHER_TENANT_ID;
 
+  // Ao abrir (ou trocar de loja): carrega os 50 comentários de live mais antigos-primeiro para a lista.
   useEffect(() => {
     const fetchRecent = async () => {
       const { data } = await supabase
@@ -87,6 +108,8 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     fetchRecent();
   }, [tenantId]);
 
+  /** Recarrega os 50 comentários de live (mesma busca do carregamento inicial).
+   * ATENÇÃO: consulta duplicada com a do useEffect acima. */
   const reloadRecent = async () => {
     const { data } = await supabase
       .from('instagram_live_comments')
@@ -98,6 +121,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     if (data) setComments(data as LiveComment[]);
   };
 
+  /** Pede à função `instagram-sync-live-comments` (até 100) que traga comentários que faltaram e recarrega a lista. */
   const handleSyncLiveComments = async () => {
     setSyncing(true);
     try {
@@ -123,6 +147,8 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     }
   };
 
+  // Tempo real: novo comentário de live entra no fim da lista (mantém os últimos 100); alteração atualiza o comentário.
+  // `listening` = canal conectado (bolinha "Ouvindo/Conectado").
   useEffect(() => {
     const channel = supabase
       .channel('instagram-live-comments')
@@ -155,12 +181,15 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     };
   }, [tenantId]);
 
+  // Rola a lista até o fim quando chega comentário novo (só na aba Live).
   useEffect(() => {
     if (activeTab === 'live') {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [comments, activeTab]);
 
+  /** Apaga do banco os comentários da loja e limpa a tela.
+   * ATENÇÃO: apaga TODOS os comentários da loja em `instagram_live_comments` (não só os da live atual) e sem pedir confirmação. */
   const handleClear = async () => {
     const { error } = await supabase
       .from('instagram_live_comments')
@@ -176,6 +205,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     toast.success('Comentários limpos');
   };
 
+  /** Baixa os comentários da tela em um arquivo .txt (@usuario: texto). */
   const handleSave = () => {
     if (comments.length === 0) {
       toast.error('Nenhum comentário para salvar');
@@ -193,11 +223,14 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     toast.success('Arquivo salvo!');
   };
 
+  /** Hora do comentário no formato 00:00:00. */
   const formatTime = (dateStr: string) => {
     const d = new Date(dateStr);
     return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
+  // ===== Seção: Partes da tela =====
+  /** Legenda das cores de status. */
   const renderLegend = () => (
     <div className="mb-4 flex flex-wrap gap-3 rounded-lg border bg-muted/50 p-3">
       <span className="mr-1 text-xs font-medium text-muted-foreground">Legenda:</span>
@@ -210,6 +243,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     </div>
   );
 
+  /** Lista dos comentários (ou mensagem de espera quando ainda não há nenhum). */
   const renderLiveList = () => (
     <ScrollArea className="h-[420px] pr-3">
       {comments.length === 0 ? (
@@ -249,6 +283,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
     </ScrollArea>
   );
 
+  // ===== Seção: Tela das demais lojas (abas Live, Painel e Relatório) =====
   if (!isManiadeMulher) {
     return (
       <Card>
@@ -315,6 +350,7 @@ export default function InstagramLiveComments({ tenantId }: InstagramLiveComment
   }
 
 
+  // ===== Seção: Tela da Mania de Mulher (abas Live, Todos os Comentários, Painel e Relatório) =====
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between pb-3">

@@ -1,9 +1,15 @@
+/**
+ * Prévia (mockup) da tela "Gestão de Pedidos", usada só na página /design-preview.
+ * Usa pedidos fictícios guardados em memória: marcar pago/impresso e selecionar linhas só muda a tela,
+ * nada é salvo no banco. O botão de editar chama `onEdit`, que abre a prévia do modal de edição.
+ */
 import { useState } from "react";
 import {
   Search, Filter, Printer, Check, XCircle, Trash2, Download,
   MessageCircle, DollarSign, Pencil, Eye,
 } from "lucide-react";
 
+/** Formato de um pedido fictício da prévia. */
 type Order = {
   id: string;
   telefone: string;
@@ -18,6 +24,7 @@ type Order = {
   obs?: string;
 };
 
+/** Pedidos de exemplo mostrados na tabela. */
 const initialOrders: Order[] = [
   { id: "7035", telefone: "(32) 98402-6446", total: "R$ 134,60", pago: true, status: "pago", impresso: true, evento: "LIVE", dataEvento: "09/05/2026", rastreio: "AA123456789BR", obs: "[FRETE] Envio Fedex Express" },
   { id: "7034", telefone: "(19) 99720-3848", multi: 2, total: "R$ 29,90", pago: true, status: "pago", impresso: false, evento: "LIVE", dataEvento: "09/05/2026", obs: "CLIENTE INFORMOU ENTREGA EM MÃO" },
@@ -27,6 +34,7 @@ const initialOrders: Order[] = [
   { id: "7030", telefone: "(11) 95432-1098", multi: 3, total: "R$ 312,80", pago: true, status: "pago", impresso: false, evento: "Bazar", dataEvento: "07/05/2026", rastreio: "CC555666777BR", obs: "Embalar com cuidado, é frágil" },
 ];
 
+// Cores dos selos (tipo de evento e situação do pagamento) e textos da situação.
 const eventoBadge: Record<string, string> = {
   LIVE: "bg-[#dbeafe] text-[#2563eb]",
   Bazar: "bg-[#f3e8ff] text-[#9333ea]",
@@ -40,11 +48,13 @@ const pagoBadge: Record<string, string> = {
 
 const pagoLabel: Record<string, string> = { pago: "Pago", pendente: "Pendente", cancelado: "Cancelado" };
 
+/** Componente da prévia. Recebe `onEdit` (abre o modal de edição). */
 export function PedidosPreview({ onEdit }: { onEdit: () => void }) {
   const [orders, setOrders] = useState(initialOrders);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [periodo, setPeriodo] = useState("mes");
 
+  // Seleção de linhas (uma ou todas) e liga/desliga "pago" e "impresso" só na memória da tela.
   const toggleSel = (id: string) => {
     const n = new Set(selected);
     n.has(id) ? n.delete(id) : n.add(id);
@@ -61,6 +71,7 @@ export function PedidosPreview({ onEdit }: { onEdit: () => void }) {
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, impresso: !o.impresso } : o)));
   };
 
+  // Botões de período do filtro (só visual).
   const periodos = [
     { k: "hoje", l: "Hoje" }, { k: "semana", l: "Semana" }, { k: "mes", l: "Mês" },
     { k: "ano", l: "Ano" }, { k: "periodo", l: "Período" },
@@ -165,6 +176,7 @@ export function PedidosPreview({ onEdit }: { onEdit: () => void }) {
               </tr>
             </thead>
             <tbody>
+              {/* Uma linha por pedido: seleção, número, telefone, total, pago, impresso, evento, data, disparo, rastreio, observação e ações */}
               {orders.map((o) => {
                 const isSel = selected.has(o.id);
                 return (

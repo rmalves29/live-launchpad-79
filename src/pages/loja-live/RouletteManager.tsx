@@ -1,5 +1,10 @@
 // Loja da Live > Roleta: liga/desliga, regra dos giros, prêmios, giros extras por produto e resultados.
 // O sorteio acontece no banco quando o pedido da Loja da Live é pago (public.live_roulette_draw).
+// Usada na aba "Roleta" da tela Loja da Live (./Index.tsx). Banco: configuração em live_shop_settings.features.roleta
+// (via useLiveFeatures), prêmios em `live_roulette_prizes`, giros extras em products.live_extra_spins e
+// resultados (só leitura) em `live_roulette_results`. A prévia usa o mesmo desenho da vitrine (../live/RouletteWheel).
+
+// ===== Seção: Tipos, constantes e ajudantes =====
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -15,15 +20,22 @@ import RouletteWheel from '../live/RouletteWheel';
 import '../live/live-shop.css';
 import { NO_LUCK, ROULETTE_DEFAULT_COLORS, ROULETTE_DEFAULT_RING, ROULETTE_PRESETS, rouletteColors, rouletteRing, rouletteSegments } from '@/lib/live-roulette';
 
+/** Prêmio da roleta (peso = chance relativa; quantity null = sem limite; awarded_count = quantos já saíram). */
 type Prize = { id: string; name: string; weight: number; quantity: number | null; awarded_count: number; is_active: boolean; sort: number };
+/** Resultado de um giro já sorteado (pedido, nº do giro e prêmio). */
 type Result = { id: string; order_id: number; spin_index: number; prize_name: string; created_at: string };
+/** Produto da live com a quantidade de giros extras por unidade comprada. */
 type Prod = { id: number; code: string; name: string; live_extra_spins: number };
+/** Regra dos giros: por pedido ou a cada R$ X (step), com máximo por pedido (0 = sem limite). */
 type Cfg = { enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number };
 
+/** Regra padrão enquanto nada foi salvo. */
 const DEFAULT_CFG: Cfg = { enabled: false, mode: 'per_value', step: 100, max: 0 };
 const fmtDate = (iso: string) => new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso));
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+// ===== Seção: Componente =====
+/** Tela da roleta: regra dos giros, prêmios, aparência (cores), giros extras por produto e resultados. */
 export function RouletteManager() {
   const { tenant } = useTenant();
   const { features, loading: loadingFeatures, setFeature } = useLiveFeatures();
@@ -41,6 +53,7 @@ export function RouletteManager() {
   const [prodQ, setProdQ] = useState('');
   const [prods, setProds] = useState<Prod[]>([]);
 
+  // Quando a configuração salva chega (live_shop_settings.features.roleta), preenche regra e cores
   useEffect(() => {
     const r = features.roleta;
     if (r) setCfg({ enabled: r.enabled === true, mode: r.mode === 'per_order' ? 'per_order' : 'per_value', step: Number(r.step) || 0, max: Number(r.max) || 0 });
@@ -48,6 +61,8 @@ export function RouletteManager() {
     setRing(rouletteRing(r?.ring));
   }, [features.roleta]);
 
+  // ===== Seção: Carregar dados =====
+  /** Carrega os prêmios da empresa em ordem. */
   const loadPrizes = useCallback(async () => {
     if (!tenant?.id) return;
     const { data, error } = await supabase.from('live_roulette_prizes' as any)
@@ -56,6 +71,7 @@ export function RouletteManager() {
     setPrizes((data as any[]) || []);
   }, [tenant?.id]);
 
+  /** Carrega os últimos 300 resultados de giros. */
   const loadResults = useCallback(async () => {
     if (!tenant?.id) return;
     const { data } = await supabase.from('live_roulette_results' as any)
@@ -63,6 +79,7 @@ export function RouletteManager() {
     setResults((data as any[]) || []);
   }, [tenant?.id]);
 
+  /** Lista produtos da live: com busca, por código/nome; sem busca, só os que já têm giros extras (até 50). */
   const loadProds = useCallback(async () => {
     if (!tenant?.id) return;
     // tabela tipada sem a coluna nova (live_extra_spins): consulta sem tipos para não estourar o TS
@@ -77,6 +94,8 @@ export function RouletteManager() {
   useEffect(() => { loadPrizes(); loadResults(); }, [loadPrizes, loadResults]);
   useEffect(() => { const t = setTimeout(loadProds, 250); return () => clearTimeout(t); }, [loadProds]);
 
+  // ===== Seção: Salvar regra e cores =====
+  /** Valida e grava a regra dos giros em live_shop_settings.features.roleta, mantendo as cores já salvas. */
   async function saveCfg(next: Cfg) {
     if (next.enabled && next.mode === 'per_value' && !(next.step > 0)) {
       toast({ title: 'Informe o valor para cada giro', variant: 'destructive' });
@@ -95,6 +114,8 @@ export function RouletteManager() {
     }
   }
 
+  /** Grava as cores das fatias e da borda em live_shop_settings.features.roleta. */
+  // ATENÇÃO: usa o `cfg` da tela, então também grava a regra que estiver editada e ainda não salva em "Salvar regra".
   async function saveColors() {
     setSavingColors(true);
     try {
@@ -107,6 +128,7 @@ export function RouletteManager() {
     }
   }
 
+  /** Só anima a prévia da roleta (não sorteia nada). */
   function testSpin() {
     if (previewSpinning) return;
     setPreviewSpinning(true);
@@ -114,6 +136,8 @@ export function RouletteManager() {
     window.setTimeout(() => setPreviewSpinning(false), 3300);
   }
 
+  // ===== Seção: Prêmios e giros extras =====
+  /** Cria um prêmio novo (peso entre 1 e 1000; quantidade vazia = sem limite). */
   async function addPrize() {
     const name = newPrize.name.trim();
     const weight = Math.max(1, Math.min(1000, Math.floor(Number(newPrize.weight) || 1)));
@@ -126,12 +150,14 @@ export function RouletteManager() {
     loadPrizes();
   }
 
+  /** Atualiza campos de um prêmio no banco e na lista da tela. */
   async function updatePrize(id: string, patch: Partial<Prize>) {
     const { error } = await supabase.from('live_roulette_prizes' as any).update({ ...patch, updated_at: new Date().toISOString() } as any).eq('id', id);
     if (error) { toast({ title: 'Não foi possível salvar', description: error.message, variant: 'destructive' }); return; }
     setPrizes((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }
 
+  /** Exclui um prêmio depois de confirmar (o histórico de resultados continua). */
   async function removePrize(p: Prize) {
     if (!window.confirm(`Excluir o prêmio "${p.name}"? Os resultados já sorteados continuam no histórico.`)) return;
     const { error } = await supabase.from('live_roulette_prizes' as any).delete().eq('id', p.id);
@@ -139,6 +165,7 @@ export function RouletteManager() {
     loadPrizes();
   }
 
+  /** Define os giros extras por unidade de um produto (0 a 50) em products.live_extra_spins. */
   async function setExtra(p: Prod, value: number) {
     const v = Math.max(0, Math.min(50, Math.floor(value || 0)));
     const { error } = await supabase.from('products').update({ live_extra_spins: v } as any).eq('id', p.id).eq('tenant_id', tenant!.id);
@@ -147,14 +174,17 @@ export function RouletteManager() {
     toast({ title: v ? `${p.code}: +${v} ${v > 1 ? 'giros' : 'giro'} por unidade` : `${p.code}: sem giros extras` });
   }
 
+  // Dados da prévia: nomes dos prêmios ativos (ou exemplo), se as cores mudaram e soma dos pesos disponíveis (para a % de chance)
   const wheelNames = prizes.filter((p) => p.is_active).map((p) => p.name);
   const previewSegs = rouletteSegments(wheelNames.length ? wheelNames : ['Prêmio 1', 'Prêmio 2', 'Prêmio 3', 'Prêmio 4'], []);
   const colorsChanged = JSON.stringify(colors) !== JSON.stringify(rouletteColors(features.roleta?.colors)) || ring !== rouletteRing(features.roleta?.ring);
   const setColorAt = (i: number, v: string) => setColors((cur) => cur.map((c, k) => (k === i ? v : c)));
   const totalWeight = prizes.filter((p) => p.is_active && (p.quantity == null || p.awarded_count < p.quantity)).reduce((s, p) => s + p.weight, 0);
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+      {/* Card: liga/desliga e regra dos giros */}
       <Card className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -189,6 +219,7 @@ export function RouletteManager() {
         <Button onClick={() => saveCfg(cfg)} disabled={savingCfg}>Salvar regra</Button>
       </Card>
 
+      {/* Card: prêmios (tabela editável + novo prêmio) */}
       <Card className="p-4 space-y-3">
         <h3 className="font-semibold">Prêmios</h3>
         <p className="text-sm text-muted-foreground">A chance de cada prêmio é o peso dele sobre a soma dos pesos. Quantidade vazia = sem limite. Para ter "Não foi dessa vez", cadastre como um prêmio.</p>
@@ -226,6 +257,7 @@ export function RouletteManager() {
         {cfg.enabled && totalWeight === 0 && <p className="text-sm text-amber-600">Nenhum prêmio disponível: os pedidos pagos não vão girar até você cadastrar um.</p>}
       </Card>
 
+      {/* Card: aparência da roleta (prévia + cores) */}
       <Card className="p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -278,6 +310,7 @@ export function RouletteManager() {
         </div>
       </Card>
 
+      {/* Card: giros extras por produto */}
       <Card className="p-4 space-y-3">
         <h3 className="font-semibold">Giros extras por produto</h3>
         <p className="text-sm text-muted-foreground">Cada unidade comprada soma esses giros (aparece "+N giros" no card da vitrine). Sem busca, lista só os produtos que já têm giros extras.</p>
@@ -304,6 +337,7 @@ export function RouletteManager() {
         )}
       </Card>
 
+      {/* Card: resultados dos giros */}
       <Card className="p-4 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="font-semibold">Resultados</h3>

@@ -5,7 +5,11 @@
 // A conta é a mesma da tela, linha a linha (tests/regras-pedido.test.mjs compara com o código original da tela).
 //
 // Cupom da Loja da Live continua em ./coupon-rules.ts (regras próprias: peça em promoção, cupom automático).
+//
+// Quem importa este arquivo hoje: Edge Function live-shop e _shared/cobranca-pedidos.ts (usado pela cobrança).
+// Não acessa banco: recebe os dados já buscados e só faz contas.
 
+/** Dados do cupom do checkout (como estão na tabela de cupons). */
 export type CupomCheckout = {
   discount_type: string | null;
   discount_value: number | null;
@@ -19,9 +23,11 @@ export type CupomCheckout = {
   used_count?: number | null;
 };
 
+/** Item (preço, quantidade e categoria) e pedido (data de criação e itens) usados nas contas. */
 export type ItemRegra = { preco: number; qtd: number; categoria?: string | number | null };
 export type PedidoRegra = { created_at?: string | null; itens: ItemRegra[] };
 
+/** Resultado do cupom: se vale, o desconto, quais pedidos entram e o motivo quando não vale. */
 export type ResultadoCupom = {
   ok: boolean;
   /** desconto sem arredondar (igual ao que a tela guardava) */
@@ -31,6 +37,7 @@ export type ResultadoCupom = {
   motivo?: 'nao_iniciado' | 'expirado' | 'esgotado' | 'fora_da_validade' | 'valor_minimo' | 'quantidade_minima';
 };
 
+/** Converte data ISO em milissegundos (ou null se não tiver data). */
 const ms = (iso?: string | null) => (iso ? new Date(iso).getTime() : null);
 
 /**
@@ -44,6 +51,7 @@ export function avaliarCupomCheckout(
   agoraMs: number,
   limiteDeUso: 'tela' | 'cobranca' = 'tela',
 ): ResultadoCupom {
+  // Devolve "não vale" com o motivo; depois confere início, fim e limite de uso
   const nada = (motivo: ResultadoCupom['motivo']): ResultadoCupom => ({ ok: false, desconto: 0, elegiveis: pedidos.map(() => false), motivo });
   const inicio = ms(cupom.starts_at);
   const fim = ms(cupom.expires_at);
@@ -66,6 +74,7 @@ export function avaliarCupomCheckout(
   });
   if (!elegiveis.some(Boolean)) return nada('fora_da_validade');
 
+  // Soma valor e peças só dos pedidos que entram no cupom
   const base = pedidos.filter((_, i) => elegiveis[i]);
   const produtos = base.reduce((t, p) => t + p.itens.reduce((s, it) => s + Number(it.preco) * it.qtd, 0), 0);
   const pecas = base.reduce((t, p) => t + p.itens.reduce((s, it) => s + Number(it.qtd || 0), 0), 0);
@@ -78,6 +87,7 @@ export function avaliarCupomCheckout(
     if (minPecas != null && Number(minPecas) > 0 && pecas < Number(minPecas)) return { ...nada('quantidade_minima'), elegiveis };
   }
 
+  // Calcula o desconto conforme o tipo: progressivo (faixa pelo valor), porcentagem ou valor fixo (nunca acima dos produtos)
   let desconto = 0;
   if (cupom.discount_type === 'progressive') {
     const faixa = cupom.progressive_tiers?.find((f) =>
@@ -91,6 +101,7 @@ export function avaliarCupomCheckout(
   return { ok: true, desconto, elegiveis };
 }
 
+/** Promoção por categoria: "leve X pague Y" (buy_qty/get_qty/discount_percent) ou progressiva por quantidade (tiers). */
 export type Promocao = {
   name?: string;
   category_id: string | number | null;
@@ -104,6 +115,7 @@ export type Promocao = {
 /** "Leve X pague Y" e promoção progressiva por quantidade, por categoria (mesma conta da tela). */
 export function descontoPromocao(itens: ItemRegra[], promocoes: Promocao[]): { total: number; linhas: Array<{ nome?: string; desconto: number; gratis: number }> } {
   if (!itens?.length || !promocoes?.length) return { total: 0, linhas: [] };
+  // Separa o preço de cada unidade por categoria (uma entrada por unidade)
   const porCategoria: Record<string, number[]> = {};
   for (const it of itens) {
     if (it.categoria == null || it.categoria === '') continue;
@@ -119,6 +131,7 @@ export function descontoPromocao(itens: ItemRegra[], promocoes: Promocao[]): { t
     const unidades = porCategoria[String(promo.category_id)];
     if (!unidades || unidades.length === 0) continue;
 
+    // Promoção progressiva por quantidade: maior faixa atingida dá % sobre o subtotal da categoria
     if (promo.promotion_type === 'progressive_qty') {
       const faixas = Array.isArray(promo.tiers) ? [...promo.tiers].sort((a, b) => Number(b.qty) - Number(a.qty)) : [];
       if (faixas.length === 0) continue;
@@ -132,6 +145,7 @@ export function descontoPromocao(itens: ItemRegra[], promocoes: Promocao[]): { t
       continue;
     }
 
+    // "Leve X pague Y": a cada grupo completo, as unidades mais baratas ganham o desconto (100% se não informado)
     const ordenadas = [...unidades].sort((a, b) => a - b); // mais baratas primeiro
     const grupo = (promo.buy_qty || 1) + (promo.get_qty || 1);
     const grupos = Math.floor(ordenadas.length / grupo);
@@ -169,6 +183,7 @@ export function itensParaGateway<T extends { qtd: number; centavos: number }>(li
   const ordem = brutos.map((v, i) => [v - Math.floor(v), i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   for (let k = 0; k < ordem.length && falta > 0; k++, falta--) base[ordem[k][1]] += 1;
 
+  // Monta as linhas de saída: se o valor não divide certinho pela quantidade, separa em duas linhas
   const saida: Array<T & { qtd: number; centavos: number }> = [];
   validas.forEach((l, i) => {
     const totalLinha = base[i];

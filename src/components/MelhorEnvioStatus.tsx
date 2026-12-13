@@ -1,3 +1,9 @@
+/**
+ * MelhorEnvioStatus — cartão "Status do Melhor Envio" da empresa atual.
+ * Ao abrir (e no botão de atualizar), chama a edge function `melhor-envio-test-token`, que testa o token salvo.
+ * Válido: mostra usuário/e-mail/empresa da conta, Sandbox ou Produção e o CEP de origem.
+ * Inválido: mostra o erro e, se a função mandar oauth_url, o botão para reautorizar (abre em nova aba).
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,6 +15,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useTenantContext } from '@/contexts/TenantContext';
 
 
+/** Resposta da função melhor-envio-test-token. */
 interface TokenStatus {
   valid: boolean;
   error?: string;
@@ -26,6 +33,7 @@ interface TokenStatus {
 }
 
 
+/** Componente do cartão. Não recebe props; usa a empresa atual (tenantId). */
 export const MelhorEnvioStatus = () => {
   const { toast } = useToast();
   const { tenantId } = useTenantContext();
@@ -33,6 +41,7 @@ export const MelhorEnvioStatus = () => {
   const [loading, setLoading] = useState(false);
 
 
+  /** Testa o token do Melhor Envio da empresa e guarda o resultado em `status`. */
   const checkToken = async () => {
     if (!tenantId) return;
     
@@ -59,16 +68,19 @@ export const MelhorEnvioStatus = () => {
     }
   };
 
+  // Testa ao abrir e sempre que a empresa mudar.
   useEffect(() => {
     checkToken();
   }, [tenantId]);
 
+  /** Abre a página de autorização do Melhor Envio em nova aba. */
   const handleOAuthRedirect = () => {
     if (status?.oauth_url) {
       window.open(status.oauth_url, '_blank');
     }
   };
 
+  // Ainda sem resposta: cartão com "Verificando..." / "Carregando status...".
   if (!status) {
     return (
       <Card>
@@ -111,6 +123,7 @@ export const MelhorEnvioStatus = () => {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Token válido (verde) ou problema na integração (vermelho) */}
         {status.valid ? (
           <Alert>
             <CheckCircle className="h-4 w-4" />

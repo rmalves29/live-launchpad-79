@@ -1,15 +1,28 @@
+/**
+ * Edge function "superfrete-labels" — cria, consulta e cancela etiquetas de envio no SuperFrete para um pedido.
+ * Quem chama: tela de etiquetas (src/pages/etiquetas/Index.tsx) e a função tracking-posted-sync (consulta de status).
+ * Ações: create_order (põe no carrinho do SuperFrete e paga com o saldo da carteira), get_tracking/get_status
+ * (atualiza código de rastreio e marca "postado"), cancel_order/cancel_shipment.
+ * Tabelas: shipping_integrations (token da loja no SuperFrete, sandbox, CEP de origem), orders, tenants (remetente),
+ * cart_items, customers, webhook_logs (registro de cada chamada). O id do SuperFrete fica em
+ * orders.melhor_envio_shipment_id com o prefixo "superfrete_" (reaproveita a coluna do Melhor Envio).
+ * Segurança: observeCaller só registra quem chama; ainda não bloqueia chamadas sem login.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { isPostedFromEvents, isPostedStatus } from "../_shared/postage-confirmation.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Identificação enviada à API do SuperFrete (exigida por eles). */
 const USER_AGENT = "OrderZap (suporte@orderzaps.com)";
 
+/** Grava a chamada feita ao SuperFrete em webhook_logs (tipo "superfrete_<ação>"); falha aqui só vai para o log. */
 async function saveLog(
   supabase: any,
   tenant_id: string,
@@ -34,6 +47,7 @@ async function saveLog(
   }
 }
 
+// ===== Seção: Entrada da função (carrega integração, pedido e loja e escolhe a ação) =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -56,6 +70,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
+    // Integração SuperFrete ativa da loja
     const { data: integration } = await supabase
       .from("shipping_integrations")
       .select("*")
@@ -98,6 +113,7 @@ serve(async (req) => {
       );
     }
 
+    // Endereços da API (v0 e v1), de produção ou sandbox conforme a integração
     const baseUrl = integration.sandbox
       ? "https://sandbox.superfrete.com/api/v0"
       : "https://api.superfrete.com/api/v0";
@@ -137,9 +153,12 @@ serve(async (req) => {
   }
 });
 
+// ===== Seção: Utilitários =====
+/** Deixa só os números do telefone / do CEP. */
 const cleanPhone = (p: string) => p?.replace(/\D/g, "") || "";
 const cleanCep = (c: string) => c?.replace(/\D/g, "") || "";
 
+/** ATENÇÃO: tabela de nome de serviço para código não é usada em lugar nenhum (código morto). */
 const SERVICE_NAME_TO_ID: Record<string, number> = {
   "PAC": 1,
   "SEDEX": 2,
@@ -150,6 +169,7 @@ const SERVICE_NAME_TO_ID: Record<string, number> = {
   "MINI": 17,
 };
 
+/** Escolhe o serviço pela observação do pedido: SEDEX=2, Mini Envios=17, Jadlog/.Package=3; padrão PAC=1. */
 function detectServiceId(observation: string | null | undefined): number {
   if (!observation) return 1;
   const obs = observation.toUpperCase();
@@ -159,6 +179,11 @@ function detectServiceId(observation: string | null | undefined): number {
   return 1; // PAC default
 }
 
+// ===== Seção: Criar e pagar a etiqueta =====
+/**
+ * Cria a etiqueta do pedido no SuperFrete: manda para o carrinho, finaliza (paga com o saldo) e busca rastreio
+ * e link de impressão. Grava o id, o rastreio e o link na observação do pedido.
+ */
 async function createOrder(
   supabase: any,
   integration: any,
@@ -183,6 +208,9 @@ async function createOrder(
     .eq("tenant_id", tenant.id)
     .maybeSingle();
 
+  // Valor declarado e peso: 300 g por peça (mínimo 300 g); caixa padrão 2x16x20 cm
+  // ATENÇÃO: divide o total e o preço dos itens por 100 (como se fossem centavos); se o pedido guardar em reais,
+  // o valor declarado e o seguro saem 100 vezes menores (com mínimo de R$ 1).
   const totalValueReais = Math.max(Math.round(order.total_amount) / 100, 1);
   const totalWeight = items && items.length > 0
     ? Math.max(items.reduce((s: number, it: any) => s + 0.3 * it.qty, 0), 0.3)
@@ -199,6 +227,7 @@ async function createOrder(
       }))
     : [{ name: `Pedido #${order.id}`, quantity: "1", unitary_value: totalValueReais }];
 
+  // Dados da etiqueta: remetente (cadastro da empresa) e destinatário (pedido + cadastro da cliente)
   const payload = {
     from: {
       name: tenant.company_name || tenant.name,
@@ -332,6 +361,8 @@ async function createOrder(
   );
 }
 
+// ===== Seção: Consultar status =====
+/** Consulta a etiqueta no SuperFrete, atualiza o código de rastreio e marca o pedido como postado quando for o caso. */
 async function getStatus(
   supabase: any,
   order: any,
@@ -390,6 +421,11 @@ async function getStatus(
   );
 }
 
+// ===== Seção: Cancelar =====
+/**
+ * Pede o cancelamento da etiqueta no SuperFrete e limpa o id/rastreio no pedido.
+ * ATENÇÃO: limpa o pedido e responde sucesso mesmo se o SuperFrete recusar o cancelamento.
+ */
 async function cancelOrder(
   supabase: any,
   order: any,

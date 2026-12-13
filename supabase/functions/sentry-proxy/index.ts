@@ -1,14 +1,27 @@
+/**
+ * Edge function "sentry-proxy" — busca a lista de erros (issues) do projeto no Sentry para o painel do administrador.
+ * Quem chama: tela src/pages/admin/Erros.tsx, com o parâmetro de URL action=issues.
+ * API externa: Sentry (usa o segredo SENTRY_AUTH_TOKEN). Repassa filtros (busca, período, status, ordem, cursor, limite)
+ * e devolve os erros + o cabeçalho Link de paginação. Não usa o banco.
+ * ATENÇÃO: não confere login nem se quem chama é administrador; qualquer pessoa com a URL da função consegue ler os erros.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Endereço base da API do Sentry. */
 const SENTRY_API_BASE = "https://sentry.io/api/0";
 
 // Simple in-memory cache for slugs (persists within isolate)
 let orgSlugCache: string | null = null;
+/**
+ * Descobre os "slugs" (nomes curtos) da organização e do projeto no Sentry a partir dos IDs fixos do DSN.
+ * Guarda em memória para não repetir a consulta enquanto a função estiver "quente".
+ */
 let projectSlugCache: string | null = null;
 
 async function resolveSlugs(authToken: string): Promise<{ orgSlug: string; projectSlug: string }> {
@@ -43,11 +56,13 @@ async function resolveSlugs(authToken: string): Promise<{ orgSlug: string; proje
   return { orgSlug: orgSlugCache, projectSlug: projectSlugCache };
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Sem o token do Sentry configurado não há como consultar
   const authToken = Deno.env.get("SENTRY_AUTH_TOKEN");
   if (!authToken) {
     return new Response(
@@ -58,6 +73,7 @@ serve(async (req) => {
 
   try {
     const url = new URL(req.url);
+    // Só existe a ação "issues"
     const action = url.searchParams.get("action");
 
     if (!action || action !== "issues") {
@@ -82,6 +98,7 @@ serve(async (req) => {
       sentryUrl.searchParams.set("limit", "50");
     }
 
+    // Chama o Sentry e devolve o erro dele se a resposta não vier ok
     const response = await fetch(sentryUrl.toString(), {
       headers: { Authorization: `Bearer ${authToken}` },
     });

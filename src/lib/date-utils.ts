@@ -1,7 +1,14 @@
+/**
+ * Arquivo: date-utils.ts
+ * Funções de data no fuso de Brasília (America/Sao_Paulo), usadas em muitas telas
+ * (pedidos, relatórios, recibo, empresas etc.) para filtrar e mostrar datas sem erro de fuso.
+ * Não acessa banco nem API.
+ */
 import { toZonedTime, formatInTimeZone } from 'date-fns-tz';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
+/** Fuso horário usado em todo o sistema. */
 const BRASILIA_TZ = 'America/Sao_Paulo';
 
 /**

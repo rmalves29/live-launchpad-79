@@ -1,3 +1,9 @@
+/**
+ * Hook useConfirmDialog: substitui o window.confirm por uma janela bonita (AlertDialog do shadcn).
+ * Uso: `const { confirm, confirmDialogElement } = useConfirmDialog();` — coloque {confirmDialogElement} na tela
+ * e faça `if (await confirm({ description: '...' })) { ... }`. Devolve true (confirmou) ou false (cancelou/fechou).
+ * Usado em várias telas (ex.: CategoriasManagerDialog). Não acessa banco.
+ */
 import { useState, useCallback, useRef, useMemo } from 'react';
 import {
   AlertDialog,
@@ -10,6 +16,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
+/** Textos e estilo da janela (variant 'destructive' deixa o botão de confirmar vermelho). */
 interface ConfirmDialogOptions {
   title?: string;
   description: string;
@@ -18,12 +25,15 @@ interface ConfirmDialogOptions {
   variant?: 'default' | 'destructive';
 }
 
+/** Hook que devolve a função confirm (retorna Promise<boolean>) e o elemento da janela para renderizar. */
 export function useConfirmDialog() {
   const [isOpen, setIsOpen] = useState(false);
   const [options, setOptions] = useState<ConfirmDialogOptions>({ description: '' });
+  // Guarda a função que resolve a Promise aberta e quem fechou a janela (para não resolver duas vezes)
   const resolveRef = useRef<((value: boolean) => void) | null>(null);
   const closeSourceRef = useRef<'confirm' | 'cancel' | null>(null);
 
+  /** Fecha a janela e responde a Promise com true/false. */
   const resolveDialog = useCallback((value: boolean, source: 'confirm' | 'cancel') => {
     closeSourceRef.current = source;
     setIsOpen(false);
@@ -31,6 +41,7 @@ export function useConfirmDialog() {
     resolveRef.current = null;
   }, []);
 
+  /** Abre a janela com os textos pedidos e espera a resposta do usuário. */
   const confirm = useCallback((opts: ConfirmDialogOptions): Promise<boolean> => {
     setOptions(opts);
     setIsOpen(true);
@@ -48,6 +59,7 @@ export function useConfirmDialog() {
     resolveDialog(false, 'cancel');
   }, [resolveDialog]);
 
+  // Fechou por fora (Esc ou clique fora): conta como cancelar; se o fechamento veio dos botões, ignora
   const handleOpenChange = useCallback((open: boolean) => {
     if (open) {
       setIsOpen(true);
@@ -66,6 +78,7 @@ export function useConfirmDialog() {
     }
   }, [resolveDialog]);
 
+  // A janela em si (memorizada para não recriar a cada render)
   const confirmDialogElement = useMemo(() => (
     <AlertDialog open={isOpen} onOpenChange={handleOpenChange}>
       <AlertDialogContent>

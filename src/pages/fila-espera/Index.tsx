@@ -1,3 +1,11 @@
+/**
+ * Tela "Fila de Espera" (painel da loja).
+ * Lista as clientes esperando produto esgotado (tabela `product_waitlist` + dados de `products`), com filtros,
+ * visão em tabela ou kanban, e ações: processar a fila agora (Edge Function `waitlist-process-next`) e remover cliente.
+ * Também guarda duas configurações da empresa em `tenants`: fila ligada/desligada (waitlist_enabled) e o
+ * cancelamento automático de pedidos não pagos (auto_cancel_*), com botão que roda a função `orders-auto-cancel` na hora.
+ * Atualiza sozinha pelo Realtime do Supabase quando a fila muda.
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -14,6 +22,7 @@ import { KanbanBoard, KanbanCard } from '@/components/ui/kanban-board';
 import { toast } from '@/hooks/use-toast';
 import { Clock, ListOrdered, RefreshCw, Trash2, Send, ExternalLink, Users, Timer, LayoutGrid, TableIcon } from 'lucide-react';
 
+/** Uma cliente na fila: produto, quantidade, situação, origem, reserva (até quando) e pedido criado. */
 type WaitlistRow = {
   id: number;
   tenant_id: string;
@@ -31,6 +40,7 @@ type WaitlistRow = {
   product?: { id: number; name: string; code: string | null; image_url: string | null; stock: number };
 };
 
+/** Cores e nomes de cada situação da fila (usados nas etiquetas e nas colunas do kanban). */
 const STATUS_COLORS: Record<string, string> = {
   waiting: 'bg-blue-100 text-blue-800 border-blue-200',
   notified: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -46,7 +56,9 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: 'Cancelada',
 };
 
+/** Componente da tela de fila de espera. */
 export default function FilaEsperaPage() {
+  // ===== Seção: Estado da tela (lista, filtros, configurações) =====
   const { tenant } = useTenant();
   const [rows, setRows] = useState<WaitlistRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,6 +75,8 @@ export default function FilaEsperaPage() {
   const [runningAutoCancel, setRunningAutoCancel] = useState(false);
   const [view, setView] = useState<'table' | 'kanban'>('table');
 
+  // ===== Seção: Configurações da empresa (fila e cancelamento automático) =====
+  /** Lê de `tenants` se a fila está ligada e a regra de cancelamento automático (em horas ou minutos, e prazo da live). */
   async function loadEnabled() {
     if (!tenant?.id) return;
     const { data } = await supabase
@@ -84,6 +98,10 @@ export default function FilaEsperaPage() {
     }
   }
 
+  /**
+   * Salva a regra de cancelamento automático. Limites: 1–720 horas ou 1–43.200 minutos.
+   * Em minutos, também grava o equivalente em horas (arredondado para cima); o prazo da live é opcional.
+   */
   async function saveAutoCancel(next: { enabled?: boolean; value?: number; unit?: 'hours' | 'minutes' }) {
     if (!tenant?.id) return;
     const unit = next.unit ?? autoCancelUnit;
@@ -110,6 +128,7 @@ export default function FilaEsperaPage() {
     toast({ title: 'Regra de cancelamento salva' });
   }
 
+  /** Roda agora a função `orders-auto-cancel` para esta empresa e mostra quantos pedidos foram cancelados. */
   async function runAutoCancelNow() {
     if (!tenant?.id) return;
     setRunningAutoCancel(true);
@@ -126,6 +145,7 @@ export default function FilaEsperaPage() {
   }
 
 
+  /** Liga/desliga a fila de espera da empresa (tenants.waitlist_enabled). */
   async function toggleEnabled(next: boolean) {
     if (!tenant?.id) return;
     setSavingEnabled(true);
@@ -139,6 +159,8 @@ export default function FilaEsperaPage() {
     toast({ title: next ? 'Fila de espera habilitada' : 'Fila de espera desabilitada' });
   }
 
+  // ===== Seção: Carregar a fila =====
+  /** Busca até 500 registros da fila (mais antigos primeiro) e junta nome/código/foto/estoque de cada produto. */
   async function load() {
     if (!tenant?.id) {
       setRows([]);
@@ -185,6 +207,7 @@ export default function FilaEsperaPage() {
     } finally { setLoading(false); }
   }
 
+  // Carrega fila e configurações ao abrir (ou trocar de empresa).
   useEffect(() => { load(); loadEnabled(); }, [tenant?.id]);
 
   // Realtime
@@ -196,6 +219,8 @@ export default function FilaEsperaPage() {
     return () => { supabase.removeChannel(channel); };
   }, [tenant?.id]);
 
+  // ===== Seção: Filtros, números e posição na fila =====
+  // Aplica os filtros de situação, origem e a busca (nome, telefone, produto ou código).
   const filtered = rows.filter(r => {
     if (filterStatus !== 'all' && r.status !== filterStatus) return false;
     if (filterSource !== 'all' && r.source !== filterSource) return false;
@@ -211,6 +236,7 @@ export default function FilaEsperaPage() {
     return true;
   });
 
+  // Números dos cartões do topo.
   const stats = {
     waiting: rows.filter(r => r.status === 'waiting').length,
     notified: rows.filter(r => r.status === 'notified').length,
@@ -226,6 +252,8 @@ export default function FilaEsperaPage() {
     positionMap.set(`${r.product_id}:${r.id}`, n);
   });
 
+  // ===== Seção: Ações =====
+  /** Tira a cliente da fila (marca como cancelada). */
   async function remove(id: number) {
     if (!confirm('Remover esta cliente da fila?')) return;
     const { error } = await supabase.from('product_waitlist').update({ status: 'cancelled' }).eq('id', id);
@@ -233,6 +261,7 @@ export default function FilaEsperaPage() {
     else { toast({ title: 'Removida da fila' }); load(); }
   }
 
+  /** Pede para a função `waitlist-process-next` atender agora a próxima da fila deste produto (cria o pedido e avisa). */
   async function processNow(productId: number) {
     const { data, error } = await supabase.functions.invoke('waitlist-process-next', {
       body: { tenant_id: tenant?.id, product_id: productId },
@@ -241,6 +270,7 @@ export default function FilaEsperaPage() {
     else { toast({ title: 'Envio processado' }); load(); }
   }
 
+  /** Quanto falta para a reserva vencer ("X min", "Xh Ymin" ou "expirado"). */
   function timeLeft(iso: string | null): string {
     if (!iso) return '-';
     const ms = new Date(iso).getTime() - Date.now();
@@ -253,6 +283,7 @@ export default function FilaEsperaPage() {
 
   return (
     <div className="p-4 md:p-6 space-y-4 max-w-[1600px] mx-auto">
+      {/* Cabeçalho: título, chave liga/desliga da fila e botão Atualizar */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2"><ListOrdered className="h-6 w-6"/> Fila de Espera</h1>
@@ -275,6 +306,7 @@ export default function FilaEsperaPage() {
         </Card>
       )}
 
+      {/* Cartão do cancelamento automático de pedidos não pagos */}
       <Card className="p-4 space-y-3">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
@@ -352,12 +384,14 @@ export default function FilaEsperaPage() {
 
 
 
+      {/* Cartões com os números da fila */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <StatCard label="Aguardando" value={stats.waiting} icon={Users} color="blue" />
         <StatCard label="Notificadas (reserva ativa)" value={stats.notified} icon={Clock} color="amber" />
         <StatCard label="Convertidas em pedido pago" value={stats.converted} icon={ListOrdered} color="green" />
       </div>
 
+      {/* Busca, filtros e troca entre Tabela e Kanban */}
       <Card className="p-3 flex flex-wrap gap-2 items-center">
         <Input placeholder="Buscar cliente, telefone ou produto..." value={search} onChange={e => setSearch(e.target.value)} className="max-w-xs"/>
         <Select value={filterStatus} onValueChange={setFilterStatus}>
@@ -386,6 +420,7 @@ export default function FilaEsperaPage() {
         </div>
       </Card>
 
+      {/* Visão Kanban: uma coluna por situação */}
       {view === 'kanban' && (
         <KanbanBoard
           columns={(['waiting', 'notified', 'converted', 'expired', 'cancelled'] as const).map((status) => ({
@@ -432,6 +467,7 @@ export default function FilaEsperaPage() {
         />
       )}
 
+      {/* Visão Tabela */}
       {view === 'table' && (
       <Card className="overflow-hidden">
         <Table>

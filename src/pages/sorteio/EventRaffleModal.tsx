@@ -1,3 +1,10 @@
+/**
+ * Janela (modal) do sorteio de eventos, estilo "roleta" de nomes rolando na vertical.
+ * Quem usa: a tela de sorteios por evento (EventRaffles.tsx), que busca os participantes e chama o servidor.
+ * Importante: quem escolhe o ganhador é o SERVIDOR; aqui a roleta só anima até parar na linha dele.
+ * Usa a lógica de sorteio em lib/sorteio-evento (posições, máscara de nome, curva do giro),
+ * o som (raffle-sound) e os confetes (raffle-confetti). Guarda a preferência de mudo no navegador.
+ */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trophy, Loader2, Volume2, VolumeX } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -9,6 +16,7 @@ import {
 import { criarSomSorteio, type SomSorteio } from './raffle-sound';
 import { soltarConfetes } from './raffle-confetti';
 
+// Configuração visual e de tempo da roleta
 const LINHA = 64; // altura de cada nome, em px
 const VISIVEIS = 5; // linhas que aparecem na janela (a do meio é a do ganhador)
 const MEIO = Math.floor(VISIVEIS / 2);
@@ -17,8 +25,10 @@ const PAUSA_ANTES_DE_REVELAR_MS = 1000;
 const INICIO_DO_SUSPENSE = 0.68; // ponto do giro (0 a 1) em que a tensão começa
 const CHAVE_MUDO = 'cartzy:sorteio:mudo';
 
+/** Etapas da janela: esperando o clique, roleta girando, ganhador revelado. */
 type Fase = 'espera' | 'girando' | 'resultado';
 
+/** Dados que a tela de sorteios passa para a janela. */
 interface Props {
   open: boolean;
   participantes: Participante[];
@@ -36,6 +46,7 @@ interface Props {
   onClose: () => void;
 }
 
+/** Devolve uma cópia da lista em ordem aleatória (embaralhamento de Fisher-Yates). */
 function embaralhar<T>(lista: T[]): T[] {
   const a = [...lista];
   for (let i = a.length - 1; i > 0; i--) {
@@ -45,10 +56,12 @@ function embaralhar<T>(lista: T[]): T[] {
   return a;
 }
 
+/** Lê do navegador se a pessoa deixou o som desligado da última vez. */
 function mudoSalvo(): boolean {
   try { return localStorage.getItem(CHAVE_MUDO) === '1'; } catch { return false; }
 }
 
+/** Janela do sorteio: mostra a roleta, toca os sons e revela o ganhador com confetes. */
 export default function EventRaffleModal({
   open, participantes, ganhador, sorteioId, tipo, mascarar, tituloEvento, sorteando, onIniciar, onNovoSorteio, onClose,
 }: Props) {
@@ -87,9 +100,11 @@ export default function EventRaffleModal({
     let raf = 0;
     let revelar = 0;
     let antes = performance.now();
+    /** Desenha um quadro da roleta: avança o giro, toca sons, revela o ganhador e atualiza os nomes visíveis. */
     const quadro = (agora: number) => {
       const dt = Math.min(100, agora - antes);
       antes = agora;
+      // Girando: calcula a posição pela curva do giro e toca o tique a cada nome que passa no centro
       if (m.giro) {
         const t = Math.min(1, (agora - m.giro.inicio) / DURACAO_GIRO_MS);
         m.pos = m.giro.de + (m.giro.ate - m.giro.de) * progressoGiro(t);
@@ -99,6 +114,7 @@ export default function EventRaffleModal({
           m.giro.suspense = true;
           somRef.current?.suspense(((1 - t) * DURACAO_GIRO_MS + PAUSA_ANTES_DE_REVELAR_MS * 0.6) / 1000);
         }
+        // Fim do giro: para na linha do ganhador e, após a pausa, mostra o resultado com fanfarra e confetes
         if (t >= 1) {
           m.pos = m.giro.ate; // exatamente na linha do ganhador
           m.giro = null;
@@ -111,9 +127,11 @@ export default function EventRaffleModal({
             pararConfetes.current = soltarConfetes();
           }, PAUSA_ANTES_DE_REVELAR_MS);
         }
+      // Sem giro e sem ganhador: roleta rola devagar na espera
       } else if (m.linhaGanhador === null) {
         m.pos += (dt / 1000) * LINHAS_POR_SEGUNDO_ESPERA;
       }
+      // Move a fita de nomes e, quando muda a linha do topo, reescreve os nomes das linhas visíveis
       const topo = Math.floor(m.pos);
       if (fitaRef.current) {
         fitaRef.current.style.transform = `translate3d(0, ${-(m.pos - topo) * LINHA}px, 0)`;
@@ -131,6 +149,7 @@ export default function EventRaffleModal({
       raf = requestAnimationFrame(quadro);
     };
     raf = requestAnimationFrame(quadro);
+    // Ao fechar a janela: para a animação, os confetes e o som
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(revelar);
@@ -165,12 +184,14 @@ export default function EventRaffleModal({
   // Máscara ligada/desligada ou lista nova: redesenha os nomes.
   useEffect(() => { motor.current.desenhada = NaN; }, [base, tipo, mascarar, fase]);
 
+  /** Clique em "Iniciar sorteio": cria o som (o navegador exige um clique) e pede o sorteio ao servidor. */
   const iniciar = () => {
     // o clique libera o áudio no navegador
     if (!somRef.current) somRef.current = criarSomSorteio(mudo);
     onIniciar();
   };
 
+  /** Liga/desliga o som e guarda a escolha no navegador. */
   const alternarMudo = () => {
     const novo = !mudo;
     setMudo(novo);
@@ -178,11 +199,13 @@ export default function EventRaffleModal({
     try { localStorage.setItem(CHAVE_MUDO, novo ? '1' : '0'); } catch { /* sem armazenamento: vale só nesta janela */ }
   };
 
+  // "preso" = girando ou esperando o servidor: a janela não pode ser fechada nesse momento
   const girando = fase === 'girando';
   const preso = girando || sorteando;
   const texto = ganhador ? identificacao(ganhador, tipo, mascarar) : '';
   const titulo = fase === 'resultado' ? 'Temos um ganhador!' : girando ? 'Sorteando…' : 'Tudo pronto para o sorteio';
 
+  // ===== Seção: Tela da janela =====
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o && !preso) onClose(); }}>
       <DialogContent
@@ -191,6 +214,7 @@ export default function EventRaffleModal({
         onEscapeKeyDown={(e) => { if (preso) e.preventDefault(); }}
         onOpenAutoFocus={(e) => { e.preventDefault(); iniciarRef.current?.focus(); }}
       >
+        {/* Animações (CSS) do troféu, raios, brilho, nome e faixa central */}
         <style>{`
           @keyframes srt-trofeu-entra { 0% { transform: scale(0) rotate(-25deg); } 60% { transform: scale(1.25) rotate(8deg); } 100% { transform: scale(1) rotate(0); } }
           @keyframes srt-trofeu-balanca { 0%, 100% { transform: translateY(0) rotate(-7deg); } 50% { transform: translateY(-8px) rotate(7deg); } }
@@ -200,6 +224,7 @@ export default function EventRaffleModal({
           @keyframes srt-faixa { 0%, 100% { box-shadow: 0 0 24px rgba(250,204,21,.55); transform: scale(1); } 50% { box-shadow: 0 0 46px rgba(250,204,21,1); transform: scale(1.03); } }
         `}</style>
 
+        {/* Botão de ligar/desligar o som */}
         <button
           type="button"
           onClick={alternarMudo}
@@ -212,11 +237,13 @@ export default function EventRaffleModal({
           {mudo ? <VolumeX className="h-5 w-5" aria-hidden="true" /> : <Volume2 className="h-5 w-5" aria-hidden="true" />}
         </button>
 
+        {/* Título e nome do evento */}
         <div className="px-14 pt-6 text-center">
           <DialogTitle className="text-lg font-bold text-white">{titulo}</DialogTitle>
           <DialogDescription className="text-sm text-zinc-400">{tituloEvento}</DialogDescription>
         </div>
 
+        {/* Antes do resultado: roleta; depois: troféu e ganhador */}
         {fase !== 'resultado' ? (
           <div className="px-5 pb-6 pt-4">
             <div
@@ -226,6 +253,7 @@ export default function EventRaffleModal({
               data-fase={fase}
               aria-hidden="true"
             >
+              {/* Fita com os nomes que rolam (preenchida direto pelo laço de animação, fora do React) */}
               <div ref={fitaRef} className="will-change-transform">
                 {Array.from({ length: LINHAS_NA_TELA }, (_, i) => (
                   <div
@@ -254,9 +282,11 @@ export default function EventRaffleModal({
                 style={{ top: LINHA * MEIO + LINHA / 2 - 14 }}
               />
             </div>
+            {/* Quantidade de participantes */}
             <p className="mt-3 text-center text-sm text-zinc-400" role="status">
               {participantes.length} {participantes.length === 1 ? 'participante' : 'participantes'}
             </p>
+            {/* Botões de iniciar e fechar (só na espera) */}
             {fase === 'espera' && (
               <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-center">
                 <Button ref={iniciarRef} onClick={iniciar} disabled={sorteando || participantes.length === 0} size="lg" className="bg-yellow-400 font-bold text-zinc-950 hover:bg-yellow-300">
@@ -270,6 +300,7 @@ export default function EventRaffleModal({
           </div>
         ) : (
           <div className="px-5 pb-6 pt-4 text-center" role="status" aria-live="polite">
+            {/* Troféu animado com raios girando */}
             <div className="relative mx-auto h-28 w-28">
               <div
                 className="absolute -inset-6 rounded-full opacity-60"
@@ -288,6 +319,7 @@ export default function EventRaffleModal({
                 <Trophy className="h-14 w-14 text-amber-950" style={{ animation: 'srt-trofeu-balanca 1.1s ease-in-out .7s infinite' }} aria-hidden="true" />
               </div>
             </div>
+            {/* Parabéns e identificação do ganhador (nome só aparece se a máscara estiver desligada) */}
             <p className="mt-5 text-2xl font-extrabold text-yellow-400">Parabéns!</p>
             <p
               className="mt-2 break-all text-3xl font-black leading-tight text-white sm:text-5xl"
@@ -297,6 +329,7 @@ export default function EventRaffleModal({
               {texto}
             </p>
             {ganhador?.name && !mascarar && <p className="mt-2 text-base text-zinc-300">{ganhador.name}</p>}
+            {/* Botões de novo sorteio e fechar */}
             <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
               <Button onClick={onNovoSorteio} className="bg-yellow-400 text-zinc-950 hover:bg-yellow-300">Novo sorteio</Button>
               <Button variant="outline" onClick={onClose} className="border-zinc-700 bg-transparent text-white hover:bg-zinc-800 hover:text-white">

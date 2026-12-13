@@ -2,8 +2,11 @@
 // - app_mode = 'cartzy': a loja conectou com um clique pelo aplicativo único do Cartzy
 //   (segredos BLING_APP_CLIENT_ID / BLING_APP_CLIENT_SECRET; nunca ficam na tabela, que a loja consegue ler).
 // - app_mode = 'proprio' (padrão, como sempre foi): a loja criou o próprio aplicativo e salvou client_id/secret.
+// Quem usa: bling-oauth, bling-oauth-callback, bling-refresh-tokens, bling-sync-orders, bling-sync-products, bling-webhook,
+// bling-import-products, sync-address-bling, sync-bling-tracking e bling-product-sync.ts.
 // deno-lint-ignore-file no-explicit-any
 
+/** Par de credenciais de um aplicativo do Bling. */
 export type BlingAppCreds = { client_id: string; client_secret: string };
 
 /** Aplicativo único do Cartzy no Bling, ou null se os segredos não estão configurados. */
@@ -26,6 +29,7 @@ export function cartzyAppAllowedFor(tenantId: string): boolean {
   return CARTZY_APP_PILOT_TENANTS.length === 0 || CARTZY_APP_PILOT_TENANTS.includes(String(tenantId));
 }
 
+/** A integração usa o aplicativo do Cartzy (conexão com um clique)? */
 export function usesCartzyApp(integ: any): boolean {
   return String(integ?.app_mode || "") === "cartzy";
 }

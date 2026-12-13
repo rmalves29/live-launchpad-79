@@ -1,6 +1,9 @@
 // Botão "Conectar com Mercado Pago / Melhor Envio" (OAuth): a lojista entra na conta dela, autoriza e volta conectada.
 // Só aparece quando o aplicativo do Cartzy no serviço está cadastrado (segredos no Supabase); sem isso, nada muda na tela.
 // O formulário de colar o token continua logo abaixo, para quem já usa assim.
+// Quem usa: PaymentIntegrations (Mercado Pago) e ShippingIntegrations (Melhor Envio).
+// Edge Function: provider-oauth (actions: status, authorize, disconnect). O serviço devolve para a tela com
+// ?conexao=<provider>&resultado=success|erro&motivo=...
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -8,9 +11,12 @@ import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { CheckCircle2, AlertTriangle, Loader2, Link2 } from 'lucide-react';
 
+// ===== Seção: Tipos e constantes =====
+/** Serviços que aceitam conexão por OAuth e o nome mostrado na tela. */
 type Provider = 'mercado_pago' | 'melhor_envio';
 const LABEL: Record<Provider, string> = { mercado_pago: 'Mercado Pago', melhor_envio: 'Melhor Envio' };
 
+/** Situação da conexão de um serviço (manual = token colado; oauth = conectado pelo botão). */
 type ProviderStatus = {
   connected: boolean;
   connected_via?: 'manual' | 'oauth';
@@ -19,19 +25,24 @@ type ProviderStatus = {
   needs_reconnect?: boolean;
   oauth_last_error?: string | null;
 };
+/** Resposta do 'status': quais serviços têm o app do Cartzy cadastrado e a situação de cada um. */
 type StatusResponse = { success: boolean; available: Record<Provider, boolean> } & Record<Provider, ProviderStatus>;
 
+/** Formata data como dd/mm/aaaa (ou vazio). */
 const fmtDate = (iso?: string | null) => {
   if (!iso) return '';
   try { return new Date(iso).toLocaleDateString('pt-BR'); } catch { return ''; }
 };
 
+// ===== Seção: Componente =====
+/** Bloco de conexão por OAuth de um serviço. onChanged é chamado quando a conexão muda (para o pai recarregar). */
 export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: { tenantId: string; provider: Provider; onChanged?: () => void }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [busy, setBusy] = useState<'connect' | 'disconnect' | null>(null);
   const label = LABEL[provider];
 
+  // Situação das conexões (cache de 30 s)
   const { data, isLoading } = useQuery({
     queryKey: ['provider-oauth', tenantId],
     enabled: !!tenantId,
@@ -59,10 +70,12 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Sem o app do serviço cadastrado (ou carregando), não mostra nada
   if (isLoading || !data?.available?.[provider]) return null;
   const st = data[provider] || { connected: false };
   const viaOAuth = st.connected && st.connected_via === 'oauth';
 
+  /** Pede o link de autorização e leva a lojista para a página do serviço. */
   const connect = async () => {
     setBusy('connect');
     try {
@@ -75,6 +88,7 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
     }
   };
 
+  /** Desconecta a conta (pede confirmação antes). */
   const disconnect = async () => {
     if (!window.confirm(`Desconectar a conta do ${label}? ${provider === 'mercado_pago' ? 'A loja para de receber pagamentos' : 'A loja para de cotar e gerar etiquetas'} até conectar de novo.`)) return;
     setBusy('disconnect');
@@ -91,6 +105,7 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
     }
   };
 
+  /** Botão de conectar com o texto escolhido. */
   const connectBtn = (text: string) => (
     <Button type="button" onClick={connect} disabled={!!busy}>
       {busy === 'connect' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Link2 className="h-4 w-4 mr-2" />}
@@ -98,6 +113,8 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
     </Button>
   );
 
+  // ===== Seção: Tela =====
+  // 1) Conectado por OAuth, mas a renovação falhou: pede para conectar de novo
   if (viaOAuth && st.needs_reconnect) {
     return (
       <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-3 dark:bg-amber-950/30">
@@ -108,6 +125,7 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
     );
   }
 
+  // 2) Conectado por OAuth e funcionando: mostra validade e botões
   if (viaOAuth) {
     return (
       <div className="rounded-lg border border-green-300 bg-green-50 p-4 space-y-3 dark:bg-green-950/30">
@@ -123,6 +141,7 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
     );
   }
 
+  // 3) Ainda não conectado por OAuth: oferece a conexão com um clique
   return (
     <div className="rounded-lg border p-4 space-y-3">
       <p className="text-sm">

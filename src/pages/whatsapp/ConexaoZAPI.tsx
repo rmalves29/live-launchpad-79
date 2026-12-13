@@ -1,3 +1,12 @@
+/**
+ * Tela "WhatsApp — Conexão": liga o WhatsApp da loja ao Cartzy.
+ * Dois provedores: uazapi (padrão; a loja digita um nome e gera o QR Code, o servidor cria a conexão sozinho)
+ * e Z-API (legado: só aparece para loja que ainda tem a Z-API salva).
+ * Mostra status, número conectado, QR Code (expira em 60s) e consulta o status a cada 5s.
+ * Chama as edge functions: uazapi-instance-manager (salvar, criar, conectar, status, desconectar),
+ * zapi-proxy (Z-API) e fe-list-groups (sincroniza grupos assim que conecta).
+ * Tabela: integration_whatsapp (credenciais da loja). Também é usada pelo Fluxo de Envio com restrictToUazapi.
+ */
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -21,6 +30,8 @@ import {
 } from "lucide-react";
 import { ZAPIAdvancedSettings } from "@/components/ZAPIAdvancedSettings";
 
+// ===== Seção: Tipos, constantes e auxiliares =====
+/** Situação da conexão devolvida pelas funções de status/QR Code. */
 interface WhatsAppStatus {
   connected: boolean;
   status: string;
@@ -32,19 +43,23 @@ interface WhatsAppStatus {
   user?: { phone?: string };
 }
 
+// Consulta o status a cada 5s; o QR Code vale 60s. Endereço e chave pública do projeto Supabase.
 const POLLING_INTERVAL_MS = 5000;
 const QR_CODE_EXPIRATION_SECONDS = 60;
 const SUPABASE_URL = 'https://hxtbsieodbtzgcvvkeqx.supabase.co';
 const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh4dGJzaWVvZGJ0emdjdnZrZXF4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTUyMTkzMDMsImV4cCI6MjA3MDc5NTMwM30.iUYXhv6t2amvUSFsQQZm_jU-ofWD5BGNkj1X0XgCpn4';
 
+/** Provedor de WhatsApp da loja. */
 type Provider = 'zapi' | 'uazapi';
 
+/** Esconde o meio de um texto (ex.: ID da instância), mostrando só o começo e o fim. */
 function maskMiddle(value: string, visible = 4): string {
   if (!value) return '';
   if (value.length <= visible * 2) return value;
   return `${value.slice(0, visible)}${'•'.repeat(Math.min(8, value.length - visible * 2))}${value.slice(-visible)}`;
 }
 
+/** Formata o telefone brasileiro como (DD) 99999-9999; sem telefone devolve "-". */
 function formatPhone(phone?: string | null): string {
   if (!phone) return '-';
   const digits = phone.replace(/\D/g, '');
@@ -57,6 +72,7 @@ function formatPhone(phone?: string | null): string {
   return phone;
 }
 
+/** Chama uma edge function por POST com o login de quem está usando a tela e devolve o JSON da resposta. */
 async function callFunction(name: string, body: object) {
   // As funções de WhatsApp agora exigem o login de quem chama; sem sessão cai na chave pública (e será recusado).
   const { data: sessionData } = await supabase.auth.getSession();
@@ -68,15 +84,18 @@ async function callFunction(name: string, body: object) {
   }).then(r => r.json());
 }
 
+/** Propriedades da tela. */
 interface ConexaoZAPIProps {
   /** Quando true, esconde Z-API e o seletor de provedor — usado pelo Fluxo de Envio, que só opera com uazapi. */
   restrictToUazapi?: boolean;
 }
 
+/** Componente da tela de conexão do WhatsApp. */
 export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIProps) {
   const { tenant } = useTenantContext();
   const { toast } = useToast();
 
+  // ===== Seção: Estado da tela =====
   const [loading, setLoading] = useState(true);
   const [provider, setProvider] = useState<Provider>('uazapi');
   const [activeProvider, setActiveProvider] = useState<Provider>('uazapi');
@@ -107,11 +126,13 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
   const [showUazAdminToken, setShowUazAdminToken] = useState(false);
   const [savingUazapi, setSavingUazapi] = useState(false);
 
+  // Referências dos temporizadores (status e QR), se a tela ainda está aberta e se já estava conectado antes.
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const qrTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mountedRef = useRef(true);
   const wasConnectedRef = useRef(false);
 
+  // Ao sair da tela, para os temporizadores.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -121,10 +142,12 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     };
   }, []);
 
+  // Carrega a integração quando a loja muda.
   useEffect(() => {
     if (tenant?.id) loadIntegration();
   }, [tenant?.id]);
 
+  // Reinicia a consulta de status sempre que muda o provedor ou as credenciais; só consulta o provedor ativo.
   useEffect(() => {
     stopPolling();
     setWhatsappStatus(null);
@@ -136,6 +159,8 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, activeProvider, instanceId, token, uazapiUrl, uazapiToken]);
 
+  // ===== Seção: Carregar integração salva =====
+  /** Lê a integração de WhatsApp da loja e preenche os campos e o provedor ativo. */
   const loadIntegration = async () => {
     if (!tenant?.id) return;
     try {
@@ -181,6 +206,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
 
   // ─── Z-API ───────────────────────────────────────────────────────────────
 
+  /** Salva as credenciais Z-API direto em integration_whatsapp (cria a linha se ainda não existir). */
   const saveZapiCredentials = async () => {
     if (!tenant?.id) return;
     if (!instanceId.trim() || !token.trim()) {
@@ -222,6 +248,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     }
   };
 
+  /** Logo depois de conectar, atualiza a lista de grupos em que o número é administrador (fe-list-groups). */
   const syncGroupsAfterConnect = useCallback(async () => {
     if (!tenant?.id) return;
     toast({ title: 'Sincronizando grupos...', description: 'Carregando grupos que você é administrador' });
@@ -233,6 +260,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     }
   }, [tenant?.id]);
 
+  /** Consulta o status da Z-API; se acabou de conectar, sincroniza os grupos. Mantém o QR na tela enquanto ele vale. */
   const checkStatusZapi = async () => {
     if (!tenant?.id || !mountedRef.current) return;
     try {
@@ -258,6 +286,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     } catch (e) { console.error(e); }
   };
 
+  /** Pede um QR Code novo à Z-API e começa a contagem de 60s. */
   const getQRCodeZapi = async () => {
     if (!tenant?.id) return;
     setLoadingQR(true);
@@ -277,6 +306,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     }
   };
 
+  /** Desconecta a sessão da Z-API. */
   const handleDisconnectZapi = async () => {
     if (!tenant?.id) return;
     setIsReconnecting(true);
@@ -293,6 +323,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
 
   // ─── uazapi ───────────────────────────────────────────────────────────────
 
+  /** Salva URL/token da uazapi pelo servidor (que também configura o webhook). */
   const saveUazapiCredentials = async () => {
     if (!tenant?.id) return;
     if (!uazapiUrl.trim() || !uazapiToken.trim()) {
@@ -326,6 +357,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     }
   };
 
+  /** Consulta o status da uazapi; se acabou de conectar, sincroniza os grupos. */
   const checkStatusUazapi = async () => {
     if (!tenant?.id || !mountedRef.current) return;
     try {
@@ -346,6 +378,10 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     } catch (e) { console.error(e); }
   };
 
+  /**
+   * Botão de gerar QR Code da uazapi: sem token salvo, pede ao servidor para criar a conexão (provision);
+   * com token, só pede para conectar. Mostra o QR (e o código de pareamento, se vier).
+   */
   const getQRCodeUazapi = async () => {
     if (!tenant?.id) return;
     setLoadingQR(true);
@@ -371,6 +407,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     }
   };
 
+  /** Desconecta a sessão da uazapi (pede confirmação). */
   const disconnectUazapi = async () => {
     if (!tenant?.id) return;
     if (!confirm('Desconectar a sessão uazapi?')) return;
@@ -392,10 +429,12 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
 
   // ─── Polling helpers ──────────────────────────────────────────────────────
 
+  /** Para a consulta periódica de status. */
   const stopPolling = useCallback(() => {
     if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
   }, []);
 
+  /** Começa a consultar o status da Z-API a cada 5s. */
   const startPollingZapi = useCallback(() => {
     stopPolling();
     checkStatusZapi();
@@ -403,6 +442,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Começa a consultar o status da uazapi a cada 5s. */
   const startPollingUazapi = useCallback(() => {
     stopPolling();
     checkStatusUazapi();
@@ -410,6 +450,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Contagem regressiva do QR Code; ao zerar, marca o QR como expirado. */
   const startQRCountdown = useCallback(() => {
     if (qrTimerRef.current) clearInterval(qrTimerRef.current);
     setQrCountdown(QR_CODE_EXPIRATION_SECONDS);
@@ -425,6 +466,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
     }, 1000);
   }, []);
 
+  /** Para a contagem do QR Code. */
   const stopQRCountdown = useCallback(() => {
     if (qrTimerRef.current) { clearInterval(qrTimerRef.current); qrTimerRef.current = null; }
     setQrCountdown(0);
@@ -435,6 +477,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
   const isConnected = !!whatsappStatus?.connected;
   const isQrReady = whatsappStatus?.status === 'qr_ready' && whatsappStatus.qrCode;
 
+  // Texto "Última sync" (agora há pouco, há Xs, há Xmin).
   const lastSyncLabel = lastSyncAt
     ? (() => {
         const sec = Math.floor((Date.now() - lastSyncAt.getTime()) / 1000);
@@ -444,6 +487,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
       })()
     : '—';
 
+  // ===== Seção: Tela =====
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -501,6 +545,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
       )}
 
       {/* Status + QR */}
+      {/* Cartão de status da conexão e botões Desconectar/Reconectar */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardContent className="p-6">
@@ -528,6 +573,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
               </div>
             </div>
 
+            {/* Detalhes: número, API, instância ou servidor e última consulta */}
             <div className="space-y-3 text-sm">
               <div className="flex items-center justify-between py-2 border-b border-border/50">
                 <span className="text-muted-foreground">Número conectado</span>
@@ -559,6 +605,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
               </div>
             </div>
 
+            {/* Botões de acordo com o provedor */}
             <div className="grid grid-cols-2 gap-3 mt-6">
               {provider === 'zapi' ? (
                 <>
@@ -623,6 +670,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
               <p className="text-xs text-muted-foreground mb-2">Expira em {qrCountdown}s</p>
             )}
 
+            {/* Conexão automática da uazapi: só pede um nome */}
             {provider === 'uazapi' && !uazapiToken && (
               <div className="w-full space-y-2 mb-3">
                 <Label htmlFor="conn-name">Nome da conexão</Label>
@@ -644,6 +692,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
       </div>
 
       {/* Config */}
+      {/* Configuração manual: Z-API (legado) ou uazapi (avançado, recolhida) */}
       {provider === 'zapi' ? (
         <Card>
           <CardContent className="p-6">
@@ -748,6 +797,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
         </details>
       )}
 
+      {/* Configurações avançadas da Z-API */}
       {!restrictToUazapi && <ZAPIAdvancedSettings />}
     </div>
   );

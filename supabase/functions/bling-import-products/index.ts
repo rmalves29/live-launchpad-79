@@ -5,6 +5,9 @@
 //   import:  cria no Cartzy os produtos escolhidos (até 8 por chamada, por causa do limite de 3 req/s da API do Bling).
 // Regras: produto com variação (formato V) vira um produto pai + um produto filho por variação; o saldo vem do depósito
 // escolhido na integração; o código do Bling vai para sku_erp; produto que já existe é só vinculado, nunca sobrescrito.
+// Outras ações: statuses (reconfere no Cartzy o status das linhas guardadas na tela) e apply_stock (grava o estoque do Bling após confirmação).
+// Quem chama: a tela de importação de produtos do Bling no painel da loja.
+// Banco: integration_bling (token, depósito e loja) e products. API externa: Bling v3 (produtos, saldos, lojas do produto).
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -13,20 +16,27 @@ import { makeProductCodeAllocator, insertWithFreshCode } from "../_shared/next-p
 import { resolveBlingImage } from "../_shared/bling-image.ts";
 import { blingAppCreds } from "../_shared/bling-app.ts";
 
+/** Cabeçalhos CORS para a função poder ser chamada pelo navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Endereço base da API v3 do Bling. */
 const BLING = "https://api.bling.com.br/Api/v3";
+/** Quantidade de produtos por página pedida ao Bling. */
 const PAGE_SIZE = 50;
+/** Máximo de produtos importados por chamada. */
 const MAX_IMPORT = 8;
 const MAX_SCAN_PAGES = 60; // busca por trecho do nome: até 60 páginas de 50 produtos
 
+/** Monta uma resposta JSON já com os cabeçalhos CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+/** Espera alguns milissegundos. */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- token ----------
+/** Renova o token do Bling com o refresh token e grava os novos tokens; devolve o novo token ou null se falhar. */
 async function refreshToken(supabase: any, integ: any): Promise<string | null> {
   if (!integ.refresh_token || !blingAppCreds(integ)) return null;
   try {
@@ -49,6 +59,7 @@ async function refreshToken(supabase: any, integ: any): Promise<string | null> {
   }
 }
 
+/** Devolve um token utilizável: se faltar menos de 5 minutos para vencer, tenta renovar (se falhar, usa o atual). */
 async function validToken(supabase: any, integ: any): Promise<string | null> {
   if (integ.token_expires_at && new Date(integ.token_expires_at).getTime() - Date.now() < 5 * 60 * 1000) {
     return (await refreshToken(supabase, integ)) || integ.access_token;
@@ -57,6 +68,7 @@ async function validToken(supabase: any, integ: any): Promise<string | null> {
 }
 
 // ---------- chamadas ao Bling (3 req/s: espaçamento + nova tentativa no 429) ----------
+/** GET na API do Bling com pausa de 380 ms antes de cada chamada e até 4 tentativas quando o Bling responde 429. */
 async function blingGet(token: string, path: string): Promise<{ ok: boolean; status: number; data: any }> {
   for (let attempt = 1; attempt <= 4; attempt++) {
     await sleep(380);
@@ -87,6 +99,7 @@ async function promoPrice(token: string, productId: number, regular: number, sto
 }
 
 // Saldo disponível (virtual) de cada produto no depósito escolhido
+// Recebe o depósito e a lista de IDs de produtos; devolve um mapa ID do produto -> saldo virtual naquele depósito.
 async function depositBalances(token: string, depositId: number, ids: number[]): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (!ids.length) return out;
@@ -100,6 +113,7 @@ async function depositBalances(token: string, depositId: number, ids: number[]):
   return out;
 }
 
+// Lê o texto da variação do Bling e separa cor, tamanho e um rótulo legível.
 // "Cor:Dourado;Tamanho:P" -> { color, size, label }
 function parseVariation(raw: string) {
   const attrs: Record<string, string> = {};
@@ -124,6 +138,7 @@ function parseVariation(raw: string) {
   return { color, size, label: values.length ? values.join(" / ") : bare };
 }
 
+// ===== Seção: Ponto de entrada HTTP =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -133,6 +148,7 @@ serve(async (req) => {
     const action = String(body.action || "preview");
     if (!tenantId) return json({ error: "tenant_id obrigatório" }, 400);
 
+    // Segurança: só o usuário da própria empresa (ou super admin) pode seguir
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
@@ -161,6 +177,7 @@ serve(async (req) => {
       });
     }
 
+    // ===== Seção: Integração, depósito e token (necessários para prévia, estoque e importação) =====
     const { data: integ } = await supabase.from("integration_bling").select("*").eq("tenant_id", tenantId).maybeSingle();
     if (!integ?.access_token || !integ.is_active) return json({ error: "Bling não autorizado ou inativo para esta empresa." }, 400);
     const depositId = Number(integ.bling_deposit_id) || 0;
@@ -177,12 +194,14 @@ serve(async (req) => {
       const onlyStock = body.only_stock !== false;
       // Bling v3 "criterio": 2 = só ativos (padrão), 5 = todos (ativos + inativos), com a caixinha "Incluir produtos inativos".
       const criterio = body.include_inactive === true ? 5 : 2;
+      // Monta o filtro base da lista de produtos (quantidade por página, ativos/inativos, estoque e loja)
       let base = `/produtos?limite=${PAGE_SIZE}&criterio=${criterio}`;
       if (onlyStock) base += `&filtroSaldoEstoque=1&filtroSaldoEstoqueDeposito=${depositId}`;
       if (storeId) base += `&idLoja=${storeId}`;
       const path = `${base}&pagina=${page}`;
       let raw: any[] = [];
       let hasMore = false;
+      // Sem busca: lê só a página pedida
       if (!search) {
         const list = await blingGet(token, path);
         if (!list.ok) {
@@ -263,6 +282,7 @@ serve(async (req) => {
         }
       }
 
+      // ===== Seção: Montagem das linhas da prévia =====
       // Produto sem código (SKU) no Bling também entra: o Cartzy gera o código C### e liga pelo ID do Bling.
       const named = (p: any) => String(p.nome || "").trim();
       let rows: any[] = raw.filter((p) => !p.idProdutoPai && named(p)).map((p) => ({ ...p, children_count: null as number | null }));
@@ -282,6 +302,7 @@ serve(async (req) => {
       }
       const ignored = raw.length - rows.length;
 
+      // ===== Seção: O que já existe no Cartzy (por ID do Bling ou por código) =====
       // o que já existe no Cartzy
       const ids = rows.map((p) => Number(p.id));
       const codes = rows.map((p) => String(p.codigo ?? "").trim()).filter(Boolean);
@@ -296,9 +317,11 @@ serve(async (req) => {
         for (const p of sameCode || []) { if (p.code) byCode.set(String(p.code).toLowerCase(), p); if (p.sku_erp) byCode.set(String(p.sku_erp).toLowerCase(), p); }
       }
 
+      // Saldo no depósito só para produtos simples (os com variação mostram o saldo nos filhos)
       const simpleIds = rows.filter((p) => p.formato !== "V").map((p) => Number(p.id));
       const balances = await depositBalances(token, depositId, simpleIds);
 
+      // Linha final de cada produto mostrada na tela
       const out = rows.map((p) => {
         const id = Number(p.id);
         const linkedRow = byId.get(id);
@@ -321,6 +344,7 @@ serve(async (req) => {
       // grava é a ação "apply_stock", chamada pelo botão "Atualizar estoque com o Bling" depois da confirmação da loja.
       // Chave: produto já vinculado ao Bling (bling_product_id) ou com o mesmo código ERP (sku_erp = código do Bling).
       // Só considera produto cujo saldo o Bling devolveu (se a consulta de saldos falhar, nada entra) e nunca produto com variações.
+      // ATENÇÃO: os campos stock_updated e stock_changed continuam na resposta, mas agora vêm sempre zerados/vazios.
       let stockUpdated = 0;
       const stockChanged: Array<{ bling_id: number; cartzy_id: number; de: number; para: number }> = [];
       const stockPending: Array<{ bling_id: number; cartzy_id: number; de: number; para: number; nome: string }> = [];
@@ -354,6 +378,7 @@ serve(async (req) => {
       let updated = 0, skipped = 0;
       for (const c of itens) {
         const p = atual.get(c.cartzy_id);
+        // ATENÇÃO: quando o ID do Bling não confere, basta o produto ter algum código ERP para passar; o código não é comparado com o do Bling.
         if (!p || Number(p.stock) !== c.de || (Number(p.bling_product_id) !== c.bling_id && !p.sku_erp)) { skipped++; continue; }
         const { error: upErr } = await supabase.from("products").update({ stock: c.para }).eq("id", c.cartzy_id).eq("tenant_id", tenantId).eq("stock", c.de);
         if (upErr) skipped++; else updated++;
@@ -363,6 +388,7 @@ serve(async (req) => {
 
     // ======================= IMPORTAÇÃO =======================
     if (action === "import") {
+      // Lê os IDs escolhidos (no máximo 8) e o tipo de venda (BAZAR, LIVE ou AMBOS; padrão AMBOS)
       const ids: number[] = (Array.isArray(body.bling_ids) ? body.bling_ids : []).map(Number).filter((n: number) => Number.isFinite(n) && n > 0).slice(0, MAX_IMPORT);
       if (!ids.length) return json({ error: "Nenhum produto selecionado." }, 400);
       const saleType = ["BAZAR", "LIVE", "AMBOS"].includes(String(body.sale_type)) ? String(body.sale_type) : "AMBOS";
@@ -379,9 +405,11 @@ serve(async (req) => {
       const results: any[] = [];
       for (const id of ids) {
         try {
+          // Já vinculado a este produto do Bling: não faz nada
           const { data: already } = await supabase.from("products").select("id").eq("tenant_id", tenantId).eq("bling_product_id", id).maybeSingle();
           if (already) { results.push({ bling_id: id, status: "ja_vinculado", cartzy_id: already.id }); continue; }
 
+          // Lê o detalhe do produto no Bling e valida que tem nome
           const det = await blingGet(token, `/produtos/${id}`);
           if (!det.ok) { results.push({ bling_id: id, status: "erro", error: det.data?.error?.description || `Erro ${det.status} ao ler o produto no Bling` }); continue; }
           const d = det.data?.data || {};
@@ -389,6 +417,7 @@ serve(async (req) => {
           const nome = String(d.nome || "").trim();
           if (!nome) { results.push({ bling_id: id, status: "erro", error: "Produto sem nome no Bling." }); continue; }
 
+          // Produto com variações vira pai + filhos; busca saldos, foto e situação (ativo/inativo)
           const isParent = d.formato === "V" && Array.isArray(d.variacoes) && d.variacoes.length > 0;
           const nodes: any[] = isParent ? d.variacoes : [d];
           const balances = await depositBalances(token, depositId, nodes.map((n) => Number(n.id)));
@@ -403,6 +432,7 @@ serve(async (req) => {
             continue;
           }
 
+          // Preços: o pai usa o menor preço das variações; o preço promocional vem do produto ou da aba de lojas do Bling
           const prices = nodes.map((n) => Number(n.preco) || 0).filter((n) => n > 0);
           const parentPrice = isParent ? (prices.length ? Math.min(...prices) : 0) : Number(d.preco) || 0;
           const stockOf = (nid: number) => Math.max(0, Math.floor(balances.get(nid) ?? 0));
@@ -410,6 +440,7 @@ serve(async (req) => {
           const promoOf = (n: any, regular: number) => (Number(n?.precoPromocional) > 0 && Number(n.precoPromocional) < regular ? Number(n.precoPromocional) : null);
           const parentPromo = isParent ? null : (promoOf(d, parentPrice) ?? (await promoPrice(token, id, parentPrice, storeForPromo)));
 
+          // Cria o produto principal com o próximo código livre do sistema
           const { data: parentRow, error: pErr } = await insertWithFreshCode(supabase, nextCode, {
             tenant_id: tenantId,
             name: nome.slice(0, 200),
@@ -424,6 +455,7 @@ serve(async (req) => {
           });
           if (pErr || !parentRow) { results.push({ bling_id: id, status: "erro", error: pErr?.message || "Falha ao criar o produto" }); continue; }
 
+          // Cria um produto filho para cada variação (cor/tamanho, preço, estoque e foto próprios)
           let children = 0;
           if (isParent) {
             for (const n of nodes) {
@@ -458,6 +490,7 @@ serve(async (req) => {
       return json({ ok: true, results });
     }
 
+    // Nenhuma ação conhecida foi pedida
     return json({ error: "Ação inválida" }, 400);
   } catch (e) {
     console.error("[bling-import-products]", e);

@@ -1,12 +1,25 @@
+/**
+ * instagram-post-comments — comentários das postagens do Instagram da loja (não das lives).
+ *
+ * Quem chama: o painel InstagramPostComments (src/components/integrations), com o login do usuário.
+ * Sem "action": lista as 12 postagens mais recentes (tirando lives) com até 50 comentários cada.
+ * Com "action": responde um comentário (reply), publica comentário novo na postagem (comment), manda mensagem
+ * privada a partir de um comentário (private_reply), oculta/mostra (hide) ou apaga (delete) um comentário.
+ * Regras: hoje só funciona para a loja Mania de Mulher (id fixo abaixo); o usuário precisa ser da loja ou super admin.
+ * Tabelas: profiles (loja e papel do usuário) e integration_instagram (token da conta). API: Graph do Instagram/Facebook.
+ */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version',
 };
 
+// Única loja liberada para esta função (Mania de Mulher)
 const MANIA_DE_MULHER_TENANT_ID = '08f2b1b9-3988-489e-8186-c60f0c0b0622';
 
+// ===== Seção: Tipos (pedido recebido e dados do Instagram) =====
 interface RequestBody {
   tenant_id: string;
 }
@@ -56,6 +69,7 @@ interface DeleteBody {
   comment_id: string;
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -64,6 +78,7 @@ Deno.serve(async (req) => {
   const timestamp = new Date().toISOString();
 
   try {
+    // Confere o login do usuário (token do navegador)
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
       return jsonResponse({ error: 'Não autenticado' }, 401);
@@ -95,12 +110,14 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'tenant_id é obrigatório' }, 400);
     }
 
+    // Função liberada só para a Mania de Mulher
     if (tenantId !== MANIA_DE_MULHER_TENANT_ID) {
       return jsonResponse({ error: 'Função disponível apenas para a empresa Mania de Mulher' }, 403);
     }
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
+    // O usuário precisa ser da loja (ou super admin)
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('tenant_id, role')
@@ -117,6 +134,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Sem permissão para acessar esta empresa' }, 403);
     }
 
+    // Integração do Instagram ativa da loja (usa o token de página, se houver; senão o token da conta)
     const { data: integration, error: integrationError } = await supabase
       .from('integration_instagram')
       .select('instagram_account_id, page_access_token, access_token, instagram_username, is_active')
@@ -134,6 +152,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Conta do Instagram sem credenciais suficientes para buscar postagens' }, 400);
     }
 
+    // ===== Seção: Ações sobre comentários =====
     // Handle reply action
     if (action === 'reply') {
       const replyBody = body as unknown as ReplyBody;
@@ -268,6 +287,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ success: true });
     }
 
+    // ===== Seção: Listagem das postagens com comentários =====
     let accountId = integration.instagram_account_id;
     let accountUsername = integration.instagram_username;
 
@@ -294,6 +314,7 @@ Deno.serve(async (req) => {
 
     console.log(`[${timestamp}] [instagram-post-comments] Fetching media for account: ${accountId || 'me'}, token length: ${accessToken.length}`);
 
+    // Busca as 12 postagens mais recentes e tira as lives
     const mediaResponse = await fetch(
       `https://graph.instagram.com/v21.0/me/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count,media_product_type&limit=12&access_token=${encodeURIComponent(accessToken)}`
     );
@@ -310,6 +331,7 @@ Deno.serve(async (req) => {
     const mediaItems = Array.isArray(mediaJson?.data) ? mediaJson.data as InstagramMediaItem[] : [];
     const posts = mediaItems.filter((item) => item.media_product_type !== 'LIVE');
 
+    // Busca até 50 comentários de cada postagem, todas ao mesmo tempo
     const postsWithComments = await Promise.all(
       posts.map(async (post) => {
         const commentsResponse = await fetch(
@@ -345,6 +367,7 @@ Deno.serve(async (req) => {
   }
 });
 
+/** Atalho para responder JSON com CORS e o status escolhido. */
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,

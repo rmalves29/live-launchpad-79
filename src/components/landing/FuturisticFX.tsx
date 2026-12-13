@@ -8,8 +8,11 @@ import { useMemo } from "react";
  * - Feixe de scan
  * - Ruído sutil
  * Puramente decorativo — pointer-events-none.
+ * Usado em pages/LandingPage, pages/LandingFluxoEnvio e pages/fluxo-envio/Pagamento. As animações vêm das classes CSS fx-* do CSS global.
+ * Recebe `variant`: "hero" (mostra também o grid em perspectiva) ou "section".
  */
 export function FuturisticFX({ variant = "hero" }: { variant?: "hero" | "section" }) {
+  // Gera 28 partículas com posição, tamanho, atraso e cor aleatórios (uma vez só por montagem)
   const particles = useMemo(
     () =>
       Array.from({ length: 28 }).map(() => ({

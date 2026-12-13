@@ -3,16 +3,23 @@
 // A chave inclui peso, valor declarado e volume (em faixas) e a data da última alteração da integração
 // (mudou a origem, os serviços ou as credenciais, o cache antigo deixa de valer). Validade: 3 horas.
 // Respostas de contingência (fallback) e erros nunca são guardados.
+//
+// Quem usa: Edge Functions de cotação frenet-shipping, melhor-envio-shipping, superfrete-shipping,
+//   mandabem-shipping, mandae-shipping e meuscorreios-shipping (envolvem o próprio handler com withQuoteCache).
+// Tabelas: shipping_integrations (integração ativa da loja) e shipping_quote_cache (cotações guardadas).
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Validade de uma cotação guardada: 3 horas. */
 const TTL_MS = 3 * 60 * 60 * 1000;
+/** Cabeçalhos CORS da resposta servida a partir do cache. */
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
 
 // Memória da instância (fica viva entre chamadas seguidas): evita ir ao banco buscar a integração
 // a cada cotação. 60 s de validade: troca de credencial/serviço vale em no máximo 1 minuto.
 const INTEG_TTL_MS = 60 * 1000;
 const integMemo = new Map<string, { ts: number; p: Promise<any> }>();
+/** Cliente Supabase com chave de serviço, criado uma vez por instância e reaproveitado. */
 let sharedClient: any = null;
 export function serviceClient(): any {
   if (!sharedClient) sharedClient = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -33,6 +40,10 @@ export function getIntegrationCached(tenantId: string, provider: string): Promis
 /** Esquece a integração guardada (ex.: depois de renovar o token). */
 export function forgetIntegration(tenantId: string, provider: string) { integMemo.delete(`${tenantId}|${provider}`); }
 
+/**
+ * Monta a parte da chave do cache que depende dos produtos: peso (faixas de 50 g, 300 g se não informado),
+ * valor declarado (faixas de R$ 50), volume (faixas de 1.000 cm³) e a data de alteração da integração.
+ */
 function quoteKey(products: any[], updatedAt: string): string {
   let kg = 0, insurance = 0, volume = 0;
   for (const p of products || []) {
@@ -45,8 +56,13 @@ function quoteKey(products: any[], updatedAt: string): string {
   return `w${Math.ceil(kg * 20)}|i${Math.ceil(insurance / 50)}|v${Math.ceil(volume / 1000)}|u${new Date(updatedAt).getTime()}`;
 }
 
+/**
+ * Envolve o handler de cotação de uma transportadora com o cache.
+ * Devolve um novo handler: responde do cache quando há cotação válida; senão chama o original e guarda o resultado.
+ */
 export function withQuoteCache(provider: string, handler: (req: Request) => Promise<Response>) {
   return async (req: Request): Promise<Response> => {
+    // Só usa o cache em POST com loja e CEP de 8 dígitos; senão chama a cotação normal
     if (req.method !== "POST") return handler(req);
     let body: any;
     try { body = await req.clone().json(); } catch { return handler(req); }
@@ -56,6 +72,7 @@ export function withQuoteCache(provider: string, handler: (req: Request) => Prom
 
     let supabase: any;
     let key = "";
+    // Procura no cache pela loja, transportadora, prefixo do CEP e chave de peso/valor/volume
     try {
       supabase = serviceClient();
       const integ = await getIntegrationCached(tenantId, provider);
@@ -74,6 +91,7 @@ export function withQuoteCache(provider: string, handler: (req: Request) => Prom
       return handler(req);
     }
 
+    // Sem cache válido: faz a cotação real e, se deu certo (sem contingência), guarda em segundo plano
     const res = await handler(req);
     try {
       if (res.ok) {
@@ -84,6 +102,7 @@ export function withQuoteCache(provider: string, handler: (req: Request) => Prom
               { tenant_id: tenantId, provider, cep_prefix: cep.slice(0, 5), weight_key: key, options: data.shipping_options, created_at: new Date().toISOString() },
               { onConflict: "tenant_id,provider,cep_prefix,weight_key" },
             );
+            // Em cerca de 2% das gravações, apaga cotações com mais de 24 h (limpeza da tabela)
             if (Math.random() < 0.02) await supabase.from("shipping_quote_cache").delete().lt("created_at", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
           })().catch((e) => console.error(`[${provider}] cache write:`, (e as Error).message));
           // @ts-ignore EdgeRuntime existe no ambiente de funções do Supabase

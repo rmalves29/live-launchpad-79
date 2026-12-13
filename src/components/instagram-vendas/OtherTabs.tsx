@@ -1,3 +1,13 @@
+/**
+ * OtherTabs — três abas do painel Vendas pelo Instagram num arquivo só:
+ *   PostsTab    — escolher reels/posts/stories da conta para "vender" (cliente comenta o código e ganha sacola);
+ *   BagsTab     — sacolas das clientes (abertas, sem WhatsApp, aguardando pagamento, pagas, expiradas) e envio do link;
+ *   SettingsTab — prazo para mandar o link, reserva das peças, perfis ignorados e modelo da mensagem de pagamento.
+ *
+ * Quem usa: painel src/pages/instagram/Index.tsx (dados do useInstagramVendas).
+ * Banco: instagram_sale_posts (insert/update/delete), instagram_sales_settings (upsert).
+ * Edge Function: "instagram-sales-processor" com actions 'list_media' (publicações da conta) e 'send_now' (link de uma sacola).
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,9 +22,11 @@ import type { IgData } from './useInstagramVendas';
 import type { Bag, SalePost, Settings } from './data';
 import { BAG_STATUS, dt, money, summarize } from './data';
 
+/** Cliente do Supabase sem tipagem (tabelas do Instagram não estão nos tipos gerados). */
 const db = supabase as any;
 
 /* ---------------- Posts que vendem ---------------- */
+/** Tipos de publicação e textos de ajuda/vazio de cada um. */
 type MediaKind = 'reels' | 'posts' | 'stories';
 const KINDS: Array<{ key: MediaKind; label: string; hint: string; empty: string }> = [
   { key: 'reels', label: 'Reels', hint: 'A cliente comenta o código no reels.', empty: 'Nenhum reels encontrado na conta conectada.' },
@@ -22,12 +34,18 @@ const KINDS: Array<{ key: MediaKind; label: string; hint: string; empty: string 
   { key: 'stories', label: 'Stories', hint: 'Só aparecem os stories no ar agora (somem em 24h). A cliente responde o story com o código e a resposta chega pelo Direct.', empty: 'Nenhum story no ar agora.' },
 ];
 
+/** Publicação da conta do Instagram como vem do servidor (list_media). */
 type IgMedia = { id: string; caption: string | null; image: string | null; is_video: boolean; permalink: string | null; timestamp: string | null; comments_count: number | null };
 
+/** Transforma "c001, c002 c003" em ["C001","C002","C003"]. */
 function parseCodes(v: string) {
   return v.split(/[,\s]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
 }
 
+/**
+ * Cartão de uma publicação: foto, legenda, campo de códigos aceitos e botões Vender/Salvar/Pausar.
+ * Grava em instagram_sale_posts (cria a linha na primeira vez; código vazio = aceita todos).
+ */
 function MediaCard({ m, kind, existing, tenantId, onSaved }: { m: IgMedia; kind: MediaKind; existing?: SalePost; tenantId: string; onSaved: () => void }) {
   const [codes, setCodes] = useState((existing?.accepted_codes || []).join(', '));
   const [saving, setSaving] = useState(false);
@@ -73,6 +91,7 @@ function MediaCard({ m, kind, existing, tenantId, onSaved }: { m: IgMedia; kind:
   );
 }
 
+/** Aba Posts: galeria das publicações (5 por vez, com "Ver mais") e lista dos posts liberados com seus números. */
 export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { posts, comments, productsByCode } = data;
   const [kind, setKind] = useState<MediaKind>('reels');
@@ -81,6 +100,7 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+    /** Busca publicações do tipo escolhido no servidor; com "after" continua a página seguinte sem repetir. */
   const load = async (k: MediaKind, after?: string | null) => {
     setLoading(true);
     setLoadError(null);
@@ -97,12 +117,14 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
   };
   useEffect(() => { load(kind); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tenantId, kind]);
 
+    // Post já liberado por media_id; ligar/desligar e tirar da lista mexem direto em instagram_sale_posts
   const byMedia = useMemo(() => new Map(posts.map((p) => [p.media_id, p])), [posts]);
   const toggle = async (p: SalePost) => { await db.from('instagram_sale_posts').update({ is_active: !p.is_active }).eq('id', p.id); data.reload(); };
   const remove = async (p: SalePost) => { if (confirm('Tirar este post da lista de posts que vendem?')) { await db.from('instagram_sale_posts').delete().eq('id', p.id); data.reload(); } };
 
   return (
     <div className="space-y-4">
+            {/* Galeria de publicações da conta (reels, posts, stories) */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base flex items-center gap-2"><ImagePlus className="h-4 w-4 text-pink-600" /> Suas publicações no Instagram</CardTitle>
@@ -132,6 +154,7 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
         </CardContent>
       </Card>
 
+            {/* Posts liberados com comentários, peças, faturado e prazo */}
       <div className="text-sm font-semibold pt-2">Posts liberados</div>
       {posts.length === 0 ? (
         <Card className="border-dashed"><CardContent className="py-12 text-center text-sm text-muted-foreground">Nenhum post liberado ainda.</CardContent></Card>
@@ -176,6 +199,7 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
 }
 
 /* ---------------- Sacolas ---------------- */
+/** Filtros da aba Sacolas por status. */
 const FILTERS: Array<{ key: string; label: string; match: (b: Bag) => boolean }> = [
   { key: 'all', label: 'Todas', match: () => true },
   { key: 'open', label: 'Abertas', match: (b) => b.status === 'open' },
@@ -185,16 +209,19 @@ const FILTERS: Array<{ key: string; label: string; match: (b: Bag) => boolean }>
   { key: 'closed', label: 'Expiradas', match: (b) => ['expired', 'cancelled'].includes(b.status) },
 ];
 
+/** Aba Sacolas: cartões de resumo, filtros, busca por @/telefone e tabela com botão Enviar/Reenviar link. */
 export function BagsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { bags } = data;
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
+    // Sacolas filtradas pelo status escolhido e pela busca
   const rows = useMemo(() => {
     const f = FILTERS.find((x) => x.key === filter)!;
     const t = q.trim().toLowerCase().replace(/^@/, '');
     return bags.filter((b) => f.match(b) && (!t || (b.username || '').toLowerCase().includes(t) || (b.customer_phone || '').includes(t)));
   }, [bags, filter, q]);
 
+    /** Manda (ou reenvia) o link de pagamento de uma sacola agora pelo servidor. */
   const send = async (b: Bag) => {
     const { data: r, error } = await supabase.functions.invoke('instagram-sales-processor', { body: { action: 'send_now', tenant_id: tenantId, bag_id: b.id } });
     if (error || r?.error) return toast.error(r?.error || error?.message);
@@ -202,6 +229,7 @@ export function BagsTab({ data, tenantId }: { data: IgData; tenantId: string }) 
     data.reload();
   };
 
+    // Totais dos cartões do topo
   const paid = bags.filter((b) => b.status === 'paid');
   const waiting = bags.filter((b) => b.status === 'link_sent');
   const open = bags.filter((b) => ['open', 'pending_phone'].includes(b.status));
@@ -265,16 +293,19 @@ export function BagsTab({ data, tenantId }: { data: IgData; tenantId: string }) 
 
 /* ---------------- Configurações ---------------- */
 /* ---------------- Modelos de mensagem ---------------- */
+/** Texto padrão da mensagem com o link de pagamento ({{variáveis}} são trocadas no envio). */
 const DEFAULT_PAYMENT_LINK =
   'Oi{{nome}}! Separamos as peças que você pediu no Instagram 🛍️\n\n{{itens}}\n\n' +
   '🛒 Total: {{total}}\n\nPara finalizar e pagar, é só acessar:\n{{link}}\n\n' +
   '⏳ Suas peças ficam reservadas por {{minutos}} minutos.';
 
+/** Dados de exemplo usados só na prévia da mensagem. */
 const SAMPLE: Record<string, string> = {
   nome: 'Maria', itens: '• 1x Colar Trevo — R$ 89,90\n• 2x Brinco Gota — R$ 79,80', total: 'R$ 169,70',
   link: 'https://app.cartzy.com.br/t/sualoja/checkout', minutos: '15', produto: 'Colar Trevo',
 };
 
+/** Prévia do modelo trocando as {{variáveis}} pelos dados de exemplo. */
 function previewOf(tpl: string, isDefault: boolean) {
   return tpl.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => {
     if (k === 'nome' && isDefault) return ', ' + SAMPLE.nome;
@@ -282,6 +313,10 @@ function previewOf(tpl: string, isDefault: boolean) {
   });
 }
 
+/**
+ * Editor de um modelo de mensagem: botões de variáveis, caixa de texto e prévia estilo WhatsApp.
+ * Salvar igual ao padrão grava null (= usa o padrão).
+ */
 function TemplateEditor({ title, description, vars, value, fallback, onSave }: {
   title: string; description: string; vars: Array<[string, string]>; value: string | null | undefined; fallback: string; onSave: (v: string | null) => void;
 }) {
@@ -312,11 +347,13 @@ function TemplateEditor({ title, description, vars, value, fallback, onSave }: {
   );
 }
 
+/** Aba Configurações. Cada campo salva sozinho ao sair dele (upsert em instagram_sales_settings). */
 export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const s = data.settings;
   const [ignored, setIgnored] = useState((s?.ignored_usernames || []).join(', '));
   if (!s) return null;
 
+    /** Grava as mudanças na configuração da loja e atualiza o painel. */
   const save = async (patch: Partial<Settings>) => {
     const next = { ...s, ...patch, tenant_id: tenantId, updated_at: new Date().toISOString() };
     const { error } = await db.from('instagram_sales_settings').upsert(next);
@@ -327,6 +364,7 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
+            {/* Prazo do link e reserva das peças */}
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><Send className="h-4 w-4 text-green-600" /> Link de pagamento no WhatsApp</CardTitle>
           <CardDescription>A cliente comenta o código e o produto vai para a sacola. O link do checkout chega pelo WhatsApp; se ela só tiver Instagram, chega pelo Direct.</CardDescription></CardHeader>
@@ -358,6 +396,7 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
           </div>
         </CardContent>
       </Card>
+            {/* Perfis que nunca viram pedido */}
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><MessageCircle className="h-4 w-4 text-blue-600" /> Quem não compra</CardTitle>
           <CardDescription>Comentários da própria conta já são ignorados. Coloque aqui a equipe e perfis que nunca devem virar pedido.</CardDescription></CardHeader>
@@ -367,6 +406,7 @@ export function SettingsTab({ data, tenantId }: { data: IgData; tenantId: string
             onBlur={() => save({ ignored_usernames: ignored.split(/[,\s]+/).map((u) => u.replace(/^@+/, '').trim().toLowerCase()).filter(Boolean) })} />
         </CardContent>
       </Card>
+            {/* Modelo da mensagem de pagamento */}
       <Card className="md:col-span-2">
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><MessageCircle className="h-4 w-4 text-pink-600" /> Modelos das mensagens</CardTitle>
           <CardDescription>Edite o texto que a cliente recebe. Clique numa variável para inserir; ela é trocada pelos dados reais na hora do envio.</CardDescription></CardHeader>
