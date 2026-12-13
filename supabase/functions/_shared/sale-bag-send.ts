@@ -17,3 +17,10 @@ export function classifyWhatsAppResult(r: { ok: boolean; status: number; body: s
   try { j = JSON.parse(r.body); } catch { return 'unknown'; }
   return j && (j.sent === false || j.error) ? 'failed' : 'unknown';
 }
+
+/** Quando o link da sacola pode sair: na hora se nunca foi enviado; senão, N min depois do último envio (nunca antes de agora). */
+export function nextLinkSendAt(now: Date, lastSentAt: string | null, delayMinutes: number): Date {
+  if (!lastSentAt) return now;
+  const earliest = new Date(new Date(lastSentAt).getTime() + Math.max(0, delayMinutes) * 60_000);
+  return earliest > now ? earliest : now;
+}

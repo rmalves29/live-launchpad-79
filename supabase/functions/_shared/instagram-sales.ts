@@ -3,6 +3,7 @@
 // deno-lint-ignore-file no-explicit-any
 
 import { extractProductEntries } from './live-comment-codes.ts';
+import { nextLinkSendAt } from './sale-bag-send.ts';
 
 export type LiveMode = 'on_screen' | 'all_codes';
 
@@ -153,20 +154,23 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
   items_count: number; total_amount: number;
 }) {
   const now = new Date();
-  // Todo comentário com código agenda o link: sai N min após o último código (live ou post), sempre com a sacola inteira.
-  // Pelo WhatsApp se a cliente tem número cadastrado; senão pelo Direct. Nunca espera alguém clicar em nada.
-  const sendAfter = new Date(now.getTime() + ctx.settings.post_send_delay_minutes * 60_000).toISOString();
+  // Ritmo do link: o relógio conta a partir do ÚLTIMO ENVIO, nunca do último código.
+  // 1º pedido (nada enviado ainda) => sai na hora. Depois de um envio, peças novas esperam o fim dos N min
+  // e saem juntas num link só; pedir mais durante a espera não empurra o horário. Sacola inteira, sempre.
+  // Pelo WhatsApp se a cliente tem número cadastrado; senão pelo Direct.
   const phone = row.customer_phone && !row.customer_phone.startsWith('@') ? row.customer_phone : null;
 
   const { data: existing } = await supabase
     .from('instagram_sale_bags')
-    .select('id')
+    .select('id, link_sent_at')
     .eq('tenant_id', ctx.tenantId)
     .eq('instagram_user_id', row.instagram_user_id)
     .in('status', ['open', 'pending_phone', 'link_sent'])
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
+
+  const sendAfter = nextLinkSendAt(now, existing?.link_sent_at ?? null, ctx.settings.post_send_delay_minutes).toISOString();
 
   // Cliente pediu mais depois do link: a mesma sacola volta a "aberta" (o link sai de novo com tudo).
   const patch = {

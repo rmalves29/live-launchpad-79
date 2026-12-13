@@ -1,5 +1,5 @@
 // Rode com: node --experimental-strip-types supabase/functions/_shared/sale-bag-send_test.ts  (ou deno test)
-import { bagSignature, classifyWhatsAppResult } from "./sale-bag-send.ts";
+import { bagSignature, classifyWhatsAppResult, nextLinkSendAt } from "./sale-bag-send.ts";
 
 const results: string[] = [];
 function eq(name: string, got: unknown, want: unknown) {
@@ -9,6 +9,13 @@ function eq(name: string, got: unknown, want: unknown) {
 }
 
 function run() {
+  const T = (hm: string) => new Date(`2026-12-13T${hm}:00-03:00`);
+  const iso = (d: Date) => d.toISOString();
+  eq("1º pedido (nada enviado) = link na hora", iso(nextLinkSendAt(T("18:09"), null, 10)), iso(T("18:09")));
+  eq("peça nova 3 min após o envio = espera até 10 min do envio", iso(nextLinkSendAt(T("18:12"), iso(T("18:09")), 10)), iso(T("18:19")));
+  eq("outra peça durante a espera não empurra o horário", iso(nextLinkSendAt(T("18:17"), iso(T("18:09")), 10)), iso(T("18:19")));
+  eq("peça nova depois dos 10 min = sai na hora", iso(nextLinkSendAt(T("18:25"), iso(T("18:09")), 10)), iso(T("18:25")));
+
   const a = [{ product_id: 1, product_name: "Brinco" }, { product_id: 2, product_name: "Colar" }];
   eq("mesma lista em outra ordem = mesmo conteúdo", bagSignature([...a].reverse()), bagSignature(a));
   eq("mais unidades do mesmo produto não muda (item repetido)", bagSignature([...a, { product_id: 1, product_name: "Brinco" }]), bagSignature(a));
