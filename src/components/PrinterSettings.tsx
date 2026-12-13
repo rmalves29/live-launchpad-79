@@ -1,3 +1,9 @@
+/**
+ * PrinterSettings — configuração da impressora térmica para imprimir romaneios.
+ * Guarda tudo no localStorage do navegador (chave "printer_config"); não vai para o banco,
+ * então cada computador/celular tem a sua configuração.
+ * getPrinterConfig() é usada pelas telas que imprimem para ler a configuração atual.
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -7,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from 'sonner';
 import { Printer, Save } from 'lucide-react';
 
+/** Configuração da impressora. showLogo existe aqui, mas esta tela não tem campo para mudá-lo. */
 export interface PrinterConfig {
   paperWidth: number; // mm
   fontSize: number; // px
@@ -17,6 +24,7 @@ export interface PrinterConfig {
   companyNameOverride: string;
 }
 
+// Valores padrão (bobina 80 mm).
 const DEFAULT_CONFIG: PrinterConfig = {
   paperWidth: 80,
   fontSize: 12,
@@ -27,8 +35,10 @@ const DEFAULT_CONFIG: PrinterConfig = {
   companyNameOverride: '',
 };
 
+// Chave usada no localStorage.
 const STORAGE_KEY = 'printer_config';
 
+/** Lê a configuração salva no navegador (mistura com o padrão). Se não houver ou der erro, devolve o padrão. */
 export const getPrinterConfig = (): PrinterConfig => {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
@@ -37,6 +47,7 @@ export const getPrinterConfig = (): PrinterConfig => {
   return DEFAULT_CONFIG;
 };
 
+/** Componente do cartão de configuração. */
 export const PrinterSettings = () => {
   const [config, setConfig] = useState<PrinterConfig>(DEFAULT_CONFIG);
 
@@ -44,11 +55,13 @@ export const PrinterSettings = () => {
     setConfig(getPrinterConfig());
   }, []);
 
+  /** Salva a configuração no navegador. */
   const handleSave = () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
     toast.success('Configurações da impressora salvas!');
   };
 
+  /** Escolha do modelo de bobina (58 ou 80 mm) muda a largura do papel. */
   const handlePresetChange = (value: string) => {
     const width = parseInt(value);
     setConfig(prev => ({ ...prev, paperWidth: width }));
@@ -154,6 +167,7 @@ export const PrinterSettings = () => {
           </div>
         </div>
 
+        {/* Botão salvar */}
         <Button onClick={handleSave} className="w-full sm:w-auto">
           <Save className="h-4 w-4 mr-2" />
           Salvar Configurações

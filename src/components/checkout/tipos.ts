@@ -1,4 +1,5 @@
 // Tipos do Checkout do sistema (/t/:slug/checkout), usados pela página e pelas partes da tela.
+/** Item (produto) de um pedido, como chega ao checkout público. */
 export interface OrderItem {
   id: number;
   product_name: string;
@@ -11,6 +12,7 @@ export interface OrderItem {
   category_id?: string | null;
 }
 
+/** Pedido mostrado no checkout público, com seus itens, cupom, presente e situação de envio. */
 export interface Order {
   id: number;
   customer_phone: string;

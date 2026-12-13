@@ -11,16 +11,23 @@
 // confirmado na documentação pública — tentamos algumas variantes de
 // path/payload em sequência e logamos qual funcionou, para consolidar
 // depois em _shared/uazapi-api.ts.
+//
+// Tabelas: fe_campaigns (molde do grupo, margem e data da última criação), integration_whatsapp (só UazAPI),
+// fe_groups (o grupo novo entra aqui como ativo, aberto e com a loja como admin) e fe_campaign_groups (vínculo com a campanha).
+// Regras: no máximo um grupo novo a cada 2 minutos por campanha; o grupo nasce com "só admins enviam mensagens".
+// ATENÇÃO: não há trava de quem chama — a verificação de chamador só registra (não bloqueia).
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Molde do grupo salvo na campanha: nome base, descrição, foto, limite de participantes e números iniciais. */
 interface GroupTemplate {
   name_base?: string;
   description?: string;
@@ -29,6 +36,7 @@ interface GroupTemplate {
   seed_numbers?: string[];
 }
 
+/** Resultado da tentativa de criar o grupo na UazAPI (com o registro de cada tentativa). */
 interface SpawnResult {
   success: boolean;
   groupJid?: string;
@@ -37,12 +45,14 @@ interface SpawnResult {
   attemptsLog?: string[];
 }
 
+/** Deixa só dígitos e põe o 55 na frente se ainda não tiver. */
 function normalizePhone(v: string): string {
   const d = (v || "").replace(/\D/g, "");
   if (!d) return "";
   return d.startsWith("55") ? d : "55" + d;
 }
 
+/** Cria o grupo na UazAPI tentando 3 formatos de chamada em sequência; devolve o código do grupo e, se vier, o link. */
 async function createGroupOnUazapi(
   uazUrl: string,
   uazTok: string,
@@ -89,6 +99,7 @@ async function createGroupOnUazapi(
 
 // Endpoint confirmado via OpenAPI spec (docs.uazapi.com/openapi-bundled.json):
 // POST /group/info com { groupjid, getInviteLink: true } retorna o campo invite_link.
+/** UazAPI: busca o link de convite do grupo recém-criado (null se não conseguir). */
 async function fetchInviteLink(uazUrl: string, uazTok: string, groupJid: string): Promise<string | null> {
   try {
     const res = await fetch(`${uazUrl}/group/info`, {
@@ -107,6 +118,7 @@ async function fetchInviteLink(uazUrl: string, uazTok: string, groupJid: string)
   }
 }
 
+/** Aplica o molde no grupo novo: descrição, foto e "só admins enviam". Erros aqui só são registrados no log. */
 async function applyGroupSettings(uazUrl: string, uazTok: string, groupJid: string, template: GroupTemplate) {
   const headers = { "Content-Type": "application/json", token: uazTok };
   if (template.description) {
@@ -128,6 +140,7 @@ async function applyGroupSettings(uazUrl: string, uazTok: string, groupJid: stri
   }).catch((err) => console.warn("[fe-spawn-group] erro ignorado:", err?.message ?? err));
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   observeCaller(req, "fe-spawn-group"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -144,6 +157,7 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Campanha da loja (com o molde do grupo)
     const { data: campaign, error: campErr } = await supabase
       .from("fe_campaigns")
       .select("id, tenant_id, name, group_template, spawn_margin, auto_spawn_enabled, last_spawn_at")
@@ -166,10 +180,12 @@ serve(async (req) => {
       }
     }
 
+    // Nome do grupo novo: nome base + 4 últimos dígitos do horário atual
     const template: GroupTemplate = campaign.group_template || {};
     const nameBase = template.name_base || campaign.name || "Grupo";
     const groupName = `${nameBase} #${Date.now().toString().slice(-4)}`;
 
+    // Credenciais: criação automática de grupo só funciona com UazAPI
     const { data: waConfig } = await supabase
       .from("integration_whatsapp")
       .select("provider, uazapi_url, uazapi_token")
@@ -186,9 +202,11 @@ serve(async (req) => {
     const uazUrl = (waConfig.uazapi_url as string).replace(/\/+$/, "");
     const uazTok = waConfig.uazapi_token as string;
 
+    // ATENÇÃO: a leitura (acima) e a gravação da data da última criação não são uma operação única; dois pedidos quase simultâneos ainda podem criar dois grupos.
     // Marca o debounce ANTES de chamar a API (evita corrida em cliques simultâneos)
     await supabase.from("fe_campaigns").update({ last_spawn_at: new Date().toISOString() }).eq("id", campaign_id);
 
+    // Cria o grupo no WhatsApp
     const seedNumbers = template.seed_numbers?.length ? template.seed_numbers : [];
     const created = await createGroupOnUazapi(uazUrl, uazTok, groupName, seedNumbers);
 
@@ -199,11 +217,13 @@ serve(async (req) => {
       });
     }
 
+    // Configura o grupo e garante o link de convite
     await applyGroupSettings(uazUrl, uazTok, created.groupJid, template);
 
     let inviteLink = created.inviteLink || null;
     if (!inviteLink) inviteLink = await fetchInviteLink(uazUrl, uazTok, created.groupJid);
 
+    // Grava o grupo novo em fe_groups
     const { data: newGroup, error: insertErr } = await supabase
       .from("fe_groups")
       .insert({
@@ -221,6 +241,7 @@ serve(async (req) => {
       .single();
     if (insertErr) throw insertErr;
 
+    // Liga o grupo à campanha, no fim da ordem dos grupos existentes
     const { count: existingLinks } = await supabase
       .from("fe_campaign_groups")
       .select("id", { count: "exact", head: true })

@@ -1,3 +1,12 @@
+/**
+ * EditOrderDialog — janela "Editar Pedido" usada na tela de pedidos.
+ * Permite: adicionar produto (confere estoque), mudar quantidade, cancelar item (avisa a cliente no WhatsApp),
+ * remover cupom (só pedido não pago) e editar status de pagamento, status de envio, rastreio, observação e "impresso".
+ * Pedido PAGO: toda alteração pede "assinatura digital" (nome de quem alterou) e grava em `audit_logs`.
+ * Tabelas: orders, carts, cart_items, products, audit_logs. Funções do banco: adjust_product_stock (estoque).
+ * Edge function: zapi-send-product-canceled (mensagem de produto cancelado). A mensagem de produto adicionado
+ * sai por gatilho do banco. O total do pedido é recalculado aqui: (produtos - cupom) + frete da tag [FRETE].
+ */
 import { useState, useEffect, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -16,6 +25,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { formatCurrency } from '@/lib/utils';
 import { getBrasiliaDateISO } from '@/lib/date-utils';
 
+/** Produto do catálogo (tabela `products`) usado na busca para adicionar ao pedido. */
 interface Product {
   id: number;
   name: string;
@@ -25,6 +35,7 @@ interface Product {
   image_url?: string;
 }
 
+/** Item do carrinho do pedido (tabela `cart_items`), com o produto ligado quando ainda existe. */
 interface CartItem {
   id?: number;
   product_id: number;
@@ -37,6 +48,7 @@ interface CartItem {
   product_image_url?: string | null;
 }
 
+/** Pedido recebido da tela de pedidos (tabela `orders`). */
 interface Order {
   id: number;
   tenant_order_number?: number;
@@ -66,6 +78,7 @@ interface Order {
   }[];
 }
 
+/** Props: open/onOpenChange controlam a janela; order é o pedido; onOrderUpdated recarrega a lista de quem chamou. */
 interface EditOrderDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -73,6 +86,7 @@ interface EditOrderDialogProps {
   onOrderUpdated: () => void;
 }
 
+/** Componente da janela de edição do pedido. */
 export const EditOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: EditOrderDialogProps) => {
   const { toast } = useToast();
   const { profile } = useAuth();
@@ -103,6 +117,11 @@ export const EditOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: E
   const [signatureInput, setSignatureInput] = useState('');
   const signatureResolverRef = useRef<((name: string | null) => void) | null>(null);
 
+  /**
+   * Pede o nome de quem está alterando (só se o pedido estiver pago).
+   * Devolve: '' quando não é pago, o nome digitado, ou null se a pessoa cancelou.
+   * ATENÇÃO: usa o estado isPaid da tela; se o lojista trocar o select para "Pendente" antes, alterações em pedido pago passam sem assinatura e sem registro em audit_logs.
+   */
   const ensureSignature = (): Promise<string | null> => {
     if (!isPaid) return Promise.resolve('');
     // Sempre abre o prompt — nunca reaproveita assinatura anterior
@@ -113,6 +132,7 @@ export const EditOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: E
     });
   };
 
+  /** Grava a alteração assinada em `audit_logs` (ação paid_order_edited_with_signature). Erro aqui não bloqueia. */
   const logSignedEdit = async (
     signature: string,
     actionType: string,
@@ -143,6 +163,7 @@ export const EditOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: E
     }
   };
 
+  /** Soma/subtrai estoque do produto pela função do banco `adjust_product_stock`. Devolve o novo número. */
   const adjustProductStock = async (productId: number, quantityDelta: number) => {
     const { data, error } = await supabase.rpc('adjust_product_stock', {
       p_product_id: productId,
@@ -153,6 +174,8 @@ export const EditOrderDialog = ({ open, onOpenChange, order, onOrderUpdated }: E
     return Number(data);
   };
 
+// ===== Seção: Carregar dados ao abrir a janela =====
+// Copia os dados do pedido para os campos da tela e busca o cupom mais atual no banco.
 useEffect(() => {
   if (open && order) {
     setCartId(order.cart_id ?? null);
@@ -186,6 +209,7 @@ useEffect(() => {
   }
 }, [open, order]);
 
+// Quando já existe carrinho, carrega os itens dele.
 useEffect(() => {
   if (open && cartId) {
     loadCartItems(cartId);
@@ -193,6 +217,7 @@ useEffect(() => {
 }, [open, cartId]);
 
 
+  /** Busca até 200 produtos ativos, filtrando por código ou nome (tira % , ( ) do texto para não quebrar o filtro). */
   const loadProducts = async (term: string = '') => {
     try {
       let query: any = supabaseTenant
@@ -215,6 +240,7 @@ useEffect(() => {
     }
   };
 
+  // Busca de produtos com espera de 300 ms depois da digitação.
   useEffect(() => {
     if (!open) return;
     const h = setTimeout(() => loadProducts(searchQuery), 300);
@@ -222,6 +248,7 @@ useEffect(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchQuery, open]);
 
+  /** Carrega os itens do carrinho do pedido junto com os dados do produto. */
   const loadCartItems = async (id?: number | null) => {
     const effectiveId = id ?? cartId;
     if (!effectiveId) return;
@@ -247,6 +274,7 @@ useEffect(() => {
     }
   };
 
+  /** Garante que o pedido tem carrinho: se não tiver, cria um em `carts` e liga ao pedido. Devolve o id ou null. */
   const createCartIfNeeded = async (): Promise<number | null> => {
     if (order?.cart_id) return order.cart_id;
 
@@ -283,9 +311,12 @@ useEffect(() => {
     }
   };
 
+  // ===== Seção: Adicionar, cancelar e mudar quantidade de itens =====
+  /** Adiciona o produto escolhido ao pedido (ou soma à quantidade, se já estiver lá). */
   const addProductToOrder = async () => {
     if (!selectedProduct || !order) return;
 
+    // Pedido pago: precisa da assinatura; null = cancelou.
     const signature = await ensureSignature();
     if (signature === null) return;
 
@@ -316,6 +347,7 @@ useEffect(() => {
         return;
       }
 
+      // Preço: o digitado; se zero, o promocional (se houver) ou o normal.
       const targetCartId = await createCartIfNeeded();
       if (!targetCartId) throw new Error('Não foi possível criar/obter carrinho');
 
@@ -326,6 +358,7 @@ useEffect(() => {
       // Reserva o estoque atomicamente antes de alterar o item do pedido.
       await adjustProductStock(selectedProduct.id, quantity);
 
+      // Se gravar o item falhar, devolve o estoque reservado.
       try {
         if (existingItem) {
           const { error } = await supabaseTenant
@@ -397,6 +430,11 @@ useEffect(() => {
     }
   };
 
+  /**
+   * Cancela um item do pedido: registra a assinatura (se pago), avisa a cliente por WhatsApp,
+   * devolve o estoque e apaga o item. Depois recalcula o total.
+   * ATENÇÃO: o registro em audit_logs é gravado antes da remoção; se a remoção falhar, o log fica mesmo assim.
+   */
   const removeItem = async (itemId: number) => {
     const item = cartItems.find(i => i.id === itemId);
     if (!item) return;
@@ -440,6 +478,7 @@ useEffect(() => {
         console.error('Erro ao enviar mensagem Z-API:', zapiError);
       }
 
+      // Devolve o estoque antes de apagar; se apagar falhar, desfaz a devolução.
       if (item.product_id) {
         await adjustProductStock(item.product_id, -qtyToReturn);
       }
@@ -476,6 +515,7 @@ useEffect(() => {
     }
   };
 
+  /** Muda a quantidade de um item: ajusta o estoque pela diferença e grava a nova quantidade. */
   const updateItemQuantity = async (itemId: number, newQty: number) => {
     if (newQty <= 0) return;
 
@@ -531,6 +571,7 @@ useEffect(() => {
     }
   };
 
+  // ===== Seção: Cálculo do total do pedido =====
   // Extrai valor do frete do campo observation
   const extractFreightFromObservation = (observation: string | null | undefined): number => {
     if (!observation) return 0;
@@ -546,6 +587,10 @@ useEffect(() => {
     return 0;
   };
 
+  /**
+   * Recalcula e grava `orders.total_amount` = (soma dos itens - desconto do cupom) + frete.
+   * O frete vem da observação (tag [FRETE] R$ x,xx).
+   */
   const updateOrderTotal = async (id?: number | null) => {
     const effectiveId = id ?? cartId;
     if (!effectiveId || !order) return;
@@ -594,13 +639,16 @@ useEffect(() => {
   };
 
 
+  // Filtro local da lista de produtos pelo texto digitado.
   const filteredProducts = products.filter(product =>
     product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     product.code.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  // Soma dos itens (sem frete e sem cupom) mostrada no topo da lista.
   const currentTotal = cartItems.reduce((sum, item) => sum + (item.qty * item.unit_price), 0);
 
+  /** Remove o cupom do pedido (só em pedido não pago) e recalcula o total. */
   const handleRemoveCoupon = async () => {
     if (!order || isPaid) return;
     if (!couponCode && !couponDiscount) return;
@@ -626,6 +674,7 @@ useEffect(() => {
   };
 
 
+  // ===== Seção: Tela =====
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
@@ -639,6 +688,7 @@ useEffect(() => {
           <div className="space-y-4">
             <h3 className="text-lg font-semibold">Adicionar Produtos</h3>
             
+            {/* Busca, escolha do produto, quantidade, preço e botão adicionar */}
             <div className="space-y-3">
               <div>
                 <Label>Buscar Produto</Label>
@@ -715,12 +765,14 @@ useEffect(() => {
               <Badge variant="outline">Total: {formatCurrency(currentTotal)}</Badge>
             </div>
 
+            {/* Busca dentro dos itens já no pedido */}
             <Input
               placeholder="Buscar nos itens do pedido (nome ou código)..."
               value={cartSearchQuery}
               onChange={(e) => setCartSearchQuery(e.target.value)}
             />
 
+            {/* Lista de itens do pedido (com foto, quantidade editável e botão cancelar) */}
             <div className="space-y-3 max-h-96 overflow-y-auto">
               {cartItems.length === 0 ? (
                 <Card>
@@ -933,6 +985,7 @@ useEffect(() => {
           </div>
         </div>
 
+        {/* Botões cancelar e salvar dados do pedido */}
         <div className="flex justify-end gap-2 pt-4 border-t">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={savingMeta}>
             Cancelar
@@ -942,6 +995,7 @@ useEffect(() => {
             onClick={async () => {
               if (!order) return;
 
+              // Status final: "entregue" ganha; senão, ter rastreio vira "enviado"; senão, o status escolhido.
               // Detectar mudanças relevantes em campos meta de pedido pago
               const trimmedTracking = trackingCode.trim();
               const finalStatus = orderStatus === 'entregue'
@@ -955,6 +1009,7 @@ useEffect(() => {
                 (!!order.printed) !== printed ||
                 (order.order_status || null) !== finalStatus;
 
+              // Pedido pago com mudança: pede assinatura antes de salvar.
               let metaSignature: string | null = null;
               if (order.is_paid && metaChanged) {
                 metaSignature = await ensureSignature();
@@ -980,6 +1035,7 @@ useEffect(() => {
 
                 if (error) throw error;
 
+                // Pedido pago: registra em audit_logs o que mudou (antes -> depois).
                 if (order.is_paid && metaChanged && metaSignature) {
                   const changes: string[] = [];
                   if ((!!order.is_paid) !== isPaid) changes.push(`pago: ${order.is_paid} → ${isPaid}`);

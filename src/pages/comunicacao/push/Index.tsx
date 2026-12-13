@@ -1,3 +1,11 @@
+/**
+ * Tela "Notificações Push" da loja (rota /comunicacao/push, liberada pelo FeatureGate "push").
+ * Abas: Assinantes (quem ativou o push), Templates (push automático por evento do pedido), Nova Campanha
+ * (envio em massa com filtros) e Relatórios (envios, falhas e cliques dos últimos 30 dias).
+ * Tabelas usadas (sempre filtradas pelo tenant da loja): `push_subscriptions`, `push_templates`, `push_campaigns`,
+ * `push_notifications_log`. Envio: Edge Function `push-send-campaign` (campanha, envio para selecionados e teste).
+ * No topo mostra o link público /t/:slug/push (com QR code) para os clientes ativarem as notificações.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { Bell, Users, LayoutTemplate, Send, BarChart3, Trash2, RefreshCw, ExternalLink, Copy, Share2, QrCode } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,6 +24,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useTenant } from '@/hooks/useTenant';
 import { formatBrasiliaDate } from '@/lib/date-utils';
 
+// ===== Seção: Templates automáticos (tipos, nomes e variáveis) =====
+/** Tipos de push automático; cada um corresponde a um evento do pedido/cliente. */
 type TplType =
   | 'cart_item_added'
   | 'cart_item_removed'
@@ -25,6 +35,7 @@ type TplType =
   | 'blocked_customer'
   | 'instagram_signup';
 
+/** Nome de cada tipo de template como aparece na tela. */
 const TPL_LABEL: Record<TplType, string> = {
   cart_item_added: 'Item adicionado ao pedido',
   cart_item_removed: 'Produto cancelado',
@@ -35,6 +46,7 @@ const TPL_LABEL: Record<TplType, string> = {
   instagram_signup: 'Cadastro (Instagram DM)',
 };
 
+/** Variáveis que podem ser usadas no texto de cada template (trocadas pelo valor real no envio). */
 const TPL_VARS: Record<TplType, string[]> = {
   cart_item_added: ['{nome}', '{produto}', '{codigo}', '{preco}', '{quantidade}', '{numero_pedido}', '{itens_pedido}', '{total_pedido}', '{link_checkout}'],
   cart_item_removed: ['{nome}', '{produto}', '{codigo}'],
@@ -45,8 +57,11 @@ const TPL_VARS: Record<TplType, string[]> = {
   instagram_signup: ['{link_cadastro}'],
 };
 
+// Estilo das abas (sublinhado roxo na aba ativa).
 const tabTrig = 'flex items-center gap-1.5 px-4 py-2.5 text-[13px] font-medium text-slate-500 whitespace-nowrap rounded-none border-b-2 border-transparent bg-transparent hover:text-[#4f46e5] data-[state=active]:text-[#4f46e5] data-[state=active]:border-[#4f46e5] data-[state=active]:shadow-none transition-colors';
 
+// ===== Seção: Página principal =====
+/** Página com o cartão do link de divulgação e as 4 abas. Pega o tenant (loja) logado pelo useTenant. */
 export default function PushPage() {
   const { tenant } = useTenant();
   const { toast } = useToast();
@@ -87,9 +102,11 @@ export default function PushPage() {
 }
 
 /* ================= Share Link ================= */
+/** Cartão com o link público de ativação do push (/t/:slug/push), QR code e botões copiar/compartilhar/abrir/baixar. */
 function ShareLinkCard({ slug }: { slug: string }) {
   const { toast } = useToast();
   const url = `https://app.cartzy.com.br/t/${slug}/push`;
+  // QR code gerado pelo serviço externo api.qrserver.com a partir do link.
   const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(url)}`;
 
   const copy = async () => {
@@ -101,6 +118,7 @@ function ShareLinkCard({ slug }: { slug: string }) {
     }
   };
 
+  // Compartilha pelo menu nativo do celular; se não houver, abre o WhatsApp com o texto pronto.
   const share = async () => {
     const text = `Ative as notificações e receba novidades e status do seu pedido no celular: ${url}`;
     if ((navigator as any).share) {
@@ -147,6 +165,10 @@ function ShareLinkCard({ slug }: { slug: string }) {
 }
 
 /* ================= Subscribers ================= */
+/**
+ * Aba Assinantes: lista quem ativou o push (até 500 registros), agrupando pelo telefone para mostrar
+ * se a pessoa tem push ativo no celular e/ou no computador. Permite buscar, remover e enviar push aos selecionados.
+ */
 function SubscribersTab({ tenantId }: { tenantId?: string }) {
   const { toast } = useToast();
   const [rows, setRows] = useState<any[]>([]);
@@ -160,6 +182,7 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
   const [sLink, setSLink] = useState('');
   const [sending, setSending] = useState(false);
 
+  // Carrega os registros de `push_subscriptions` da loja (mais novos primeiro).
   const load = async () => {
     if (!tenantId) return;
     setLoading(true);
@@ -174,8 +197,10 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
   };
   useEffect(() => { load(); }, [tenantId]);
 
+  // Considera "celular" quando o navegador (user agent) é de aparelho móvel.
   const isMobileUA = (ua?: string) => !!ua && /android|iphone|ipad|ipod|mobile|windows phone/i.test(ua);
 
+  // Agrupa os registros da mesma pessoa (pelo telefone; sem telefone, cada registro fica sozinho).
   const grouped = useMemo(() => {
     const map = new Map<string, any>();
     for (const r of rows) {
@@ -205,18 +230,21 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
     return Array.from(map.values());
   }, [rows]);
 
+  // Filtra pela busca (nome, telefone ou @instagram).
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     if (!s) return grouped;
     return grouped.filter((r) => (r.name || '').toLowerCase().includes(s) || (r.phone || '').includes(s) || (r.instagram_handle || '').toLowerCase().includes(s));
   }, [grouped, q]);
 
+  // Remove todos os registros de push da pessoa.
   const remove = async (ids: number[]) => {
     await supabase.from('push_subscriptions').delete().in('id', ids);
     toast({ title: 'Assinante removido' });
     load();
   };
 
+  // Seleção de linhas (uma a uma ou todas as filtradas).
   const toggleSel = (key: string) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(key)) next.delete(key); else next.add(key);
@@ -230,12 +258,14 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
     return next;
   });
   // só os assinantes ativos entram no envio (celular e/ou computador de cada pessoa)
+  // ATENÇÃO: o comentário acima diz "só os ativos", mas aqui entram todos os ids do grupo (ativos e inativos); o filtro de ativos fica a cargo da função push-send-campaign.
   const selectedIds = useMemo(() => {
     const ids: number[] = [];
     for (const r of grouped) if (selected.has(r.key)) ids.push(...r.ids);
     return ids;
   }, [grouped, selected]);
 
+  // Envia o push digitado na janela só para os assinantes selecionados (subscription_ids).
   const sendToSelected = async () => {
     if (!tenantId) return;
     if (!sTitle.trim() || !sBody.trim()) { toast({ title: 'Preencha título e mensagem', variant: 'destructive' }); return; }
@@ -258,6 +288,7 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
     setSelected(new Set());
   };
 
+  // Selo "Sim"/"Não" usado nas colunas Computador e Celular.
   const YesNo = ({ v }: { v: boolean }) => v
     ? <Badge variant="outline" className="border-emerald-300 text-emerald-700">Sim</Badge>
     : <Badge variant="outline" className="text-muted-foreground">Não</Badge>;
@@ -275,6 +306,7 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
         </div>
       </CardHeader>
       <CardContent>
+        {/* Tabela de assinantes */}
         {loading ? <div className="text-sm text-muted-foreground">Carregando…</div> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -301,6 +333,7 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
         )}
       </CardContent>
 
+      {/* Janela para escrever e enviar o push aos selecionados */}
       <Dialog open={sendOpen} onOpenChange={setSendOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
@@ -342,11 +375,16 @@ function SubscribersTab({ tenantId }: { tenantId?: string }) {
 }
 
 /* ================= Templates ================= */
+/**
+ * Aba Templates: um cartão por tipo de push automático. Ligado = o aviso sai por push;
+ * desligado = o aviso cai no WhatsApp. Grava em `push_templates`.
+ */
 function TemplatesTab({ tenantId }: { tenantId?: string }) {
   const { toast } = useToast();
   const [tpls, setTpls] = useState<Record<TplType, any>>({} as any);
   const [loading, setLoading] = useState(false);
 
+  // Carrega os templates da loja e organiza por tipo.
   const load = async () => {
     if (!tenantId) return;
     setLoading(true);
@@ -358,6 +396,8 @@ function TemplatesTab({ tenantId }: { tenantId?: string }) {
   };
   useEffect(() => { load(); }, [tenantId]);
 
+  // Salva uma alteração do template: atualiza se já existe, senão cria a linha.
+  // ATENÇÃO: salva a cada tecla digitada; se o template ainda não existe e a pessoa digita rápido, pode criar linhas repetidas antes do primeiro insert voltar.
   const save = async (type: TplType, patch: any) => {
     if (!tenantId) return;
     const current = tpls[type] || { tenant_id: tenantId, type, title: '', body: '', is_enabled: false };
@@ -418,8 +458,15 @@ function TemplatesTab({ tenantId }: { tenantId?: string }) {
 }
 
 /* ================= Campaign ================= */
+// ===== Seção: Nova campanha =====
+/** Siglas dos estados para o filtro de região da campanha. */
 const BR_UFS = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
 
+/**
+ * Aba Nova Campanha: escreve título/mensagem/imagem/link, escolhe o público (todos, quem comprou, pedido pago
+ * ou não pago — com período opcional) e estados, e envia pela `push-send-campaign`. Também envia teste para um telefone
+ * e mostra o histórico das últimas 30 campanhas (`push_campaigns`).
+ */
 function CampaignTab({ tenantId }: { tenantId?: string }) {
   const { toast } = useToast();
   const [title, setTitle] = useState('');
@@ -435,10 +482,12 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
   const [testing, setTesting] = useState(false);
   const [campaigns, setCampaigns] = useState<any[]>([]);
 
+  // Marca/desmarca um estado no filtro.
   const toggleState = (uf: string) => {
     setStates((prev) => prev.includes(uf) ? prev.filter((s) => s !== uf) : [...prev, uf]);
   };
 
+  // Carrega as últimas 30 campanhas da loja.
   const loadCampaigns = async () => {
     if (!tenantId) return;
     const { data } = await supabase.from('push_campaigns').select('*').eq('tenant_id', tenantId).order('created_at', { ascending: false }).limit(30);
@@ -446,6 +495,7 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
   };
   useEffect(() => { loadCampaigns(); }, [tenantId]);
 
+  // Envia a campanha para o público escolhido. As datas só vão quando o público é "pago" ou "não pago".
   const send = async () => {
     if (!tenantId) return;
     if (!title.trim() || !body.trim()) { toast({ title: 'Preencha título e mensagem', variant: 'destructive' }); return; }
@@ -470,6 +520,7 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
     loadCampaigns();
   };
 
+  // Envia um teste só para o telefone informado (não entra no histórico de campanhas).
   const sendTest = async () => {
     if (!tenantId) return;
     if (!title.trim() || !body.trim()) { toast({ title: 'Preencha título e mensagem para o teste', variant: 'destructive' }); return; }
@@ -523,6 +574,7 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
             </RadioGroup>
           </div>
 
+          {/* Período do pedido: só aparece para os públicos "pago" e "não pago" */}
           {(audience === 'paid' || audience === 'unpaid') && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-md border border-slate-200 bg-slate-50/60 p-3">
               <div>
@@ -539,6 +591,7 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
             </div>
           )}
 
+          {/* Filtro por estado */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <Label className="text-xs">Estados (opcional)</Label>
@@ -567,6 +620,7 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
               {states.length === 0 ? 'Nenhum estado selecionado — envia para todas as regiões.' : `Enviando apenas para: ${states.join(', ')}`}
             </div>
           </div>
+          {/* Envio de teste */}
           <div className="rounded-md border border-dashed border-slate-300 bg-slate-50/60 p-3 space-y-2">
             <Label className="text-xs">Enviar teste (só para um telefone — não dispara a campanha)</Label>
             <div className="flex flex-wrap items-center gap-2">
@@ -585,6 +639,7 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
         </CardContent>
       </Card>
 
+      {/* Histórico de campanhas */}
       <Card>
         <CardHeader><CardTitle className="text-base">Histórico de campanhas</CardTitle></CardHeader>
         <CardContent>
@@ -615,12 +670,15 @@ function CampaignTab({ tenantId }: { tenantId?: string }) {
   );
 }
 
+// ===== Seção: Relatórios =====
 /* ================= Reports ================= */
+/** Aba Relatórios: números dos últimos 30 dias tirados de `push_notifications_log` + total de assinantes ativos. */
 function ReportsTab({ tenantId }: { tenantId?: string }) {
   const [logs, setLogs] = useState<any[]>([]);
   const [subCount, setSubCount] = useState(0);
   const [loading, setLoading] = useState(false);
 
+  // Busca os envios dos últimos 30 dias (até 2000) e conta os assinantes ativos.
   const load = async () => {
     if (!tenantId) return;
     setLoading(true);
@@ -635,6 +693,7 @@ function ReportsTab({ tenantId }: { tenantId?: string }) {
   };
   useEffect(() => { load(); }, [tenantId]);
 
+  // Calcula envios de 7 e 30 dias, taxa de clique, taxa de falha, envios por dia e resultado por template.
   const stats = useMemo(() => {
     const now = Date.now();
     const in7 = logs.filter((x) => now - new Date(x.created_at).getTime() <= 7 * 864e5);
@@ -660,6 +719,7 @@ function ReportsTab({ tenantId }: { tenantId?: string }) {
     return { sent7: in7.length, sent30: logs.length, clickRate: rate, failRate, byDay, byTemplate };
   }, [logs]);
 
+  // Maior valor diário, usado para a altura das barras do gráfico.
   const maxDay = Math.max(1, ...Object.values(stats.byDay));
 
   return (
@@ -671,6 +731,7 @@ function ReportsTab({ tenantId }: { tenantId?: string }) {
         <StatCard label="Taxa de clique" value={`${stats.clickRate}%`} />
       </div>
 
+      {/* Gráfico de barras: envios por dia */}
       <Card>
         <CardHeader><CardTitle className="text-base">Envios por dia (30d)</CardTitle></CardHeader>
         <CardContent>
@@ -686,6 +747,7 @@ function ReportsTab({ tenantId }: { tenantId?: string }) {
         </CardContent>
       </Card>
 
+      {/* Tabela por template (só envios automáticos) */}
       <Card>
         <CardHeader><CardTitle className="text-base">Por template</CardTitle></CardHeader>
         <CardContent>
@@ -713,6 +775,7 @@ function ReportsTab({ tenantId }: { tenantId?: string }) {
   );
 }
 
+/** Cartão pequeno com um número e seu rótulo, usado no topo da aba Relatórios. */
 function StatCard({ label, value }: { label: string; value: any }) {
   return (
     <Card><CardContent className="pt-5 pb-4">

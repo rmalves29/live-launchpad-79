@@ -8,6 +8,10 @@
 //  - Cupom e promoções ("leve X pague Y", progressiva) são abatidos à parte.
 //  - Frete entra uma vez (no primeiro pedido, na cobrança).
 //  - O total nunca fica negativo antes do frete.
+//
+// Quem usa (no servidor): _shared/cobranca-pedidos.ts (a cobrança). Não acessa banco: só faz contas.
+
+/** Arredonda para 2 casas (centavos); valor inválido vira 0. */
 
 export const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -18,6 +22,7 @@ export function pixDiscountPerOrder(orderSubtotals: number[], pixPercent: number
   return orderSubtotals.map((s) => Math.round(Math.max(0, Number(s) || 0) * pct) / 100);
 }
 
+/** Entrada do cálculo do total. */
 export interface OrderTotalsInput {
   /** Subtotal de produtos de cada pedido (preço × quantidade), sem descontos. Um pedido = [subtotal]. */
   orderSubtotals: number[];
@@ -33,6 +38,7 @@ export interface OrderTotalsInput {
   shipping?: number;
 }
 
+/** Resultado do cálculo: subtotal, cada desconto, frete e o total a pagar. */
 export interface OrderTotals {
   productsSubtotal: number;
   pixDiscount: number;
@@ -43,6 +49,10 @@ export interface OrderTotals {
   total: number;
 }
 
+/**
+ * Calcula o total do pedido: subtotal − desconto Pix (só se pagar com Pix) − cupom − promoções
+ * (nunca abaixo de zero) + frete. Tudo arredondado em centavos.
+ */
 export function computeOrderTotals(input: OrderTotalsInput): OrderTotals {
   const subtotals = input.orderSubtotals.map((s) => Math.max(0, Number(s) || 0));
   const productsSubtotal = round2(subtotals.reduce((a, b) => a + b, 0));

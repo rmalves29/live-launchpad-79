@@ -1,3 +1,11 @@
+/**
+ * BlingFiscalSettings — cartão "Dados Fiscais" dentro da integração com o Bling (ERP).
+ * Usado por: BlingIntegration.tsx (tela de Integrações da loja).
+ * O que faz: lê e salva, na tabela `integration_bling` (linha da loja = tenant_id), os dados fiscais padrão
+ * que vão junto com os pedidos enviados ao Bling: UF da loja, NCM, CFOP (mesmo estado / outro estado),
+ * situação de IPI, ICMS (situação e origem), PIS/COFINS e unidade de medida.
+ * Regra: o CFOP é escolhido automaticamente comparando a UF do cliente com a UF da loja (5xxx = mesmo estado, 6xxx = outro).
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -15,10 +23,12 @@ import {
   Building2
 } from 'lucide-react';
 
+/** Propriedades do componente: id da loja (tenant) dona da integração. */
 interface BlingFiscalSettingsProps {
   tenantId: string;
 }
 
+/** Campos fiscais guardados em `integration_bling` (null = não preenchido). */
 interface FiscalData {
   store_state: string | null;
   default_ncm: string | null;
@@ -30,6 +40,8 @@ interface FiscalData {
   default_pis_cofins: string | null;
   default_unit: string | null;
 }
+// ===== Seção: Listas fixas para os seletores (UFs e códigos fiscais) =====
+/** Siglas dos 27 estados, para o seletor "UF da Loja". */
 
 const ESTADOS_BRASIL = [
   'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA',
@@ -37,6 +49,7 @@ const ESTADOS_BRASIL = [
   'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'
 ];
 
+/** Códigos de situação tributária do ICMS (Simples Nacional / CSOSN) mostrados no seletor. */
 const ICMS_SITUACOES = [
   { value: '102', label: '102 - Tributada sem permissão de crédito' },
   { value: '103', label: '103 - Isenção do ICMS para faixa de receita bruta' },
@@ -46,6 +59,7 @@ const ICMS_SITUACOES = [
   { value: '900', label: '900 - Outros' },
 ];
 
+/** Códigos de origem da mercadoria (ICMS). */
 const ICMS_ORIGENS = [
   { value: '0', label: '0 - Nacional' },
   { value: '1', label: '1 - Estrangeira - importação direta' },
@@ -58,6 +72,7 @@ const ICMS_ORIGENS = [
   { value: '8', label: '8 - Nacional, Conteúdo Importação > 70%' },
 ];
 
+/** Códigos de situação tributária de PIS/COFINS. */
 const PIS_COFINS_SITUACOES = [
   { value: '01', label: '01 - Tributável - Base = Valor da Operação' },
   { value: '04', label: '04 - Monofásica - Revenda Alíquota Zero' },
@@ -68,6 +83,7 @@ const PIS_COFINS_SITUACOES = [
   { value: '99', label: '99 - Outras Operações' },
 ];
 
+/** Códigos de situação tributária do IPI. */
 const IPI_SITUACOES = [
   { value: '00', label: '00 - Entrada com recuperação de crédito' },
   { value: '01', label: '01 - Entrada tributada com alíquota zero' },
@@ -85,6 +101,10 @@ const IPI_SITUACOES = [
   { value: '99', label: '99 - Outras saídas' },
 ];
 
+// ===== Seção: Componente =====
+/**
+ * Tela de dados fiscais do Bling. Recebe o tenantId, carrega os dados ao abrir e salva ao clicar em "Salvar Dados Fiscais".
+ */
 export default function BlingFiscalSettings({ tenantId }: BlingFiscalSettingsProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -100,10 +120,12 @@ export default function BlingFiscalSettings({ tenantId }: BlingFiscalSettingsPro
     default_unit: null,
   });
 
+  // Recarrega os dados fiscais sempre que a loja (tenantId) mudar.
   useEffect(() => {
     loadFiscalData();
   }, [tenantId]);
 
+  /** Busca os dados fiscais da loja em `integration_bling`. Se não houver linha (PGRST116), mantém os valores vazios. */
   const loadFiscalData = async () => {
     try {
       setIsLoading(true);
@@ -142,6 +164,7 @@ export default function BlingFiscalSettings({ tenantId }: BlingFiscalSettingsPro
     }
   };
 
+  /** Grava os dados fiscais da tela em `integration_bling` (update pela loja) e avisa com toast. */
   const handleSave = async () => {
     setIsSaving(true);
     try {
@@ -172,6 +195,7 @@ export default function BlingFiscalSettings({ tenantId }: BlingFiscalSettingsPro
     }
   };
 
+  /** Atualiza um campo do formulário; texto vazio vira null. */
   const updateField = (field: keyof FiscalData, value: string | number | null) => {
     setFiscalData(prev => ({
       ...prev,
@@ -179,6 +203,7 @@ export default function BlingFiscalSettings({ tenantId }: BlingFiscalSettingsPro
     }));
   };
 
+  // Enquanto carrega, mostra só o cartão com "Carregando dados fiscais...".
   if (isLoading) {
     return (
       <Card>

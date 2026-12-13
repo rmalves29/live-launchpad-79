@@ -4,13 +4,21 @@
 //   1) audit_logs.action='stock_changed' -> old_stock do PRIMEIRO registro (mais antigo)
 //   2) Caso não tenha histórico, usa products.stock atual (nunca mudou)
 // Escreve saldo no depósito PADRÃO do Bling via POST /Api/v3/estoques (operacao=B - balanço)
+// Quem chama: ferramenta de manutenção/suporte (chamada manual com tenant_id); processa em lotes (limit/offset).
+// Modos: list_deposits (só lista depósitos), rebalance_codes (acerta por código produtos sem vínculo),
+//        dry_run (só simula, não envia nada) e o modo normal (envia o estoque inicial de cada produto).
+// Banco: integration_bling (token), products, audit_logs. Pausa de 400 ms entre envios (limite de ~3 chamadas/s do Bling).
+// ATENÇÃO: não há verificação de quem está chamando; qualquer chamada com um tenant_id mexe no estoque do Bling dessa empresa.
 
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/** Endereço base da API v3 do Bling. */
 const BLING_API = 'https://api.bling.com.br/Api/v3';
 
+/** Item do modo rebalance_codes: código do produto no Bling e a quantidade a gravar. */
 interface CodeItem { code: string; qty: number }
+/** Corpo aceito pela função (todos os campos além de tenant_id são opcionais). */
 interface ReqBody {
   tenant_id: string;
   product_ids?: number[]; // opcional: subset
@@ -24,6 +32,7 @@ interface ReqBody {
 
 
 
+// ===== Seção: Ponto de entrada HTTP =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
@@ -49,6 +58,7 @@ Deno.serve(async (req) => {
     }
     const token = integ.access_token as string;
 
+    // Pega o depósito pedido (deposito_id) ou o padrão; só os 100 primeiros depósitos são consultados.
     // 2. Descobre depósito padrão no Bling
     const depRes = await fetch(`${BLING_API}/depositos?limite=100`, {
       headers: { 'enable-jwt': '1', Authorization: `Bearer ${token}`, Accept: 'application/json' },
@@ -64,6 +74,7 @@ Deno.serve(async (req) => {
       return json({ success: true, depositos: depositos.map((d) => ({ id: d.id, nome: d.nome, descricao: d.descricao, padrao: d.padrao, situacao: d.situacao })) }, 200);
     }
 
+    // ATENÇÃO: a busca aceita o primeiro depósito "padrão" OU apenas ativo (situação 1), então pode escolher um depósito ativo que não é o padrão.
     let padrao: any = null;
     if (body.deposito_id) {
       padrao = depositos.find((d) => Number(d.id) === Number(body.deposito_id)) || { id: body.deposito_id };
@@ -75,12 +86,14 @@ Deno.serve(async (req) => {
     }
     const depositoId = padrao.id;
 
+    // ===== Seção: Modo rebalance_codes (acerto por código) =====
     // MODO: rebalance_codes → busca produto no Bling por código e faz balanço
     if (body.rebalance_codes?.length) {
       const results: any[] = [];
       let ok = 0, fail = 0;
       for (const item of body.rebalance_codes) {
         try {
+          // Procura o produto no Bling pelo código
           const findRes = await fetch(`${BLING_API}/produtos?pagina=1&limite=5&codigo=${encodeURIComponent(item.code)}`, {
             headers: { 'enable-jwt': '1', Authorization: `Bearer ${token}`, Accept: 'application/json' },
           });
@@ -95,6 +108,7 @@ Deno.serve(async (req) => {
             continue;
           }
 
+          // Envia o balanço (quantidade mínima 1); se o Bling responder 429 (muitas chamadas), espera e tenta de novo, até 4 vezes
           let attempt = 0, done = false;
           while (!done && attempt < 4) {
             attempt++;
@@ -126,10 +140,12 @@ Deno.serve(async (req) => {
 
 
 
+    // ===== Seção: Modo normal — busca dos produtos elegíveis =====
     // 3. Produtos ativos do tenant com bling_product_id (com paginação)
     const limit = Math.max(1, Math.min(Number(body.limit) || 40, 200));
     const offset = Math.max(0, Number(body.offset) || 0);
 
+    // Conta o total de produtos elegíveis (ativos e com vínculo no Bling) para saber se há próximo lote
     let countQ = supabase
       .from('products')
       .select('id', { count: 'exact', head: true })
@@ -139,6 +155,7 @@ Deno.serve(async (req) => {
     if (body.product_ids?.length) countQ = countQ.in('id', body.product_ids);
     const { count: totalCount } = await countQ;
 
+    // Busca o lote atual de produtos
     let q = supabase
       .from('products')
       .select('id, name, code, stock, bling_product_id')
@@ -154,6 +171,7 @@ Deno.serve(async (req) => {
       return json({ success: true, message: 'Nenhum produto elegível', total: totalCount || 0, processed: 0, has_more: false, next_offset: offset, details: [] }, 200);
     }
 
+    // ===== Seção: Descobrir o estoque inicial de cada produto =====
     // 4. Puxa audit_logs de stock_changed para todos de uma vez
     const idsStr = products.map((p) => String(p.id));
     const { data: audits } = await supabase
@@ -165,6 +183,7 @@ Deno.serve(async (req) => {
       .in('entity_id', idsStr)
       .order('created_at', { ascending: true });
 
+    // Guarda, por produto, o estoque "antigo" do registro de auditoria mais antigo (o valor de quando foi cadastrado)
     const firstOldStock = new Map<string, number>();
     for (const a of audits || []) {
       if (!firstOldStock.has(a.entity_id)) {
@@ -173,22 +192,26 @@ Deno.serve(async (req) => {
       }
     }
 
+    // ===== Seção: Envio do balanço de estoque ao Bling =====
     // 5. Para cada produto, envia balanço
     const details: any[] = [];
     let ok = 0, fail = 0;
 
     for (const p of products) {
+      // Estoque original: do histórico de auditoria, ou o estoque atual se nunca mudou
       const original = firstOldStock.has(String(p.id))
         ? firstOldStock.get(String(p.id))!
         : Number(p.stock ?? 0);
       const source = firstOldStock.has(String(p.id)) ? 'audit' : 'current';
 
+      // Simulação: só registra o que seria enviado
       if (body.dry_run) {
         details.push({ product_id: p.id, name: p.name, code: p.code, original_stock: original, source, dry_run: true });
         ok++;
         continue;
       }
 
+      // Envia o balanço; em caso de 429 (muitas chamadas) espera e tenta de novo, até 4 vezes
       let attempt = 0;
       let done = false;
       while (!done && attempt < 4) {
@@ -234,6 +257,7 @@ Deno.serve(async (req) => {
     }
 
 
+    // Calcula o próximo lote (offset) e se ainda há produtos a processar
     const nextOffset = offset + products.length;
     const hasMore = (totalCount ?? 0) > nextOffset;
 
@@ -255,6 +279,7 @@ Deno.serve(async (req) => {
   }
 });
 
+/** Monta uma resposta JSON já com os cabeçalhos CORS. */
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,

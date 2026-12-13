@@ -1,3 +1,15 @@
+/**
+ * Edge Function: bling-sync-orders
+ * Envia os pedidos do Cartzy para o Bling (pedido de venda), com cliente/contato, itens, frete, transportadora e
+ * forma de pagamento, e cuida das ações de apoio (buscar pedidos no Bling, reenviar, conferir, etc.).
+ * Quem chama: o painel da loja (botões de enviar/sincronizar pedidos), outras funções e rotinas automáticas.
+ * Banco: integration_bling (tokens e configurações), orders, cart_items, products, customers e bling_sync_logs.
+ * API externa: Bling v3 (pedidos de venda, contatos, produtos, estoques, logística).
+ * Regras importantes: pedido enviado com baixa de estoque é lançado no estoque e marcado "Atendido" (exceto nas lojas em que
+ *   "Atendido" vale como postagem, onde fica "Em aberto"); respeita o limite de chamadas do Bling
+ *   (pausas e novas tentativas no 429); usa uma marca "processing" no pedido para não enviar o mesmo pedido duas vezes.
+ * ATENÇÃO: esta função não confere quem está chamando; qualquer chamada com um tenant_id age sobre os pedidos dessa empresa.
+ */
 // Bling Sync Orders - v2.2 (with sync logging)
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -5,16 +17,22 @@ import { erpCanConfirmPostage } from "../_shared/postage-confirmation.ts";
 import { blingFetchWithRetry, chooseLogisticServiceAlias, delay, formatBlingPhone, getFrenetServiceCodeCandidate, inferFrenetCarrierName, isDuplicateNumeroError, isInsufficientStockError, isValidCPF, matchesLogisticService, normalizeFrenetServiceLabel, normalizeShippingText, normalizeUF, stripFrenetPrefix, validEmailOrEmpty, type BlingFetchResult } from "../_shared/bling-order-helpers.ts";
 import { blingAppCreds } from "../_shared/bling-app.ts";
 
+/** Cabeçalhos CORS para a função poder ser chamada pelo navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Endereço base da API v3 do Bling. */
 const BLING_API_URL = 'https://api.bling.com.br/Api/v3';
 
+/** Cria a marca temporária "processing:<id único>" que trava o pedido enquanto ele está sendo enviado. */
 const createProcessingStatus = () => `processing:${crypto.randomUUID()}`;
+/** Diz se o status do pedido é uma marca "processing" ativa (pedido em envio). */
 const isActiveProcessingStatus = (status?: string | null) => Boolean(status?.startsWith('processing:'));
 
+// ===== Seção: Registro de log e buscas no Bling =====
+/** Grava um registro na tabela bling_sync_logs (sucesso, erro ou pulado); falha ao gravar o log não interrompe nada. */
 /** Log a Bling sync operation to bling_sync_logs table */
 async function logBlingSync(
   supabase: any,
@@ -41,6 +59,7 @@ async function logBlingSync(
   }
 }
 
+/** Procura no Bling um pedido de venda pelo número; tenta primeiro na loja configurada e depois em geral. Devolve o ID ou null. */
 async function findExistingBlingSaleOrderIdByNumero(accessToken: string, numero: number | string, storeId?: number): Promise<number | null> {
   // Primeira busca: tentar com a loja específica se configurada
   if (storeId) {
@@ -98,6 +117,7 @@ async function findExistingBlingSaleOrderIdByNumero(accessToken: string, numero:
 }
 
 // Buscar produto existente no Bling pelo código
+/** Atualiza os dados fiscais (unidade e NCM) de um produto no Bling, mantendo nome e formato que ele já tinha. */
 /**
  * Update a Bling product's fiscal data (unidade, NCM) via PUT /produtos/{id}
  */
@@ -177,6 +197,7 @@ async function updateBlingProductFiscalData(
   }
 }
 
+/** Procura um produto no Bling pelo código (SKU) e devolve o ID dele, ou null se não achar. */
 async function findBlingProductByCode(accessToken: string, codigo: string): Promise<number | null> {
   try {
     const { response: res, text } = await blingFetchWithRetry(
@@ -206,6 +227,7 @@ async function findBlingProductByCode(accessToken: string, codigo: string): Prom
   }
 }
 
+/** Garante que exista no Bling o produto-serviço técnico "sem baixa de estoque" (cria se não existir) e devolve o ID. */
 async function ensureBlingNoStockServiceProduct(accessToken: string): Promise<number> {
   const serviceCode = 'ORDERZAP_SEM_ESTOQUE';
   const existingId = await findBlingProductByCode(accessToken, serviceCode);
@@ -256,6 +278,8 @@ async function ensureBlingNoStockServiceProduct(accessToken: string): Promise<nu
   throw new Error('Produto-serviço sem estoque criado no Bling, mas não foi possível obter o ID retornado.');
 }
 
+// ===== Seção: Token de acesso do Bling =====
+/** Renova o token do Bling com o refresh token e grava os novos tokens; devolve o novo token ou null se falhar. */
 async function refreshBlingToken(supabase: any, integration: any): Promise<string | null> {
   if (!integration.refresh_token || !blingAppCreds(integration)) {
     console.error('[bling-sync-orders] Missing credentials for token refresh');
@@ -305,6 +329,7 @@ async function refreshBlingToken(supabase: any, integration: any): Promise<strin
   }
 }
 
+/** Devolve um token utilizável: se faltar menos de 5 minutos para vencer, renova antes. */
 async function getValidAccessToken(supabase: any, integration: any): Promise<string | null> {
   if (integration.token_expires_at) {
     const expiresAt = new Date(integration.token_expires_at);
@@ -320,6 +345,8 @@ async function getValidAccessToken(supabase: any, integration: any): Promise<str
   return integration.access_token;
 }
 
+// ===== Seção: Contato (cliente) no Bling =====
+/** Atualiza nome, telefones, e-mail e endereço de um contato no Bling; no modo "forçado" espera mais e tenta mais vezes. */
 async function updateBlingContactAddress(
   contactId: number,
   accessToken: string,
@@ -341,6 +368,7 @@ async function updateBlingContactAddress(
   const force = opts.force === true;
   try {
     // Bling API V3 requires "geral" wrapper for address data
+    // Monta os dados do contato no formato do Bling (endereço dentro de "geral")
     const payload = {
       nome: addressData.nome,
       telefone: addressData.telefone || undefined,
@@ -361,6 +389,7 @@ async function updateBlingContactAddress(
 
     console.log(`[bling-sync-orders] Updating contact ${contactId} address (force=${force}):`, JSON.stringify(payload, null, 2));
 
+    // Faz o PUT com limite de tempo (8 s normal, 15 s forçado)
     // Forced mode = larger timeout (15s) and more retry attempts at the HTTP layer
     const timeoutMs = force ? 15000 : 8000;
     const ctrl = new AbortController();
@@ -450,6 +479,7 @@ async function updateBlingContactWithRetry(
   return { ok: second.ok, attempts: 2, forced: true };
 }
 
+/** Descobre o contato do cliente no Bling (salvo, por CPF, por telefone/nome) ou cria um novo; devolve o ID e salva no cliente. */
 async function getOrCreateBlingContactId(
   order: any, 
   customer: any, 
@@ -474,6 +504,7 @@ async function getOrCreateBlingContactId(
   // inteiro e o pedido nunca sobe. Só mandamos o e-mail quando ele é válido; sem e-mail o contato é criado normalmente.
   const customerEmail = validEmailOrEmpty(customer?.email);
 
+  // Dados de endereço usados nas atualizações do contato
   // Helper to build address data for updates
   const buildAddressData = () => ({
     nome: customerName,
@@ -586,6 +617,7 @@ async function getOrCreateBlingContactId(
     return foundContactId;
   }
 
+  // ===== Criação do contato no Bling (quando não achou nenhum) =====
   // 2) Create the contact with full data
   // Bling API V3 requires "geral" wrapper for address data
   const payload: any = {
@@ -641,6 +673,7 @@ async function getOrCreateBlingContactId(
       );
     }
     
+    // CPF já cadastrado em outro contato: tenta achar esse contato pelo nome que vem na mensagem de erro
     // Se o erro é CPF já cadastrado, tentar buscar o contato existente pelo nome no erro
     if (createText.includes('já está cadastrado no contato')) {
       console.log('[bling-sync-orders] CPF already registered, trying to find existing contact...');
@@ -673,6 +706,7 @@ async function getOrCreateBlingContactId(
               const contactName = (contact.nome || '').toUpperCase().trim();
               const searchName = existingName.toUpperCase().trim();
               
+              // ATENÇÃO: a comparação de nomes é bem solta (um nome contido no outro); pode escolher um contato errado com nome parecido.
               if (contactName === searchName || contactName.includes(searchName) || searchName.includes(contactName)) {
                 console.log(`[bling-sync-orders] Found matching contact: ${contact.id} - ${contact.nome}`);
                 
@@ -695,6 +729,7 @@ async function getOrCreateBlingContactId(
         }
       }
       
+      // Ainda não achou: tenta pesquisar pelo próprio CPF
       // Se não encontrou, tentar buscar pelo CPF diretamente
       if (customerCpf) {
         console.log(`[bling-sync-orders] Trying to search by CPF: ${customerCpf}`);
@@ -736,6 +771,7 @@ async function getOrCreateBlingContactId(
     throw new Error(`Bling API error creating contact: ${createRes.status} - ${createText}`);
   }
 
+  // Contato criado: lê o ID devolvido pelo Bling
   const created = JSON.parse(createText);
   const id = created?.data?.id ?? created?.id;
   let numericId: number | null = null;
@@ -759,10 +795,13 @@ async function getOrCreateBlingContactId(
   return numericId;
 }
 
+// ===== Seção: Envio do pedido ao Bling =====
+/** Resultado do envio: pedido criado agora ou que já existia no Bling (com o ID do pedido no Bling). */
 type SendOrderResult =
   | { kind: 'created'; blingOrderId: number; raw: any }
   | { kind: 'already_exists'; blingOrderId: number; raw: any };
 
+/** Opção de frete personalizada da loja, com a transportadora/serviço do Bling que ela representa. */
 // Interface for custom shipping option with carrier mapping
 interface CustomShippingOption {
   id: string;
@@ -773,12 +812,14 @@ interface CustomShippingOption {
   delivery_days: number;
 }
 
+/** Procura no Bling a logística Frenet e o serviço que corresponde ao frete escolhido; devolve apelido do serviço, transportadora e descrição (ou null). */
 async function resolveBlingFrenetShippingDetails(
   accessToken: string,
   serviceName: string,
   shippingServiceId: unknown,
   freteNome: string,
 ): Promise<{ servicoAlias: string; transportadorNome: string; logisticaDescricao: string } | null> {
+  // Junta os nomes/códigos possíveis do serviço para comparar com os cadastrados no Bling
   const normalizedService = normalizeFrenetServiceLabel(serviceName || freteNome);
   const serviceCode = getFrenetServiceCodeCandidate(shippingServiceId);
   const candidates = [
@@ -795,6 +836,7 @@ async function resolveBlingFrenetShippingDetails(
 
   if (candidateKeys.size === 0) return null;
 
+  // Lista as logísticas Frenet habilitadas no Bling e, se preciso, busca o detalhe de cada uma (com os serviços)
   try {
     const { response, text } = await blingFetchWithRetry(
       `${BLING_API_URL}/logisticas?tipoIntegracao=Frenet&situacao=H&limite=100`,
@@ -837,6 +879,7 @@ async function resolveBlingFrenetShippingDetails(
         }
       }
 
+      // Procura um serviço ativo que case com algum dos nomes/códigos do frete
       const services = Array.isArray(logisticDetail?.servicos) ? logisticDetail.servicos : [];
       for (const service of services) {
         if (service?.ativo === false) continue;
@@ -866,6 +909,11 @@ async function resolveBlingFrenetShippingDetails(
   }
 }
 
+/**
+ * Monta e envia UM pedido do Cartzy para o Bling (pedido de venda). Recebe o pedido, os itens, o cliente, o token e as
+ * configurações (fiscais, frete, formas de pagamento). resyncSuffix muda o número para reenvio; skipStock envia os itens como
+ * produto-serviço técnico para não baixar estoque. Devolve o ID do pedido no Bling (criado agora ou que já existia).
+ */
 async function sendOrderToBling(
   order: any, 
   cartItems: any[], 
@@ -901,10 +949,12 @@ async function sendOrderToBling(
   // Pedidos antigos não têm esse campo e seguem usando a integração ativa da empresa.
   if (order?.shipping_provider) activeShippingProvider = String(order.shipping_provider);
 
+  // Pedido sem itens não pode ser enviado
   if (!cartItems || cartItems.length === 0) {
     throw new Error('O pedido não possui itens para enviar ao Bling');
   }
 
+  // Garante o contato (cliente) no Bling
   const contactId = await getOrCreateBlingContactId(order, customer, accessToken, supabase, tenantId);
 
   // PRIORIDADE: dados do PEDIDO (order) sempre prevalecem sobre cadastro do customer.
@@ -919,6 +969,7 @@ async function sendOrderToBling(
   const customerState = normalizeUF(order.customer_state || customer?.state || '');
   const customerName = order.customer_name || customer?.name || 'Cliente';
 
+  // CFOP: um valor para cliente do mesmo estado da loja, outro para outro estado
   // Determinar CFOP com base no estado do cliente vs estado da loja
   let cfop: string | null = null;
   if (fiscalData?.store_state && customerState) {
@@ -927,6 +978,7 @@ async function sendOrderToBling(
     console.log(`[bling-sync-orders] CFOP: cliente=${customerState}, loja=${fiscalData.store_state}, mesmo estado=${isSameState}, cfop=${cfop}`);
   }
 
+  // ===== Montagem dos itens do pedido =====
   // Processar itens - buscar bling_product_id quando necessário
   // Cache local para evitar enviar códigos duplicados no mesmo pedido
   const productCodesSeen = new Map<string, { hasBlindId: boolean; blingProductId?: number }>();
@@ -980,6 +1032,7 @@ async function sendOrderToBling(
       }
     }
 
+    // Monta a referência do produto no item: por ID do Bling quando existe, senão por código e descrição
     // Se o produto tem bling_product_id (original ou encontrado), referenciar por ID
     if (blingProductId) {
       itemData.produto = { id: blingProductId };
@@ -1036,6 +1089,7 @@ async function sendOrderToBling(
       }
     }
 
+    // Dados fiscais do item (NCM, CFOP, origem, ICMS, PIS/COFINS)
     // Adicionar dados fiscais ao item se configurados (pular quando skipStock para minimizar validações)
     if (!skipStock) {
       if (fiscalData?.default_ncm) {
@@ -1069,6 +1123,7 @@ async function sendOrderToBling(
     processedItems.push(itemData);
   }
 
+  // ATENÇÃO: ao juntar itens com o mesmo produto do Bling, fica o preço do primeiro; no modo sem estoque todos os itens usam o mesmo produto técnico e viram uma linha só.
   // CONSOLIDAR itens duplicados (mesmo produto.id no Bling) somando quantidades
   const consolidatedItems: any[] = [];
   const blingIdMap = new Map<number, number>(); // blingProductId -> index in consolidatedItems
@@ -1085,6 +1140,7 @@ async function sendOrderToBling(
     }
   }
 
+  // ===== Montagem do pedido (cabeçalho, situação e tributos) =====
   // Bling v3: situacao do pedido (0=Em aberto, 6=Em andamento, 9=Atendido, 12=Cancelado)
   // numeroLoja é o número visível para busca no painel
   // loja vincula o pedido a um canal de venda específico
@@ -1131,6 +1187,7 @@ async function sendOrderToBling(
     console.log('[bling-sync-orders] skipStock: OMITINDO situação e tributos para evitar baixa de estoque');
   }
 
+  // ===== Frete: valor e nome lidos do texto de observação do pedido =====
   // Extrair valor do frete da observação (formato: "Frete: R$ XX,XX" ou "frete de R$ XX,XX")
   let freteValor = 0;
   let freteNome = '';
@@ -1173,6 +1230,7 @@ async function sendOrderToBling(
   // "Frete: PAC R$ 30,41 (6 dias úteis)"
   
   // Primeiro padrão: [FRETE] Nome - Serviço | R$ XX,XX | Prazo: X dias
+  // Formato atual (linha que começa com a marca de frete entre colchetes)
   const freteNovoFormatoMatch = observacao.match(/\[FRETE\]\s*([^|]+?)\s*\|\s*R\$\s*([\d.,]+)/i);
   if (freteNovoFormatoMatch) {
     freteNome = freteNovoFormatoMatch[1].trim();
@@ -1217,6 +1275,7 @@ async function sendOrderToBling(
     }
   }
   
+  // Limpa o nome do frete para o Bling (sem prazo, sem separadores nas pontas, sem nome da integração, máx. 50 letras)
   // Limpar nome do frete - remover caracteres extras como "|", "-" no início/fim, prazos, etc.
   if (freteNome) {
     // Remover prazos entre parênteses
@@ -1231,6 +1290,7 @@ async function sendOrderToBling(
     }
   }
   
+  // ===== Frete: integração de logística e serviço no Bling =====
   // Identificar qual integração de logística usar
   // PRIORIDADE 1: Verificar se o frete é uma opção customizada com carrier_service_name mapeado
   // PRIORIDADE 2: Usar a integração de frete ativa do tenant
@@ -1302,6 +1362,7 @@ async function sendOrderToBling(
     }
   }
 
+  // Frete pela Frenet tem tratamento especial no Bling
   const isFrenetShipping = activeShippingProvider === 'frenet';
 
   // Ajuste específico da Frenet: no Bling, `transporte.contato.nome` é o transportador,
@@ -1335,6 +1396,7 @@ async function sendOrderToBling(
   
   console.log('[bling-sync-orders] Frete extraído:', { freteNome, freteValor, logisticaIntegracao, servicoFrete, transportadorFrete, activeShippingProvider, customShippingMatch: customShippingMatch?.name || null });
 
+  // ===== Frete: bloco de transporte do pedido =====
   // Adicionar dados de transporte/entrega se tiver endereço
   if (customerCep && customerStreet) {
     blingOrder.transporte = {
@@ -1415,6 +1477,7 @@ async function sendOrderToBling(
     console.log('[bling-sync-orders] Adicionando apenas valor de frete:', freteValor);
   }
 
+  // ===== Pagamento: parcelas com a forma de pagamento configurada no Bling =====
   // Adicionar parcelas/pagamento se o pedido tem info de pagamento e IDs configurados
   if (order.payment_method && blingPaymentIds) {
     const methodMap: Record<string, number | null | undefined> = {
@@ -1432,6 +1495,7 @@ async function sendOrderToBling(
       const totalAmount = Number(order.total_amount) || 0;
       const parcelas: any[] = [];
       
+      // ATENÇÃO: cada parcela é o total dividido e arredondado; a soma das parcelas pode diferir do total em alguns centavos.
       for (let i = 0; i < installments; i++) {
         parcelas.push({
           dataVencimento: brDate(order.created_at),
@@ -1456,6 +1520,7 @@ async function sendOrderToBling(
     }
   }
 
+  // Loja (canal de venda) do Bling à qual o pedido fica ligado
   // Vincular à loja Cartzy sempre que configurado.
   // Mesmo em skipStock (usa item "serviço" sem estoque), o pedido precisa aparecer na loja correta.
   if (storeId) {
@@ -1463,6 +1528,7 @@ async function sendOrderToBling(
     console.log(`[bling-sync-orders] Vinculando pedido à loja ID: ${storeId} (skipStock=${skipStock})`);
   }
 
+  // ===== Envio do pedido ao Bling e tratamento da resposta =====
   console.log('[bling-sync-orders] Sending order to Bling:', JSON.stringify(blingOrder, null, 2));
 
   const { response, text: responseText } = await blingFetchWithRetry(
@@ -1485,6 +1551,7 @@ async function sendOrderToBling(
   const trimmedText = (responseText || '').trim();
   const looksLikeJson = trimmedText.startsWith('{') || trimmedText.startsWith('[');
 
+  // Resposta de erro (ou que não é JSON): tenta entender o motivo e dar uma mensagem clara
   if (!response.ok || !looksLikeJson) {
     if (responseText.includes('insufficient_scope')) {
       throw new Error(
@@ -1499,6 +1566,7 @@ async function sendOrderToBling(
       );
     }
 
+    // ATENÇÃO: o pedido é enviado com número no formato OZ-id (às vezes com sufixo), mas a busca do pedido já existente usa só o id do pedido.
     // Se já existir no Bling, buscamos o ID e marcamos como sincronizado no nosso lado.
     if (response.status === 400 && isDuplicateNumeroError(responseText)) {
       const existingId = await findExistingBlingSaleOrderIdByNumero(accessToken, order.id, storeId);
@@ -1518,6 +1586,7 @@ async function sendOrderToBling(
       }
     }
 
+    // Recusado por falta de estoque: reenvia o mesmo pedido no modo sem baixa de estoque
     if (response.status === 400 && !skipStock && isInsufficientStockError(responseText)) {
       console.log('[bling-sync-orders] Bling recusou por estoque insuficiente. Reenviando automaticamente em modo SEM BAIXA DE ESTOQUE.');
       return await sendOrderToBling(
@@ -1540,6 +1609,7 @@ async function sendOrderToBling(
     throw new Error(`Bling API error: ${response.status} - ${responseText}`);
   }
 
+  // Sucesso: lê o ID do pedido criado e, se houve baixa de estoque, lança o estoque e marca como Atendido
   let parsed: any;
   try {
     parsed = JSON.parse(responseText);
@@ -1573,6 +1643,7 @@ async function finalizeAsAttended(accessToken: string, supabase: any, tenantId: 
       .eq('tenant_id', tenantId)
       .maybeSingle();
 
+    // Lança o estoque do pedido no depósito escolhido (ou no padrão do Bling se não houver)
     const headers = { 'Content-Type': 'application/json', 'enable-jwt': '1', 'Authorization': `Bearer ${accessToken}` };
     // P-05: sem linha em integration_bling, usa o depósito padrão do Bling (mesmo caminho de "depósito não escolhido")
     const dep = Number(cfg?.bling_deposit_id) || 0;
@@ -1593,6 +1664,7 @@ async function finalizeAsAttended(accessToken: string, supabase: any, tenantId: 
         );
     console.log(`[bling-sync-orders] situacao ${blingOrderId}: ${sit.response.status} ${sit.text?.slice(0, 300)}`);
 
+    // Registra o resultado (estoque e situação) no log de sincronização
     await supabase.from('bling_sync_logs').insert({
       tenant_id: tenantId,
       action: 'mark_attended',
@@ -1617,6 +1689,7 @@ async function finalizeAsAttended(accessToken: string, supabase: any, tenantId: 
   }
 }
 
+/** Lista pedidos de venda do Bling (uma página); lança erro se o Bling recusar. */
 async function fetchOrdersFromBling(accessToken: string, page = 1, limit = 100): Promise<any> {
   const { response, text } = await blingFetchWithRetry(
     `${BLING_API_URL}/pedidos/vendas?pagina=${page}&limite=${limit}`,
@@ -1638,16 +1711,19 @@ async function fetchOrdersFromBling(accessToken: string, page = 1, limit = 100):
 // Data (AAAA-MM-DD) no horário de Brasília: pedido feito à noite (após 21h) não pode cair no dia seguinte no Bling.
 const brDate = (d: string | number | Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date(d));
 
+// ===== Seção: Ponto de entrada HTTP =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Cliente do banco com a chave de serviço
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
+    // Lê a ação e os parâmetros do corpo (pedido, lista de pedidos, período, pular estoque)
     const body = await req.json();
     const { action, tenant_id, order_id, order_ids, start_date, end_date, skip_stock } = body;
 
@@ -1656,10 +1732,12 @@ serve(async (req) => {
     console.log(`[bling-sync-orders] Date range: ${start_date} to ${end_date}`);
     console.log(`[bling-sync-orders] skip_stock recebido: ${skip_stock}`);
 
+    // ===== Seção: Ação sync_tracking sem empresa (modo cron, todas as empresas) =====
     // sync_tracking can run without tenant_id (iterates all tenants)
     if (action === 'sync_tracking' && !tenant_id) {
       console.log('[bling-sync-orders] SYNC_TRACKING for ALL tenants (cron mode)');
       
+      // Busca todas as integrações Bling ativas com token
       // Fetch all active Bling integrations
       const { data: allIntegrations, error: allIntError } = await supabase
         .from('integration_bling')
@@ -1688,6 +1766,7 @@ serve(async (req) => {
             continue;
           }
           
+          // Pedidos pagos já enviados ao Bling que ainda não têm código de rastreio (até 100, mais recentes primeiro)
           // Buscar pedidos com bling_order_id mas sem tracking
           const { data: ordersToSync, error: ordersErr } = await supabase
             .from('orders')
@@ -1713,6 +1792,7 @@ serve(async (req) => {
             try {
               await delay(350);
               
+              // Lê o pedido no Bling (pausa de 350 ms antes) e procura o código de rastreio nos volumes
               const { response: detailRes, text: detailText } = await blingFetchWithRetry(
                 `${BLING_API_URL}/pedidos/vendas/${order.bling_order_id}`,
                 {
@@ -1740,6 +1820,7 @@ serve(async (req) => {
                 }
               }
               
+              // Achou rastreio novo: grava no pedido (e marca postado quando o Atendido do Bling vale como postagem)
               if (trackingCode && trackingCode !== order.melhor_envio_tracking_code) {
                 console.log(`[bling-sync-orders] Found tracking for order ${order.id}: ${trackingCode}`);
                 
@@ -1781,6 +1862,7 @@ serve(async (req) => {
       
       console.log(`[bling-sync-orders] SYNC_TRACKING completed for ${allResults.length} tenants`);
       
+      // Devolve o resumo de todas as empresas processadas
       return new Response(
         JSON.stringify({ 
           success: true, 
@@ -1792,6 +1874,7 @@ serve(async (req) => {
       );
     }
 
+    // Daqui para baixo todas as ações precisam de tenant_id
     if (!tenant_id) {
       return new Response(
         JSON.stringify({ error: 'tenant_id is required' }),
@@ -1799,6 +1882,7 @@ serve(async (req) => {
       );
     }
 
+    // Carrega a integração Bling da empresa e confere: existe, está ativa e com envio de pedidos ligado
     const { data: integration, error: integrationError } = await supabase
       .from('integration_bling')
       .select('*')
@@ -1827,6 +1911,7 @@ serve(async (req) => {
       );
     }
 
+    // Garante um token válido (renova se estiver para vencer)
     const accessToken = await getValidAccessToken(supabase, integration);
     if (!accessToken) {
       return new Response(
@@ -1837,7 +1922,9 @@ serve(async (req) => {
 
     let result;
 
+    // ===== Seção: Ações por empresa =====
     switch (action) {
+      // ----- Ação send_order: envia UM pedido ao Bling -----
       case 'send_order': {
         if (!order_id) {
           return new Response(
@@ -1846,6 +1933,7 @@ serve(async (req) => {
           );
         }
 
+        // Busca o pedido da empresa
         const { data: order, error: orderError } = await supabase
           .from('orders')
           .select('*')
@@ -1883,6 +1971,7 @@ serve(async (req) => {
           break;
         }
 
+        // Trava: grava a marca "processing" só se ninguém mudou o status desde a leitura (evita envio em dobro)
         // Marcar como "processing" IMEDIATAMENTE para evitar envios paralelos
         const processingStatus = createProcessingStatus();
         let lockQuery = supabase
@@ -1910,6 +1999,7 @@ serve(async (req) => {
           break;
         }
 
+        // Itens do carrinho com código, nome e vínculo do Bling atualizados a partir do produto
         let cartItems: any[] = [];
         if (order.cart_id) {
           // Buscar cart_items com JOIN em products para pegar código atualizado e bling_product_id
@@ -1929,6 +2019,7 @@ serve(async (req) => {
           }
         }
 
+        // Cliente achado pelo telefone (igual ou terminando com os mesmos 9 dígitos)
         // Buscar dados do cliente pelo telefone
         const normalizedPhone = (order.customer_phone || '').replace(/\D/g, '');
         let customer = null;
@@ -1945,6 +2036,7 @@ serve(async (req) => {
 
         console.log('[bling-sync-orders] Customer found:', customer ? customer.name : 'NOT FOUND');
 
+        // Configurações de frete e loja usadas para montar o transporte do pedido
         // Buscar integração de frete ativa do tenant para definir a logística
         const { data: shippingIntegration } = await supabase
           .from('shipping_integrations')
@@ -1970,6 +2062,7 @@ serve(async (req) => {
         // Usar loja configurada no banco (se houver)
         const blingStoreId = integration.bling_store_id || null;
         
+        // Dados fiscais e formas de pagamento configurados na integração
         // Extrair dados fiscais da integração
         const fiscalData = {
           store_state: integration.store_state || null,
@@ -1993,6 +2086,7 @@ serve(async (req) => {
           other: integration.bling_payment_id_other || null,
         };
         
+        // Envia ao Bling e grava o ID do pedido no Bling como sincronizado
         const blingResult = await sendOrderToBling(order, cartItems, customer, accessToken, supabase, tenant_id, blingStoreId, fiscalData, activeShippingProvider, customShippingOptions, blingPaymentIds, undefined, skip_stock === true);
 
         // Persistir o ID do pedido no Bling e marcar como synced
@@ -2019,6 +2113,7 @@ serve(async (req) => {
         break;
       }
 
+      // ----- Ação force_resync_order: reenvia o pedido criando um NOVO pedido no Bling -----
       case 'force_resync_order': {
         // Limpa bling_order_id e força reenvio — cria novo pedido no Bling
         if (!order_id) {
@@ -2045,6 +2140,7 @@ serve(async (req) => {
         const oldBlingOrderId = forceOrder.bling_order_id;
         console.log(`[bling-sync-orders] force_resync_order: clearing old bling_order_id ${oldBlingOrderId} for order ${order_id}`);
 
+        // Apaga o vínculo antigo para permitir o reenvio
         // Limpar ID antigo do Bling para permitir reenvio
         await supabase
           .from('orders')
@@ -2052,6 +2148,7 @@ serve(async (req) => {
           .eq('id', order_id)
           .eq('tenant_id', tenant_id);
 
+        // Carrega itens, cliente, frete, dados fiscais e formas de pagamento (mesma lógica do send_order)
         // Buscar cart_items
         let forceCartItems: any[] = [];
         if (forceOrder.cart_id) {
@@ -2117,6 +2214,7 @@ serve(async (req) => {
           other: integration.bling_payment_id_other || null,
         };
 
+        // Número com sufixo único e, por padrão, sem baixa de estoque (só baixa se skip_stock vier explicitamente falso)
         // Gerar sufixo único para evitar erro "idêntica à última venda" do Bling
         const resyncSuffix = `R${Date.now().toString(36).slice(-4).toUpperCase()}`;
         // No reenvio forçado, o padrão é NÃO vincular produto/estoque.
@@ -2131,6 +2229,7 @@ serve(async (req) => {
           resyncSuffix, forceSkipStock
         );
 
+        // Grava o novo ID do Bling e registra no log
         // Salvar novo bling_order_id
         await supabase
           .from('orders')
@@ -2150,11 +2249,13 @@ serve(async (req) => {
         break;
       }
 
+      // ----- Ação fetch_orders: lista a primeira página de pedidos do Bling -----
       case 'fetch_orders': {
         result = await fetchOrdersFromBling(accessToken);
         break;
       }
 
+      // ----- Ação sync_all: envia em lote os pedidos pagos ainda não enviados (até 50) -----
       case 'sync_all': {
         // Recuperar locks antigos do formato legado que podiam ficar presos em "processing" após timeout/interrupção.
         await supabase
@@ -2164,6 +2265,7 @@ serve(async (req) => {
           .is('bling_order_id', null)
           .eq('bling_sync_status', 'processing');
 
+        // Pedidos pagos sem vínculo com o Bling, com status vazio ou de erro, filtrados pelo período (se informado)
         // Buscar pedidos pagos que ainda não foram sincronizados e não estão sendo processados
         let ordersQuery = supabase
           .from('orders')
@@ -2194,6 +2296,7 @@ serve(async (req) => {
           throw new Error(`Failed to fetch orders: ${ordersError.message}`);
         }
 
+        // Frete ativo e opções de frete personalizadas são lidos uma vez só, antes do laço
         // Buscar integração de frete ativa do tenant UMA VEZ antes do loop
         const { data: shippingIntegrationBulk } = await supabase
           .from('shipping_integrations')
@@ -2216,6 +2319,7 @@ serve(async (req) => {
         const customShippingOptionsBulk: CustomShippingOption[] = customShippingOptionsDataBulk || [];
         console.log('[bling-sync-orders] Bulk sync - Custom shipping options loaded:', customShippingOptionsBulk.length);
 
+        // Envia um pedido por vez, com pausa de 400 ms entre eles (limite de chamadas do Bling)
         const results: any[] = [];
         for (let i = 0; i < (orders || []).length; i++) {
           const order = orders![i];
@@ -2226,6 +2330,7 @@ serve(async (req) => {
           }
 
           try {
+            // Trava o pedido com a marca "processing" antes de enviar
             // TRAVA DE CONCORRÊNCIA: Marcar como processing antes de enviar
             const processingStatus = createProcessingStatus();
             let lockQuery = supabase
@@ -2249,6 +2354,7 @@ serve(async (req) => {
               continue;
             }
 
+            // Itens do carrinho com código, nome e vínculo do Bling atualizados
             let cartItems: any[] = [];
             if (order.cart_id) {
               // Buscar cart_items com JOIN em products para pegar código atualizado e bling_product_id
@@ -2266,6 +2372,7 @@ serve(async (req) => {
               }));
             }
 
+            // Pedido sem itens: marca como pulado e segue
             // Skip orders without items
             if (cartItems.length === 0) {
               console.log(`[bling-sync-orders] Skipping order ${order.id}: no items`);
@@ -2274,6 +2381,7 @@ serve(async (req) => {
               continue;
             }
 
+            // Cliente achado pelo telefone
             // Buscar dados do cliente pelo telefone
             const normalizedPhone = (order.customer_phone || '').replace(/\D/g, '');
             let customer = null;
@@ -2290,6 +2398,7 @@ serve(async (req) => {
 
             console.log(`[bling-sync-orders] Order ${order.id} - Customer found:`, customer ? customer.name : 'NOT FOUND');
 
+            // Loja, dados fiscais e formas de pagamento da integração
             // Usar loja configurada no banco (se houver)
             const blingStoreId = integration.bling_store_id || null;
             
@@ -2316,6 +2425,7 @@ serve(async (req) => {
               other: integration.bling_payment_id_other || null,
             };
             
+            // Envia ao Bling e grava como sincronizado
             const blingResult = await sendOrderToBling(order, cartItems, customer, accessToken, supabase, tenant_id, blingStoreId, fiscalData, activeShippingProviderBulk, customShippingOptionsBulk, blingPaymentIdsBulk, undefined, skip_stock === true);
 
             await supabase
@@ -2333,6 +2443,7 @@ serve(async (req) => {
               bling_order_id: blingResult.blingOrderId,
               status: blingResult.kind,
             });
+          // Erro: troca a trava por "error" (o pedido volta a ser elegível) e registra no log
           } catch (error: any) {
             console.error(`[bling-sync-orders] Error syncing order ${order.id}:`, error);
             // Liberar o lock em caso de erro
@@ -2347,6 +2458,7 @@ serve(async (req) => {
           .update({ last_sync_at: new Date().toISOString() })
           .eq('tenant_id', tenant_id);
 
+        // Resumo do lote: enviados, com falha e pulados
         result = {
           synced: results.filter(r => r.success && !r.skipped).length,
           failed: results.filter(r => !r.success).length,
@@ -2356,10 +2468,12 @@ serve(async (req) => {
         break;
       }
 
+      // ----- Ação test_payload: não faz nada (devolve resultado vazio) -----
       case 'test_payload': {
         break;
       }
 
+      // ----- Ação sync_tracking para uma empresa: traz o código de rastreio do Bling para os pedidos -----
       case 'sync_tracking': {
         // Buscar códigos de rastreio do Bling e atualizar pedidos locais
         // Este fluxo é usado quando a integração de frete é via Correios (direto no Bling)
@@ -2383,6 +2497,7 @@ serve(async (req) => {
         // Se for Correios, buscar TODOS os pedidos com bling_order_id sem rastreio local
         // (mesmo que melhor_envio_tracking_code tenha sido preenchido manualmente incorretamente)
         // Se for Melhor Envio, só busca os que não têm tracking ainda
+        // Pedidos pagos já enviados ao Bling (até 100, mais recentes primeiro), filtrados conforme o frete ativo
         let ordersQuery = supabase
           .from('orders')
           .select('id, bling_order_id, customer_phone, customer_name, tenant_id, melhor_envio_tracking_code, melhor_envio_shipment_id')
@@ -2422,6 +2537,7 @@ serve(async (req) => {
         const trackingResults: any[] = [];
         let syncedCount = 0;
         
+        // Para cada pedido: lê o pedido no Bling (pausa de 350 ms) e pega o primeiro código de rastreio dos volumes
         for (const order of ordersToSync) {
           try {
             // Rate limiting
@@ -2462,6 +2578,7 @@ serve(async (req) => {
               }
             }
             
+            // Achou rastreio: se igual ao salvo, só registra; se novo ou diferente, grava no pedido
             if (trackingCode) {
               // Verificar se o código é diferente do que já está no banco
               const existingTracking = order.melhor_envio_tracking_code;
@@ -2534,6 +2651,7 @@ serve(async (req) => {
           }
         }
         
+        // Resumo da sincronização de rastreios
         result = {
           message: `Sincronização de rastreios concluída`,
           synced: syncedCount,
@@ -2543,6 +2661,7 @@ serve(async (req) => {
         break;
       }
 
+      // ATENÇÃO: este segundo bloco de test_payload nunca roda, porque a mesma ação já aparece antes (código morto).
       case 'test_payload': {
         // Ação de teste: gera o payload que seria enviado ao Bling sem criar o pedido
         // Útil para verificar se os dados do cliente estão sendo carregados corretamente
@@ -2696,6 +2815,7 @@ serve(async (req) => {
         break;
       }
 
+      // Ação desconhecida
       default:
         return new Response(
           JSON.stringify({ error: `Unknown action: ${action}` }),
@@ -2703,6 +2823,7 @@ serve(async (req) => {
         );
     }
 
+    // ===== Seção: Resposta de sucesso e tratamento de erro geral =====
     console.log('[bling-sync-orders] Success:', JSON.stringify(result));
 
     return new Response(
@@ -2713,6 +2834,7 @@ serve(async (req) => {
   } catch (error: any) {
     console.error('[bling-sync-orders] Error:', error);
 
+    // ATENÇÃO: o corpo da requisição já foi lido no início; ler de novo uma cópia costuma falhar, e aí a trava do pedido não é liberada.
     // Tentar liberar o lock do pedido em caso de erro no send_order
     try {
       const body = await req.clone().json().catch(() => ({}));

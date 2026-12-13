@@ -1,3 +1,9 @@
+/**
+ * IndicateDialog — botão + janela "Indicar empresa" do painel da afiliada da plataforma.
+ * Quem usa: src/pages/afiliados/Painel.tsx.
+ * Chama a Edge Function `affiliate-booking` (ação "indicate"), que grava o lead e, se marcado,
+ * manda o link de agendamento da afiliada para a empresa pelo WhatsApp da Cartzy.
+ */
 import { useState } from 'react';
 import { Loader2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
@@ -9,6 +15,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
+// Formulário vazio (usado para começar e para limpar depois de salvar).
 const EMPTY = { nome: '', empresa: '', whatsapp: '', instagram: '', observacao: '' };
 
 /** Painel do afiliado: indicar empresa (lead origem "afiliado") e, opcionalmente, mandar o link de agendamento. */
@@ -19,6 +26,7 @@ export function IndicateDialog({ disabled, onDone }: { disabled?: boolean; onDon
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** Envia a indicação ao servidor e mostra o resultado (inclusive se o WhatsApp não saiu). */
   const submit = async () => {
     setError(null); setSaving(true);
     try {
@@ -31,9 +39,11 @@ export function IndicateDialog({ disabled, onDone }: { disabled?: boolean; onDon
 
   return (
     <>
+      {/* Botão que abre a janela (desligado enquanto a afiliada não for aprovada) */}
       <Button size="sm" disabled={disabled} title={disabled ? 'Disponível após a aprovação' : ''} onClick={() => setOpen(true)}>
         <UserPlus className="h-4 w-4 mr-1" />Indicar empresa
       </Button>
+      {/* Janela com o formulário da indicação */}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>Indicar empresa</DialogTitle></DialogHeader>

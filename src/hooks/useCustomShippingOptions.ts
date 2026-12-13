@@ -1,7 +1,16 @@
+/**
+ * Fretes personalizados da loja (tabela `custom_shipping_options`): retirada, motoboy, frete fixo etc.
+ * - fetchCustomShippingOptions(): a função realmente usada — pelo checkout público (pages/pedidos/PublicCheckout.tsx)
+ *   e pela Loja da Live (lib/live-shop.ts). Filtra por cobertura (nacional, estados, cidade, capital, interior, faixa de CEP)
+ *   e aplica a regra de frete grátis por pedido mínimo.
+ * - useCustomShippingOptions(): versão em hook, que só lista as opções ativas (sem filtros de cobertura nem de pedido mínimo).
+ * Os fretes personalizados valem em todos os checkouts da loja (o parâmetro `channel` é ignorado).
+ */
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { cepInRanges } from '@/lib/cep-ranges';
 
+/** Uma opção de frete no formato que o checkout mostra (preços em texto com 2 casas, ex.: "9.90"). */
 export interface CustomShippingOption {
   id: string;
   name: string;
@@ -11,6 +20,7 @@ export interface CustomShippingOption {
   custom_price: string;
 }
 
+// ATENÇÃO: este hook não é usado por nenhuma tela hoje (só a função fetchCustomShippingOptions abaixo é usada).
 /**
  * Hook para buscar opções de frete customizadas de um tenant
  */
@@ -19,6 +29,7 @@ export function useCustomShippingOptions(tenantId: string | null) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** Busca as opções ativas da loja e converte para o formato do checkout. */
   const fetchCustomOptions = useCallback(async () => {
     if (!tenantId) {
       setCustomOptions([]);
@@ -45,6 +56,7 @@ export function useCustomShippingOptions(tenantId: string | null) {
       }
 
       if (data && data.length > 0) {
+        // delivery_days = 0 é tratado como retirada; sem descrição, monta o prazo a partir dos dias de postagem
         const options: CustomShippingOption[] = data.map((opt: any, index: number) => ({
           id: `custom_${opt.id}`,
           name: opt.name,
@@ -87,6 +99,7 @@ export function useCustomShippingOptions(tenantId: string | null) {
   };
 }
 
+// ===== Seção: Filtro por cobertura geográfica =====
 /**
  * Filtra opções de frete customizadas com base na cobertura geográfica
  */
@@ -95,6 +108,7 @@ function filterByGeographicCoverage(options: any[], customerState?: string, cust
   const byCep = (opt: any) => cepInRanges(customerCep, opt.coverage_cep_ranges);
   if (!customerState) return options.filter((opt: any) => (opt.coverage_type === 'cep' ? byCep(opt) : true)); // Sem estado, retorna as demais (será refiltrado depois)
 
+  // Capitais por estado (MT inclui Várzea Grande), usadas nas coberturas "capital" e "interior"
   const CAPITAIS: Record<string, string[]> = {
     AC: ['Rio Branco'], AL: ['Maceió'], AM: ['Manaus'], AP: ['Macapá'],
     BA: ['Salvador'], CE: ['Fortaleza'], DF: ['Brasília'], ES: ['Vitória'],
@@ -105,6 +119,7 @@ function filterByGeographicCoverage(options: any[], customerState?: string, cust
     SC: ['Florianópolis'], SE: ['Aracaju'], SP: ['São Paulo'], TO: ['Palmas']
   };
 
+  // Compara cidades sem acento e sem maiúsculas
   return options.filter((opt: any) => {
     const coverageType = opt.coverage_type || 'national';
 
@@ -148,6 +163,7 @@ function filterByGeographicCoverage(options: any[], customerState?: string, cust
   });
 }
 
+// ===== Seção: Busca usada pelos checkouts =====
 /**
  * Função standalone para buscar opções de frete customizadas (para uso fora de componentes React)
  * Aceita estado e cidade do cliente para filtrar por cobertura geográfica,
@@ -163,6 +179,7 @@ export async function fetchCustomShippingOptions(
 ): Promise<CustomShippingOption[]> {
   if (!tenantId) return [];
 
+  // 1) Busca as opções ativas da loja
   try {
     // Fretes personalizados são únicos para a loja: aparecem no checkout normal e na Loja da Live.
     void channel;
@@ -201,6 +218,7 @@ export async function fetchCustomShippingOptions(
 
       console.log(`📦 Frete customizado: ${data.length} total, ${filtered.length} após filtros (estado: ${customerState}, cidade: ${customerCity}, total: ${cartTotal})`);
 
+      // 2) Converte para o formato do checkout, zerando o preço quando o pedido atingiu o mínimo do frete grátis
       return filtered.map((opt: any) => {
         const price = freeAbove(opt) ? 0 : parseFloat(opt.price);
         return {
@@ -225,6 +243,7 @@ export async function fetchCustomShippingOptions(
   }
 }
 
+// ATENÇÃO: DEFAULT_SHIPPING_OPTION não é usado em nenhum lugar do src (código sem uso).
 /**
  * Opção padrão de frete (retirada grátis) quando não há opções customizadas
  */

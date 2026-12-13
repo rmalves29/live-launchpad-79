@@ -1,5 +1,11 @@
 // Roda a cada minuto: alerta o aprovador 5 min antes e manda o link ao lead no horário da reunião.
 // Idempotente: cada envio é "reservado" com update condicional antes de mandar.
+//
+// affiliate-meeting-reminders — Edge Function chamada pelo agendamento (cron) a cada minuto.
+// Faz: (1) alerta ao aprovador 5 min antes da reunião; (1b) aviso ao cliente da agenda da Manuela;
+//   (2) link do Meet ao lead na hora; (3) envia as mensagens pendentes da fila de boas-vindas (tenant_welcome_jobs).
+// Tabelas: app_settings (telefone do aprovador), platform_affiliate_leads, platform_affiliates, tenant_welcome_jobs.
+// Envio: função zapi-send-message (número da plataforma, com reserva pelo número do Jarvis) e WhatsApp da Manuela.
 // deno-lint-ignore-file no-explicit-any
 import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -11,8 +17,10 @@ const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Cliente Supabase com chave de serviço. */
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 
+/** Envia WhatsApp pela função zapi-send-message usando o número de uma loja. Devolve null se deu certo, ou o erro. */
 async function sendVia(tenantId: string, phone: string | null, message: string) {
   const digits = String(phone || "").replace(/\D/g, "");
   if (digits.length < 10) return "telefone inválido";
@@ -34,6 +42,7 @@ Deno.serve(async (req) => {
   const iso = (ms: number) => new Date(ms).toISOString();
   let alerts = 0, links = 0;
   try {
+    // Número de quem aprova/atende as reuniões (configuração geral do app)
     const { data: appr } = await sb.from("app_settings").select("onboarding_approver_phone").limit(1).maybeSingle();
     const approver = String(appr?.onboarding_approver_phone || "").replace(/\D/g, "");
 
@@ -43,6 +52,7 @@ Deno.serve(async (req) => {
       .or("status.eq.reuniao_agendada,meeting_type.eq.onboarding").is("alert_sent_at", null)
       .gt("meeting_at", iso(now)).lte("meeting_at", iso(now + 5 * 60e3))
       .select("id, nome, empresa, whatsapp, instagram, meeting_at, meeting_link, affiliate_id");
+    // ATENÇÃO: sem número do aprovador o laço para, mas os alertas já foram marcados como enviados (não serão reenviados).
     for (const l of soon || []) {
       if (!approver) { console.warn("[reminders] sem número aprovador"); break; }
       let afName = "";

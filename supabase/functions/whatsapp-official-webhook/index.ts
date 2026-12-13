@@ -1,6 +1,14 @@
+/**
+ * Edge function "whatsapp-official-webhook" — recebe os avisos da Meta (API oficial do WhatsApp).
+ * Quem chama: a própria Meta (pública, sem login). GET = verificação do webhook (confere o token de verificação
+ * gravado na integração). POST = mensagens recebidas (grava como "incoming") e status de entrega das enviadas.
+ * Tabelas: integration_whatsapp_official (acha a loja pelo id do número), whatsapp_messages.
+ * ATENÇÃO: o POST não confere a assinatura da Meta; qualquer um que souber o id do número pode gravar mensagens falsas.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -9,6 +17,7 @@ const corsHeaders = {
 // Esta função é PÚBLICA — Meta chama sem JWT.
 // Configure verify_jwt = false em supabase/config.toml
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -36,6 +45,7 @@ serve(async (req) => {
   }
 
   // POST: eventos
+  // ===== Seção: POST — eventos de mensagens e status =====
   try {
     const body = await req.json();
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);

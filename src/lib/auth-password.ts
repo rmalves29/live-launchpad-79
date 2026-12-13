@@ -1,6 +1,15 @@
+/**
+ * Arquivo: auth-password.ts
+ * Login com e-mail e senha "resistente" a falha de rede, usado pelas telas de login (pages/Auth.tsx e outras).
+ * Ordem: (1) confere o limite de tentativas na Edge Function login-rate-limit; (2) tenta o login normal do Supabase;
+ * (3) se der erro de REDE, tenta por XMLHttpRequest (escapa do proxy do preview do Lovable) e (4) por fetch direto.
+ * Depois registra falha (senha errada) ou sucesso no login-rate-limit, para bloquear quem erra demais.
+ * Também exporta as funções que dizem se um erro é de senha errada ou de conexão.
+ */
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 
+/** Formato simples de erro de login (mensagem + código HTTP). */
 type AuthLikeError = {
   message: string;
   name?: string;
@@ -8,6 +17,7 @@ type AuthLikeError = {
   statusCode?: number;
 };
 
+/** Resultado do login no mesmo formato do Supabase: { data: { user, session }, error }. */
 type ResilientSignInResult = {
   data: {
     user: User | null;
@@ -16,17 +26,20 @@ type ResilientSignInResult = {
   error: AuthLikeError | null;
 };
 
+// Endereço e chave pública (anon) do Supabase, usados nas tentativas diretas sem o SDK
 const SUPABASE_URL = "https://hxtbsieodbtzgcvvkeqx.supabase.co";
 
 const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh4dGJzaWVvZGJ0emdjdnZrZXF4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTUyMTkzMDMsImV4cCI6MjA3MDc5NTMwM30.iUYXhv6t2amvUSFsQQZm_jU-ofWD5BGNkj1X0XgCpn4";
 
+// Chaves do localStorage onde o Supabase guarda a sessão (limpas antes das tentativas alternativas)
 const SUPABASE_PROJECT_REF = new URL(SUPABASE_URL).hostname.split(".")[0];
 const AUTH_STORAGE_KEYS = [
   `sb-${SUPABASE_PROJECT_REF}-auth-token`,
   "supabase.auth.token",
 ];
 
+/** Tira a mensagem de qualquer tipo de erro. */
 function getErrorMessage(error: unknown) {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -37,6 +50,7 @@ function getErrorMessage(error: unknown) {
   return "Erro desconhecido de autenticação";
 }
 
+/** Tira o código HTTP (status/statusCode) do erro, se houver. */
 function getErrorStatus(error: unknown) {
   if (!error || typeof error !== "object") return undefined;
 
@@ -47,6 +61,7 @@ function getErrorStatus(error: unknown) {
   return typeof maybeStatus === "number" ? maybeStatus : undefined;
 }
 
+/** Converte qualquer erro no formato AuthLikeError. */
 function toAuthLikeError(error: unknown, fallbackStatus?: number): AuthLikeError {
   return {
     message: getErrorMessage(error),
@@ -56,6 +71,10 @@ function toAuthLikeError(error: unknown, fallbackStatus?: number): AuthLikeError
   };
 }
 
+/**
+ * Diz se o erro é de e-mail/senha errados.
+ * ATENÇÃO: qualquer erro com status 400 também conta como senha errada (e soma uma falha no limite de tentativas).
+ */
 export function isInvalidCredentialsError(error: unknown) {
   const message = getErrorMessage(error).toLowerCase();
   const status = getErrorStatus(error);
@@ -68,6 +87,7 @@ export function isInvalidCredentialsError(error: unknown) {
   );
 }
 
+/** Pergunta ao login-rate-limit se este e-mail está bloqueado por excesso de erros. Se falhar, libera. */
 async function checkRateLimit(email: string): Promise<{ blocked: boolean; retryAfterSeconds?: number }> {
   try {
     const { data, error } = await supabase.functions.invoke("login-rate-limit", {
@@ -80,6 +100,7 @@ async function checkRateLimit(email: string): Promise<{ blocked: boolean; retryA
   }
 }
 
+/** Registra uma tentativa com senha errada no login-rate-limit. */
 async function recordLoginFailure(email: string): Promise<void> {
   try {
     await supabase.functions.invoke("login-rate-limit", { body: { action: "record_failure", email } });
@@ -88,6 +109,7 @@ async function recordLoginFailure(email: string): Promise<void> {
   }
 }
 
+/** Registra login com sucesso no login-rate-limit (zera as falhas). */
 async function recordLoginSuccess(email: string): Promise<void> {
   try {
     await supabase.functions.invoke("login-rate-limit", { body: { action: "record_success", email } });
@@ -96,6 +118,7 @@ async function recordLoginSuccess(email: string): Promise<void> {
   }
 }
 
+/** Erro de "muitas tentativas" (status 429) com quantos minutos esperar (15 se não souber). */
 function rateLimitedError(retryAfterSeconds?: number): AuthLikeError {
   const minutes = retryAfterSeconds ? Math.ceil(retryAfterSeconds / 60) : 15;
   return {
@@ -105,6 +128,7 @@ function rateLimitedError(retryAfterSeconds?: number): AuthLikeError {
   };
 }
 
+/** Diz se o erro é de conexão (sem internet, bloqueio do navegador, falha de fetch). */
 export function isNetworkAuthError(error: unknown) {
   const message = getErrorMessage(error).toLowerCase();
 
@@ -118,6 +142,7 @@ export function isNetworkAuthError(error: unknown) {
   );
 }
 
+/** Apaga a sessão salva no navegador. */
 function clearLocalAuthArtifacts() {
   AUTH_STORAGE_KEYS.forEach((key) => {
     try {
@@ -158,6 +183,7 @@ function xhrPost(url: string, body: string, headers: Record<string, string>): Pr
   });
 }
 
+/** Login direto na API de autenticação do Supabase via XMLHttpRequest; se der certo, grava a sessão no cliente. */
 async function signInWithXHR(email: string, password: string): Promise<ResilientSignInResult> {
   try {
     console.info("[auth] Tentando login via XMLHttpRequest (bypass do proxy)");
@@ -180,6 +206,7 @@ async function signInWithXHR(email: string, password: string): Promise<Resilient
       // ignore parse errors
     }
 
+    // Erro da API (ex.: senha errada): devolve a mensagem que veio
     if (response.status >= 400) {
       const errorMessage =
         payload?.msg ||
@@ -198,6 +225,7 @@ async function signInWithXHR(email: string, password: string): Promise<Resilient
       };
     }
 
+    // Resposta sem tokens: erro
     if (!payload?.access_token || !payload?.refresh_token) {
       return {
         data: { user: null, session: null },
@@ -229,6 +257,7 @@ async function signInWithXHR(email: string, password: string): Promise<Resilient
   }
 }
 
+/** Mesmo login direto, mas com fetch (último recurso). */
 async function signInWithDirectFetch(email: string, password: string): Promise<ResilientSignInResult> {
   try {
     const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
@@ -293,6 +322,10 @@ async function signInWithDirectFetch(email: string, password: string): Promise<R
   }
 }
 
+/**
+ * Login com senha usado pelas telas. Respeita o bloqueio por excesso de tentativas e
+ * registra falha/sucesso. Devolve { data: { user, session }, error }.
+ */
 export async function signInWithPasswordResilient(
   email: string,
   password: string,
@@ -315,6 +348,7 @@ export async function signInWithPasswordResilient(
   return result;
 }
 
+/** Tenta o login em até 3 jeitos; só passa para o próximo quando o erro é de rede. */
 async function attemptSignInWithFallbacks(
   email: string,
   password: string,

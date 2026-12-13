@@ -4,7 +4,13 @@
  * importar produtos e sincronizar estoque
  */
 
+// Quem usa: src/components/TenantIntegrationsPage.tsx (aba Integrações > Bagy).
+// Banco: tabela integration_bagy (token, ativo, exportar pedidos, abater estoque, última sincronização).
+// Edge Function: "bagy-sync" com actions 'test_connection', 'sync_stock' e 'export_pending_orders'.
+// Mostra também ErpStockHealthPanel (saúde do estoque do ERP) e BagyProductsImportPanel (importar produtos)
+// quando a integração está ativa e tem token.
 import { useState } from 'react';
+// ATENÇÃO: o ícone "Download" (importado mais abaixo) não é usado neste arquivo.
 import { Eye, EyeOff } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -32,10 +38,12 @@ import {
 import BagyProductsImportPanel from './BagyProductsImportPanel';
 import ErpStockHealthPanel from './ErpStockHealthPanel';
 
+/** Props: id da loja. */
 interface BagyIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela integration_bagy. */
 interface BagyIntegrationData {
   id: string;
   tenant_id: string;
@@ -48,8 +56,13 @@ interface BagyIntegrationData {
   updated_at: string;
 }
 
+/** Endereço do projeto Supabase (fixo no código) usado para chamar a função bagy-sync. */
 const SUPABASE_URL = 'https://hxtbsieodbtzgcvvkeqx.supabase.co';
 
+/**
+ * Chama a Edge Function bagy-sync com o login do usuário (Bearer) e a ação pedida.
+ * Devolve a resposta; se ela não vier com success: true, lança erro com a mensagem do servidor.
+ */
 async function callBagySync(tenantId: string, action: string) {
   const session = await supabase.auth.getSession();
   const response = await fetch(`${SUPABASE_URL}/functions/v1/bagy-sync`, {
@@ -65,6 +78,7 @@ async function callBagySync(tenantId: string, action: string) {
   return data;
 }
 
+/** Tela da Bagy: token, testar conexão, módulos (exportar pedidos/abater estoque), ações manuais e painéis extras. */
 export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
   const queryClient = useQueryClient();
   const [accessToken, setAccessToken] = useState('');
@@ -72,6 +86,8 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
   const [syncOrdersOut, setSyncOrdersOut] = useState(true);
   const [syncStock, setSyncStock] = useState(true);
 
+    // ===== Seção: Carregar a configuração =====
+    // Lê a configuração salva e já preenche o formulário (token e chaves)
   const { data: integration, isLoading } = useQuery({
     queryKey: ['bagy-integration', tenantId],
     queryFn: async () => {
@@ -91,6 +107,8 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
     enabled: !!tenantId,
   });
 
+    // ===== Seção: Ações (salvar, testar, ativar, sincronizar estoque, exportar pedidos) =====
+    /** Salva token e módulos: atualiza a linha existente ou cria uma nova. */
   const saveMutation = useMutation({
     mutationFn: async () => {
       const payload = {
@@ -124,12 +142,14 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
     },
   });
 
+    /** Testa a conexão com a Bagy pelo servidor (usa o token já salvo, não o que está digitado e ainda não foi salvo). */
   const testMutation = useMutation({
     mutationFn: () => callBagySync(tenantId, 'test_connection'),
     onSuccess: (data) => toast.success(data.message || 'Conexão estabelecida!'),
     onError: (error) => toast.error(error.message || 'Erro ao testar conexão'),
   });
 
+    /** Liga/desliga a integração (só se já existe configuração salva). */
   const toggleActiveMutation = useMutation({
     mutationFn: async (newActive: boolean) => {
       if (!integration?.id) return;
@@ -147,6 +167,7 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
     onError: () => toast.error('Erro ao alterar status'),
   });
 
+    /** Botão "Sincronizar Estoque": pede ao servidor para sincronizar o estoque com a Bagy. */
   const syncStockMutation = useMutation({
     mutationFn: () => callBagySync(tenantId, 'sync_stock'),
     onSuccess: (data) => {
@@ -156,6 +177,7 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
     onError: (error) => toast.error(error.message || 'Erro ao sincronizar estoque'),
   });
 
+    /** Botão manual (quando a exportação automática está desligada): envia os pedidos pagos pendentes para a Bagy. */
   const exportOrdersMutation = useMutation({
     mutationFn: () => callBagySync(tenantId, 'export_pending_orders'),
     onSuccess: (data) => {
@@ -173,6 +195,7 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
     );
   }
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -387,6 +410,7 @@ export default function BagyIntegration({ tenantId }: BagyIntegrationProps) {
         </CardContent>
       </Card>
 
+            {/* Painéis extras só com a integração ativa e com token: saúde do estoque e importação de produtos */}
       {integration?.is_active && integration?.access_token && <ErpStockHealthPanel tenantId={tenantId} erp="bagy" />}
       {integration?.is_active && integration?.access_token && <BagyProductsImportPanel tenantId={tenantId} />}
     </div>

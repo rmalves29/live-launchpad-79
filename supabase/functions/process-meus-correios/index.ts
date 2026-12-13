@@ -1,11 +1,22 @@
+/**
+ * process-meus-correios — gera a pré-postagem (etiqueta e código de rastreio) nos Correios pelo serviço MeusCorreios
+ * para uma lista de pedidos da loja, e avisa a cliente no WhatsApp (Z-API) com o rastreio.
+ * Quem chama: a tela de etiquetas/envios, com { tenant_id, order_ids, service_overrides? (pedido -> código do serviço) }.
+ * Tabelas: shipping_integrations (provider meuscorreios: token em token_type, cartão de postagem em refresh_token,
+ * remetente em scope e dicionário de serviços em webhook_secret), tenants (dados do remetente), orders (grava o rastreio),
+ * integration_whatsapp (Z-API). Pula pedido que já tem rastreio; peso e medidas do pacote são fixos.
+ * ATENÇÃO: a função não confere se quem chama é usuário da loja; usa a chave service role com o tenant_id recebido.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+/** Endereço da API de pré-postagem do MeusCorreios. */
 const MEUSCORREIOS_API_URL = "https://meuscorreios.app/rest/apimccriprepos";
 
 // Default service codes dictionary (contract codes)
@@ -92,6 +103,7 @@ function sanitizeServiceCode(code: string, serviceCodes: Record<string, string>)
   return code;
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -194,6 +206,7 @@ serve(async (req: Request) => {
       .eq("is_active", true)
       .maybeSingle();
 
+    // ===== Seção: Pré-postagem de cada pedido =====
     const results: any[] = [];
 
     // 5. Process each order
@@ -223,6 +236,7 @@ serve(async (req: Request) => {
       }
 
       // Helper to build payload
+      /** Monta o corpo da pré-postagem do pedido para o código de serviço informado (pacote fixo de 500 g). */
       const buildPayload = (serviceCode: string) => ({
         parmIn: {
           Token: tokenMeusCorreios,
@@ -255,6 +269,7 @@ serve(async (req: Request) => {
       });
 
       // Helper to call API and parse response
+      /** Chama o MeusCorreios e interpreta a resposta: sucesso com rastreio/PDF/lote, ou o erro (marcando se é erro de serviço). */
       const callApi = async (serviceCode: string): Promise<{ success: boolean; trackingCode?: string; labelPdf?: string; lote?: string; erroItem?: string; isServiceError?: boolean }> => {
         const response = await fetch(MEUSCORREIOS_API_URL, {
           method: "POST",
@@ -317,6 +332,7 @@ serve(async (req: Request) => {
           }
         }
 
+        // Falhou: devolve o motivo (código de serviço inválido para o cartão ou outro erro)
         if (!apiResult.success) {
           const isServiceError = apiResult.isServiceError || false;
           results.push({
@@ -342,6 +358,7 @@ serve(async (req: Request) => {
 
         console.log(`✅ [MeusCorreios] #${order.id} → ${trackingCode}`);
 
+        // Sucesso: grava o rastreio no pedido (ainda não conta como postado)
         await supabase.from("orders").update({
           melhor_envio_tracking_code: trackingCode,
           tracking_updated_at: new Date().toISOString(),
@@ -390,6 +407,7 @@ serve(async (req: Request) => {
       if (i < orders.length - 1) await new Promise(r => setTimeout(r, 500));
     }
 
+    // ===== Seção: Resumo =====
     const successCount = results.filter(r => r.status === "success").length;
     const errorCount = results.filter(r => r.status === "error").length;
     const skippedCount = results.filter(r => r.status === "skipped").length;

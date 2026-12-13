@@ -1,7 +1,9 @@
 // Funções puras do envio de pedidos ao Bling (saídas do bling-sync-orders na etapa 3 para poderem ser testadas).
 // Nada aqui acessa o banco: só formata, valida e chama a API do Bling com nova tentativa.
+// Quem usa: bling-sync-orders (envio de pedidos do Cartzy para o Bling).
 // deno-lint-ignore-file no-explicit-any
 
+// ===== Seção: Espera, estado (UF) e chamada ao Bling com nova tentativa =====
 // Helper to delay between requests (Bling limit: 3 req/second)
 export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -16,6 +18,7 @@ export const UF_MAP: Record<string, string> = {
   'sao paulo': 'SP', 'sergipe': 'SE', 'tocantins': 'TO',
 };
 
+/** Devolve a sigla do estado (2 letras) a partir da sigla ou do nome, com ou sem acento. */
 export function normalizeUF(state: string | null | undefined): string {
   if (!state) return '';
   const trimmed = state.trim();
@@ -24,6 +27,7 @@ export function normalizeUF(state: string | null | undefined): string {
   return UF_MAP[key] || trimmed.toUpperCase().slice(0, 2);
 }
 
+/** Resposta do Bling já lida como texto. */
 export type BlingFetchResult = {
   response: Response;
   text: string;
@@ -33,6 +37,7 @@ export type BlingFetchResult = {
  * Bling has a strict rate limit (commonly 3 req/sec) and may return 429.
  * This helper retries with exponential backoff (and honors Retry-After when present).
  */
+// Em resumo: tenta até 5 vezes quando o Bling responde 429, 502 ou 503, esperando cada vez mais (ou o tempo que o Bling pedir).
 export async function blingFetchWithRetry(
   url: string,
   options: RequestInit,
@@ -79,6 +84,7 @@ export async function blingFetchWithRetry(
   return { response: lastResponse, text: lastText };
 }
 
+// ===== Seção: Validações de dados do cliente e erros do Bling =====
 /**
  * Validate CPF using checksum algorithm
  */
@@ -111,6 +117,7 @@ export function isValidCPF(cpf: string): boolean {
   return true;
 }
 
+/** O Bling recusou porque o número do pedido de venda já existe (erro 36)? */
 export function isDuplicateNumeroError(payloadText: string): boolean {
   // Bling validation error: code 36 -> duplicate "numero" for sales order
   return (
@@ -120,6 +127,7 @@ export function isDuplicateNumeroError(payloadText: string): boolean {
   );
 }
 
+/** O Bling recusou por saldo de estoque insuficiente (erro 67 ou a mensagem equivalente)? */
 export function isInsufficientStockError(payloadText: string): boolean {
   // Bling validation error: code 67 -> stock integration blocked by insufficient balance
   return (
@@ -129,6 +137,7 @@ export function isInsufficientStockError(payloadText: string): boolean {
   );
 }
 
+// ATENÇÃO: o comentário logo abaixo (sobre atualizar endereço de contato) ficou solto; não há essa função neste arquivo.
 /**
  * Update an existing Bling contact's address data.
  * When `force=true`, uses a longer timeout and skips any short-circuit logic
@@ -154,6 +163,8 @@ export function formatBlingPhone(raw: string | null | undefined): string {
   return ''; // inválido: melhor omitir do que quebrar a validação do Bling
 }
 
+// ===== Seção: Frete (Frenet, Correios e serviço logístico do Bling) =====
+/** Deixa o texto do frete comparável: sem acento, minúsculo, só letras/números separados por espaço. */
 export function normalizeShippingText(value: string | null | undefined): string {
   return String(value || '')
     .normalize('NFD')
@@ -163,12 +174,15 @@ export function normalizeShippingText(value: string | null | undefined): string 
     .trim();
 }
 
+/** Tira o prefixo "Frenet - " do nome do serviço. */
 export function stripFrenetPrefix(value: string | null | undefined): string {
   return String(value || '')
     .replace(/^\s*Frenet\s*[-–]\s*/i, '')
     .trim();
 }
 
+/** Converte o nome do serviço Frenet em SEDEX, PAC ou Mini Envios (ou devolve o nome limpo). */
+// ATENÇÃO: "PAC Mini" cai na regra de PAC antes de chegar na regra de Mini Envios.
 export function normalizeFrenetServiceLabel(value: string | null | undefined): string {
   const service = stripFrenetPrefix(value)
     .replace(/^\s*Correios\s*[-–]\s*/i, '')
@@ -183,6 +197,7 @@ export function normalizeFrenetServiceLabel(value: string | null | undefined): s
   return service || '';
 }
 
+/** Descobre a transportadora pelo nome do frete/serviço; se não reconhecer, devolve "Transportadora Frenet". */
 export function inferFrenetCarrierName(freteNome: string, servicoFrete: string): string {
   const normalized = normalizeShippingText(`${freteNome} ${servicoFrete}`);
   const carrierMap: Array<[RegExp, string]> = [
@@ -206,6 +221,7 @@ export function inferFrenetCarrierName(freteNome: string, servicoFrete: string):
   return 'Transportadora Frenet';
 }
 
+/** Código do serviço Frenet como candidato: número curto ganha zeros à esquerda até 5 dígitos. */
 export function getFrenetServiceCodeCandidate(shippingServiceId: unknown): string {
   if (shippingServiceId === null || shippingServiceId === undefined || shippingServiceId === '') return '';
   const raw = String(shippingServiceId).trim();
@@ -213,6 +229,7 @@ export function getFrenetServiceCodeCandidate(shippingServiceId: unknown): strin
   return /^\d+$/.test(raw) && raw.length < 5 ? raw.padStart(5, '0') : raw;
 }
 
+/** Lista os campos de um serviço logístico do Bling usados para comparar (descrição, código, id e apelidos). */
 export function getLogisticServiceMatchFields(service: any): string[] {
   const aliases = Array.isArray(service?.aliases) ? service.aliases : [];
   return [
@@ -225,6 +242,7 @@ export function getLogisticServiceMatchFields(service: any): string[] {
     .filter(Boolean);
 }
 
+/** Diz se o serviço logístico do Bling bate com algum dos nomes procurados (igual ou um contido no outro). */
 export function matchesLogisticService(service: any, candidateKeys: Set<string>): boolean {
   const fields = getLogisticServiceMatchFields(service).map(normalizeShippingText).filter(Boolean);
   return fields.some((field) => {
@@ -236,6 +254,7 @@ export function matchesLogisticService(service: any, candidateKeys: Set<string>)
   });
 }
 
+/** Escolhe o apelido do serviço que bate com o procurado; senão o primeiro apelido, o código ou a descrição. */
 export function chooseLogisticServiceAlias(service: any, candidateKeys: Set<string>): string {
   const aliases = Array.isArray(service?.aliases)
     ? service.aliases.map((alias: unknown) => String(alias || '').trim()).filter(Boolean)

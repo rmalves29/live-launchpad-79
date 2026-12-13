@@ -1,3 +1,11 @@
+/**
+ * Integração de frete SuperFrete (tela de Integrações da loja).
+ * - Edita token da API SuperFrete, CEP de origem e modo Sandbox; liga/desliga a integração.
+ * - Escolhe quais serviços (PAC, SEDEX, Mini Envios, Jadlog) aparecem no checkout (ShippingServiceSelector).
+ * - Banco: tabela `shipping_integrations` com provider = 'superfrete' (coluna enabled_services em JSON).
+ * - API externa: ViaCEP, só para validar o CEP de origem.
+ * Regra mostrada na tela: a loja pode ter até 2 integrações de frete ativas ao mesmo tempo.
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -11,6 +19,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Loader2, AlertCircle, Package, Truck } from 'lucide-react';
 import ShippingServiceSelector from '@/components/integrations/ShippingServiceSelector';
 
+/** Serviços do SuperFrete que a loja pode exibir no checkout. */
 const SUPERFRETE_SERVICES = [
   { key: 'PAC', name: 'PAC', description: 'Correios PAC – econômico' },
   { key: 'SEDEX', name: 'SEDEX', description: 'Correios SEDEX – rápido' },
@@ -18,8 +27,10 @@ const SUPERFRETE_SERVICES = [
   { key: 'Jadlog .Package', name: 'Jadlog .Package', description: 'Jadlog – econômico' },
 ];
 
+/** Propriedades: id da loja. */
 interface Props { tenantId: string; }
 
+/** Linha da tabela `shipping_integrations` usada por esta tela. */
 interface IntegrationData {
   id: string;
   tenant_id: string | null;
@@ -31,7 +42,9 @@ interface IntegrationData {
   enabled_services?: string | null;
 }
 
+/** Card de configuração do SuperFrete. */
 export default function SuperFreteIntegration({ tenantId }: Props) {
+  // ===== Seção: Estado da tela =====
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [formData, setFormData] = useState({ access_token: '', from_cep: '', sandbox: false });
@@ -39,6 +52,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
   const [enabledServices, setEnabledServices] = useState<Record<string, boolean>>({});
   const [savingServices, setSavingServices] = useState(false);
 
+  // ===== Seção: Leitura da integração =====
   const { data: integration, isLoading } = useQuery({
     queryKey: ['superfrete-integration', tenantId],
     queryFn: async () => {
@@ -54,6 +68,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
     enabled: !!tenantId,
   });
 
+  // Preenche o formulário e os serviços ligados quando a integração carrega
   useEffect(() => {
     if (integration) {
       setFormData({
@@ -72,6 +87,8 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
     }
   }, [integration]);
 
+  // ===== Seção: Salvar / ativar / desativar =====
+  // Salva (atualiza ou cria) a integração; ao salvar ela fica sempre ativa
   const saveMutation = useMutation({
     mutationFn: async () => {
       const dataToSave = {
@@ -96,6 +113,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
         if (error) throw error;
       }
     },
+    // Recarrega os dados de todas as integrações de frete (as telas mostram o status umas das outras)
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['superfrete-integration', tenantId] });
       queryClient.invalidateQueries({ queryKey: ['shipping-integration', tenantId] });
@@ -112,6 +130,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
     onError: (e: Error) => toast({ title: 'Erro ao salvar', description: e.message, variant: 'destructive' }),
   });
 
+  // Liga/desliga a integração existente
   const toggleActiveMutation = useMutation({
     mutationFn: async (active: boolean) => {
       if (!integration) return;
@@ -132,6 +151,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
     onError: (e: Error) => toast({ title: 'Erro', description: e.message, variant: 'destructive' }),
   });
 
+  /** Salva no banco quais serviços de frete aparecem no checkout. */
   const saveEnabledServices = async () => {
     setSavingServices(true);
     try {
@@ -149,6 +169,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
     }
   };
 
+  /** Valida o CEP de origem consultando o ViaCEP (só mostra aviso, não salva nada). */
   const searchCEP = async (cep: string) => {
     try {
       const cleanCep = cep.replace(/\D/g, '');
@@ -165,6 +186,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
     }
   };
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card><CardContent className="flex items-center justify-center py-8"><Loader2 className="h-8 w-8 animate-spin" /></CardContent></Card>
@@ -184,6 +206,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
               Configure o SuperFrete para calcular fretes e gerar etiquetas (PAC, SEDEX, Mini Envios, Jadlog)
             </CardDescription>
           </div>
+          {/* Chave liga/desliga (só com integração salva e fora da edição) */}
           {integration && !isEditing && (
             <div className="flex items-center gap-2">
               <span className="text-sm text-muted-foreground">{integration.is_active ? 'Ativo' : 'Inativo'}</span>
@@ -197,6 +220,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Visualização da integração salva ou formulário de edição */}
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>
@@ -207,6 +231,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
               </AlertDescription>
             </Alert>
 
+            {/* Resumo: ambiente, CEP e token mascarado */}
             <div className="grid gap-2 text-sm">
               <div><span className="font-medium">Ambiente:</span> {integration.sandbox ? 'Sandbox (Testes)' : 'Produção'}</div>
               <div><span className="font-medium">CEP de Origem:</span> {integration.from_cep || 'Não configurado'}</div>
@@ -217,6 +242,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
               <Button onClick={() => setIsEditing(true)}>Editar Configurações</Button>
             </div>
 
+            {/* Escolha dos serviços exibidos (só com integração ativa) */}
             {integration.is_active && (
               <div className="mt-4 space-y-3">
                 <ShippingServiceSelector
@@ -232,6 +258,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
           </div>
         ) : (
           <form onSubmit={(e) => { e.preventDefault(); saveMutation.mutate(); }} className="space-y-4">
+            {/* Token (o link muda conforme o modo Sandbox) */}
             <div className="space-y-2">
               <Label htmlFor="sf_token">API Token *</Label>
               <Input
@@ -251,6 +278,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
               </p>
             </div>
 
+            {/* CEP de origem + Validar */}
             <div className="space-y-2">
               <Label htmlFor="sf_cep">CEP de Origem *</Label>
               <div className="flex gap-2">
@@ -268,6 +296,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
               <p className="text-xs text-muted-foreground">CEP de onde os produtos serão despachados</p>
             </div>
 
+            {/* Modo Sandbox */}
             <div className="flex items-center space-x-2">
               <Switch
                 id="sf_sandbox"
@@ -284,6 +313,7 @@ export default function SuperFreteIntegration({ tenantId }: Props) {
               </AlertDescription>
             </Alert>
 
+            {/* Botões salvar / cancelar */}
             <div className="flex gap-2">
               <Button
                 type="submit"

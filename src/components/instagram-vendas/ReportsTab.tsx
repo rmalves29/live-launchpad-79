@@ -1,3 +1,13 @@
+/**
+ * ReportsTab — aba "Relatórios" do painel Vendas pelo Instagram.
+ *
+ * O que faz: lista as lives dos últimos 90 dias e os posts que vendem, cada um com comentários, pedidos,
+ * peças, clientes e faturado; ao clicar abre o resumo completo (LiveSummary) com exportação em CSV.
+ * Live encerrada usa o resumo fechado gravado no fim dela (instagram_live_reports), que não muda depois;
+ * as demais são calculadas na hora pelos comentários (summarize).
+ *
+ * Quem usa: painel src/pages/instagram/Index.tsx. Não busca nada no banco: usa os dados do useInstagramVendas.
+ */
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -7,10 +17,12 @@ import type { IgData } from './useInstagramVendas';
 import { day, downloadCsv, money, summarize, summaryCsvRows } from './data';
 import { LiveSummary } from './LiveSummary';
 
+/** Aba Relatórios. "open" guarda a live/post aberto em detalhe (null = lista). */
 export function ReportsTab({ data }: { data: IgData }) {
   const { lives, comments, productsByCode, posts, reports } = data;
   const [open, setOpen] = useState<{ kind: 'live' | 'post'; id: string } | null>(null);
 
+    // Uma linha por live com seu resumo
   const liveRows = useMemo(() => lives.map((l) => {
     // Live encerrada com resumo fechado: usa o resumo gravado (não muda se o preço mudar depois).
     const closed = !l.isNow ? reports.get(l.media_id) : undefined;
@@ -19,13 +31,16 @@ export function ReportsTab({ data }: { data: IgData }) {
     return { ...l, s: summarize(cs, productsByCode), closed: false };
   }), [lives, comments, productsByCode, reports]);
 
+    // Uma linha por post que vende, com o resumo dos comentários dele (fora de live)
   const postRows = useMemo(() => posts.map((p) => {
     const cs = comments.filter((c) => !c.is_live && c.media_id === p.media_id);
     return { post: p, s: summarize(cs, productsByCode) };
   }), [posts, comments, productsByCode]);
 
+    // Somatório de todas as lives (peças, faturado, pedidos) para os cartões do topo
   const totals = useMemo(() => liveRows.reduce((t, r) => ({ revenue: t.revenue + r.s.revenue, pieces: t.pieces + r.s.pieces, orders: t.orders + r.s.orders }), { revenue: 0, pieces: 0, orders: 0 }), [liveRows]);
 
+    // ===== Seção: Detalhe de uma live/post =====
   if (open) {
     const isLive = open.kind === 'live';
     const cs = comments.filter((c) => (isLive ? c.is_live && (c.media_id || 'sem-id') === open.id : !c.is_live && c.media_id === open.id));
@@ -49,6 +64,7 @@ export function ReportsTab({ data }: { data: IgData }) {
     );
   }
 
+    // ===== Seção: Lista (cartões do topo, tabela de lives e de posts) =====
   return (
     <div className="space-y-4">
       <div className="grid gap-3 md:grid-cols-3">

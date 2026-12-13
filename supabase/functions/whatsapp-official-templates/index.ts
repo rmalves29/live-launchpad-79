@@ -1,11 +1,20 @@
+/**
+ * Edge function "whatsapp-official-templates" — leva os modelos de mensagem da loja para a Meta (API oficial do WhatsApp)
+ * e traz de volta o status de aprovação. Quem chama: tela src/pages/whatsapp/Templates.tsx.
+ * Ações: submit_all_pending (envia modelos não enviados ou recusados), sync_status (atualiza status/categoria/idioma
+ * pelo nome do modelo), test_connection (lê nome e id da conta WhatsApp Business).
+ * Tabelas: integration_whatsapp_official (conta e token), whatsapp_templates. Sempre responde com status 200.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Versão da API Graph da Meta (pode mudar pelo segredo META_GRAPH_VERSION). */
 const GRAPH_VERSION = Deno.env.get("META_GRAPH_VERSION") || "v21.0";
 
 // Converte template interno ({nome}, {valor}) para formato Meta com {{1}}, {{2}}
@@ -20,6 +29,7 @@ function buildMetaTemplate(template: any) {
   return { components, variables };
 }
 
+/** Nome do modelo aceito pela Meta: título sem acento, só letras/números/sublinhado, + 8 letras do id da loja. */
 function templateNameFromTitle(title: string, type: string, tenantId: string): string {
   const base = (title || type || "tpl")
     .toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
@@ -28,6 +38,7 @@ function templateNameFromTitle(title: string, type: string, tenantId: string): s
   return `${base || "tpl"}_${suffix}`;
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -55,6 +66,7 @@ serve(async (req) => {
       });
     }
 
+    // ----- submit_all_pending: envia para aprovação os modelos não enviados ou recusados -----
     if (action === "submit_all_pending") {
       const { data: templates } = await supabase
         .from("whatsapp_templates")
@@ -96,6 +108,7 @@ serve(async (req) => {
       });
     }
 
+    // ----- sync_status: atualiza o status dos modelos pelo nome -----
     if (action === "sync_status") {
       const url = `https://graph.facebook.com/${GRAPH_VERSION}/${integ.waba_id}/message_templates?limit=200`;
       const resp = await fetch(url, { headers: { Authorization: `Bearer ${integ.access_token}` } });
@@ -119,6 +132,7 @@ serve(async (req) => {
       });
     }
 
+    // ----- test_connection: confere se o token acessa a conta WhatsApp Business -----
     if (action === "test_connection") {
       const url = `https://graph.facebook.com/${GRAPH_VERSION}/${integ.waba_id}?fields=name,id`;
       const resp = await fetch(url, { headers: { Authorization: `Bearer ${integ.access_token}` } });

@@ -1,11 +1,23 @@
+/**
+ * pagarme-webhook — recebe da Pagar.me os avisos de pagamento dos PEDIDOS das lojas (cobrança feita com a conta Pagar.me da própria loja).
+ * Quem chama: a Pagar.me, na URL de notificação com o tenant_id da loja na query string.
+ * O que faz: registra o aviso; se for pagamento confirmado, acha os pedidos pelo external_reference ("tenant:uuid;orders:1,2")
+ * ou, se não houver, pelo id do pedido/checkout da Pagar.me dentro do link de pagamento, e marca como pagos.
+ * Avisos de cancelamento/estorno são ignorados por política. Depois de pago, o gatilho do banco (process_paid_order)
+ * manda o WhatsApp e, se a loja usa Bling, esta função chama bling-sync-orders.
+ * Tabelas: webhook_logs, orders, integration_bling, audit_logs.
+ * ATENÇÃO: o aviso não é conferido (nem assinatura nem consulta na API da Pagar.me) antes de marcar pedidos como pagos.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-hub-signature",
 };
 
+// ===== Seção: Entrada do webhook =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -24,6 +36,7 @@ serve(async (req) => {
   const sb = createClient(supabaseUrl, serviceKey);
 
   try {
+    // Loja vem na query string da URL de notificação
     const url = new URL(req.url);
     const tenantId = url.searchParams.get("tenant_id");
     const body = await req.json();
@@ -42,6 +55,7 @@ serve(async (req) => {
     // Pagar.me envia webhooks em diferentes formatos dependendo do evento
     // Formato padrão: { id, type, data: { ... } }
     // Formato alternativo: { event, ... } ou diretamente os dados do charge/order
+    // Descobre o tipo do evento (os formatos da Pagar.me variam)
     const eventType = body.type || body.event || 
       (body.current_status === 'paid' ? 'charge.paid' : null) ||
       (body.status === 'paid' ? 'charge.paid' : null);
@@ -75,6 +89,7 @@ serve(async (req) => {
                            body.status === 'paid' ||
                            body.current_status === 'paid';
 
+    // ===== Seção: Pagamento confirmado =====
     if (isPaymentEvent) {
       console.log("[pagarme-webhook] Processing payment event:", eventType);
 
@@ -105,6 +120,7 @@ serve(async (req) => {
       console.log("[pagarme-webhook] Parsed tenant_id:", parsedTenantId);
       console.log("[pagarme-webhook] Parsed order_ids:", orderIds);
 
+      // Sem números de pedido no external_reference: procura pelo id da Pagar.me dentro do link de pagamento
       if (orderIds.length === 0) {
         console.log("[pagarme-webhook] No order IDs from external_reference, trying fallback by checkout code");
         
@@ -134,6 +150,8 @@ serve(async (req) => {
         
         if (foundOrders.length > 0) {
           console.log(`[pagarme-webhook] Found ${foundOrders.length} order(s) by payment_link fallback`);
+          // ATENÇÃO: a linha abaixo usa paymentMethod e pmInstallments, que só são declarados mais abaixo no mesmo bloco;
+          // se este caminho rodar, dá erro de "variável usada antes de ser criada" e cai no tratamento de erro (500).
           for (const order of foundOrders) {
             await markOrderAsPaid(sb, order.id, order.tenant_id || parsedTenantId, body.id || "unknown", paymentMethod, pmInstallments);
           }
@@ -185,6 +203,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Cancelamento/estorno (ignorado) =====
     // Processar eventos de cancelamento/estorno
     // NOTA: order.closed NÃO é cancelamento — significa que o checkout foi finalizado/concluído
     // charge.payment_failed e charge.underpaid também NÃO devem cancelar — são apenas tentativas falhas
@@ -229,6 +248,7 @@ serve(async (req) => {
   }
 });
 
+/** Extrai os números de pedido do trecho "orders:1,2,3" do external_reference. */
 function parseOrderIds(externalRef: string): number[] {
   // Format: "tenant:UUID;orders:1,2,3"
   const match = externalRef.match(/orders:([0-9,]+)/);
@@ -236,12 +256,17 @@ function parseOrderIds(externalRef: string): number[] {
   return match[1].split(",").map(Number).filter((n) => !isNaN(n) && n > 0);
 }
 
+/** Extrai o id da loja do trecho "tenant:uuid" do external_reference (ou null). */
 function parseTenantId(externalRef: string): string | null {
   // Format: "tenant:UUID;orders:1,2,3"
   const match = externalRef.match(/tenant:([a-f0-9-]+)/i);
   return match ? match[1] : null;
 }
 
+/**
+ * Marca um pedido como pago (forma de pagamento e parcelas), registra no webhook_logs e sincroniza com o Bling.
+ * Não faz nada se o pedido não existe ou já está pago. Erros ficam só no console.
+ */
 async function markOrderAsPaid(
   sb: ReturnType<typeof createClient>,
   orderId: number,
@@ -308,6 +333,10 @@ async function markOrderAsPaid(
   }
 }
 
+/**
+ * "Cancela" um pedido — na prática só grava alerta em audit_logs e webhook_logs, sem mudar o pedido.
+ * ATENÇÃO: esta função não é chamada em lugar nenhum do arquivo (código morto; a política atual ignora cancelamentos).
+ */
 async function markOrderAsCancelled(
   sb: ReturnType<typeof createClient>,
   orderId: number,
@@ -360,6 +389,7 @@ async function markOrderAsCancelled(
   }
 }
 
+/** Se a loja tem Bling ativo com sincronização de pedidos, chama bling-sync-orders para enviar o pedido pago. */
 async function syncOrderWithBling(
   sb: ReturnType<typeof createClient>,
   orderId: number,

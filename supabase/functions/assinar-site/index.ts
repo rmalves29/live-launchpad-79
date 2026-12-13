@@ -12,6 +12,8 @@
 //
 // API usada: POST /v3/paymentLinks (chargeType RECURRENT, subscriptionCycle MONTHLY, billingType CREDIT_CARD).
 // Não precisa de plano pré-criado. Segurança: preço, plano, papel e implantação são decididos aqui.
+// Quem chama: o site público (cartzy.com.br, página /assinar e /obrigado-assinatura).
+// Tabela: assinaturas_pendentes. Também: limite por IP (_shared/rate-limit.ts), evento InitiateCheckout na Meta (CAPI).
 
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { clientIp, enforceRateLimit, rateLimitOk } from "../_shared/rate-limit.ts";
@@ -20,20 +22,24 @@ import { enviarMeta, sha256 } from "../_shared/conversions.ts";
 import { asaas, asaasConfig, AsaasError } from "../_shared/asaas.ts";
 
 // ── Oferta: constantes do servidor ──
+/** Preço mensal (R$), valor cheio da implantação e se a promoção de implantação grátis está ligada (variável PROMO_IMPLANTACAO). */
 const PRECO_MENSAL = 499;
 const IMPLANTACAO_CHEIA = 600;
 const promoLigada = () => (Deno.env.get("PROMO_IMPLANTACAO") || "on").toLowerCase() === "on";
 
+/** Endereço do site, origens permitidas (CORS) e formato do token do cadastro (64 caracteres hexadecimais). */
 const SITE_URL = (Deno.env.get("SITE_URL") || "https://cartzy.com.br").replace(/\/$/, "");
 const ORIGENS = (Deno.env.get("ALLOWED_ORIGINS") || "https://cartzy.com.br,https://www.cartzy.com.br").split(",").map((s) => s.trim()).filter(Boolean);
 const TOKEN_RE = /^[a-f0-9]{64}$/;
 
+/** Erro "conhecido" com status HTTP, código e mensagem para mostrar à cliente. */
 class Erro extends Error {
   constructor(public status: number, public code: string, msg: string) {
     super(msg);
   }
 }
 
+/** Cabeçalhos CORS: só libera as origens permitidas (senão usa a primeira da lista). */
 function cors(origin: string | null) {
   return {
     "Access-Control-Allow-Origin": origin && ORIGENS.includes(origin) ? origin : ORIGENS[0],
@@ -43,6 +49,7 @@ function cors(origin: string | null) {
   };
 }
 
+/** Gera um token aleatório (64 caracteres hexadecimais) para o cadastro. */
 function novoToken() {
   const b = new Uint8Array(32);
   crypto.getRandomValues(b);
@@ -50,6 +57,7 @@ function novoToken() {
 }
 
 /* ── documento ── */
+/** Valida CPF (11 dígitos, não repetidos, dígitos verificadores corretos). */
 function cpfValido(c: string) {
   if (!/^\d{11}$/.test(c) || /^(\d)\1{10}$/.test(c)) return false;
   const dv = (n: number) => {
@@ -60,6 +68,7 @@ function cpfValido(c: string) {
   };
   return dv(9) === Number(c[9]) && dv(10) === Number(c[10]);
 }
+/** Valida CNPJ (14 dígitos, não repetidos, dígitos verificadores corretos). */
 function cnpjValido(c: string) {
   if (!/^\d{14}$/.test(c) || /^(\d)\1{13}$/.test(c)) return false;
   const calc = (n: number) => {
@@ -69,14 +78,17 @@ function cnpjValido(c: string) {
   };
   return calc(12) === Number(c[12]) && calc(13) === Number(c[13]);
 }
+/** Lê o documento e diz se é CPF ou CNPJ válido (ou null). */
 function documento(v: unknown): { doc: string; tipo: "CPF" | "CNPJ" } | null {
   const d = String(v ?? "").replace(/\D/g, "");
   if (d.length === 11 && cpfValido(d)) return { doc: d, tipo: "CPF" };
   if (d.length === 14 && cnpjValido(d)) return { doc: d, tipo: "CNPJ" };
   return null;
 }
+/** Formato aceito de e-mail. */
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,24}$/i;
 
+/** Busca o cadastro pendente pelo token (erro se o token for inválido ou não existir). */
 async function carregar(sb: SupabaseClient, token: unknown) {
   if (typeof token !== "string" || !TOKEN_RE.test(token)) throw new Erro(400, "token", "Cadastro não encontrado. Comece de novo.");
   const { data } = await sb.from("assinaturas_pendentes").select("*").eq("token", token).maybeSingle();
@@ -92,6 +104,7 @@ async function carregar(sb: SupabaseClient, token: unknown) {
  */
 // deno-lint-ignore no-explicit-any
 async function criarCheckout(sb: SupabaseClient, p: any): Promise<{ id: string; url: string }> {
+  // Data de fim do link de pagamento (amanhã): depois disso o link deixa de valer; a assinatura em si é mensal sem fim
   const cfg = await asaasConfig(sb);
   const amanha = new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
   const link = await asaas(cfg, "POST", "/paymentLinks", {
@@ -110,7 +123,9 @@ async function criarCheckout(sb: SupabaseClient, p: any): Promise<{ id: string; 
   return { id: link.id, url: link.url };
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
+  // Barreiras: só origens permitidas, só POST, corpo pequeno e limite de 60 chamadas por minuto por IP
   const origin = req.headers.get("origin");
   const headers = { ...cors(origin), "Content-Type": "application/json" };
   const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers });
@@ -135,9 +150,11 @@ Deno.serve(async (req) => {
 
   try {
     switch (body?.action) {
+      // Ação "iniciar": limite de 6 tentativas a cada 10 min por IP; campo escondido "website" preenchido = robô (finge sucesso)
       case "iniciar": {
         if (!(await rateLimitOk(sb, `assinar-iniciar:${ip}`, 6, 600))) throw new Erro(429, "limite", "Muitas tentativas. Espere uns minutos.");
         if (texto(body.website, 50)) return json({ token: novoToken(), event_id: `ic_${crypto.randomUUID()}`, checkout_url: `${SITE_URL}/` }); // honeypot
+        // Valida os dados de acesso
         const nome = texto(body.nome, 80);
         const email = texto(body.email, 254).toLowerCase();
         const whatsapp = normalizePhone(body.whatsapp);
@@ -150,6 +167,7 @@ Deno.serve(async (req) => {
         if (!doc) throw new Erro(400, "documento", "CPF ou CNPJ inválido.");
         if (body.aceite !== true) throw new Erro(400, "aceite", "Para continuar, aceite os Termos de Uso e a Política de Privacidade.");
 
+        // Grava o cadastro pendente (preço e implantação definidos aqui no servidor; IP guardado só como hash)
         const token = novoToken();
         const attr = attribution(body.attribution);
         const { data: p, error } = await sb
@@ -177,6 +195,7 @@ Deno.serve(async (req) => {
           throw new Erro(500, "db", "Não conseguimos salvar agora. Tente de novo.");
         }
 
+        // Cria o checkout no Asaas; se falhar, anota o motivo no cadastro
         let checkout;
         try {
           checkout = await criarCheckout(sb, p);
@@ -191,6 +210,7 @@ Deno.serve(async (req) => {
           .update({ status: "checkout", event_id: p.id, asaas_payment_link_id: checkout.id, checkout_url: checkout.url })
           .eq("id", p.id);
 
+        // Evento de conversão InitiateCheckout na Meta e devolve o endereço do checkout
         const eventId = `ic_${p.id}`;
         await enviarMeta({
           nome: "InitiateCheckout",
@@ -203,6 +223,7 @@ Deno.serve(async (req) => {
       }
 
       case "status": {
+        // Ação "status": andamento do cadastro (e-mail mascarado); cadastro não pago passa do prazo = "expired"
         const p = await carregar(sb, body.token);
         const expirado = ["pending", "checkout"].includes(p.status) && new Date(p.expires_at) < new Date();
         return json({

@@ -1,12 +1,20 @@
+/**
+ * push-subscribe — guarda (ou atualiza) a inscrição de notificação push do navegador de uma cliente da loja.
+ * Quem chama: as páginas públicas da loja quando a cliente aceita receber notificações (com endpoint e chaves do navegador,
+ * e opcionalmente nome, telefone e @ do Instagram). Limite: 30 chamadas por minuto (rate-limit).
+ * Tabelas: customers (tenta ligar a inscrição à cliente pelo telefone) e push_subscriptions (uma linha por endpoint).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
@@ -28,6 +36,7 @@ serve(async (req) => {
       if (cust) linkedCustomerId = (cust as any).id;
     }
 
+    // Grava a inscrição como ativa (se o endpoint já existe, atualiza)
     const row = {
       tenant_id, customer_id: linkedCustomerId, endpoint, p256dh, auth,
       user_agent: user_agent || null,

@@ -1,11 +1,23 @@
+/**
+ * instagram-auth-callback — volta do login do Instagram (OAuth) ao conectar a conta da loja.
+ *
+ * Quem chama: o Instagram, depois que a loja autoriza o app (o link de autorização é montado por instagram-oauth-url).
+ * O código da loja (tenant_id) vem no parâmetro "state".
+ * O que faz: troca o código por um token, tenta trocar pelo token longo (~60 dias), lê id, usuário e foto da conta,
+ * grava tudo em integration_instagram (uma linha por loja) e assina os webhooks de comentários de live, comentários
+ * e mensagens diretas. No fim, sempre redireciona para a tela /integracoes com sucesso ou erro na URL.
+ * ATENÇÃO: o "state" é o tenant_id puro, sem assinatura ou conferência; quem montar o link com o código de outra loja liga a sua conta do Instagram a ela.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// ===== Seção: Entrada da função (volta do OAuth) =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -17,6 +29,7 @@ serve(async (req) => {
   const error = url.searchParams.get('error');
   const errorReason = url.searchParams.get('error_reason');
 
+  // Endereço do app (para redirecionar de volta) e credenciais do app do Instagram
   const APP_URL = (Deno.env.get('PUBLIC_APP_URL') || 'https://live-launchpad-79.lovable.app').replace(/\/+$/, '');
   const FB_APP_ID = Deno.env.get('INSTAGRAM_APP_ID');
   const FB_APP_SECRET = Deno.env.get('INSTAGRAM_APP_SECRET');
@@ -24,6 +37,7 @@ serve(async (req) => {
 
   console.log('[Instagram Callback] Received request:', { code: code ? 'present' : 'missing', state, error, errorReason });
 
+  // Usuário negou a autorização ou o Instagram devolveu erro
   if (error) {
     console.log('[Instagram Callback] OAuth error:', error, errorReason);
     return Response.redirect(`${APP_URL}/integracoes?instagram_error=${encodeURIComponent(errorReason || error)}`);
@@ -40,6 +54,7 @@ serve(async (req) => {
   }
 
   try {
+    // Troca o código recebido por um token de acesso curto
     console.log('[Instagram Callback] Exchanging code for token...');
     const tokenBody = new URLSearchParams();
     tokenBody.append('client_id', FB_APP_ID);
@@ -86,6 +101,7 @@ serve(async (req) => {
       console.warn('[Instagram Callback] Long-lived token request failed, using short-lived token:', llErr);
     }
 
+    // Dados da conta (id, usuário e foto)
     let instagramUsername = '';
     let instagramAccountId = oauthUserId?.toString() || '';
     let instagramProfilePictureUrl = '';
@@ -114,6 +130,7 @@ serve(async (req) => {
     console.log('[Instagram Callback] Final username:', instagramUsername || '(não obtido)');
     console.log('[Instagram Callback] Profile picture:', instagramProfilePictureUrl ? 'present' : 'missing');
 
+    // Grava (ou atualiza) a integração da loja
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseKey);
@@ -155,6 +172,7 @@ serve(async (req) => {
       console.error('[Instagram Callback] Erro ao assinar webhooks:', subErr);
     }
 
+    // Tudo certo: volta para a tela de integrações com sucesso
     console.log('[Instagram Callback] Success! Redirecting...');
     return Response.redirect(`${APP_URL}/integracoes?instagram_success=true`);
 

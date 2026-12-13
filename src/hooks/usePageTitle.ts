@@ -1,6 +1,12 @@
+/**
+ * Hook usePageTitle: muda o título da aba do navegador para "Cartzy - <nome da página>".
+ * Chamado no App.tsx (para todas as rotas) e em algumas páginas que passam um título próprio.
+ * Rotas /t/... sem título na lista viram "Checkout"; a página pública de cadastro pelo Instagram cuida do próprio título.
+ */
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 
+/** Título de cada rota fixa do sistema. */
 const pageTitles: Record<string, string> = {
   '/': 'Dashboard',
   '/pedidos-manual': 'Manual',
@@ -26,6 +32,7 @@ const pageTitles: Record<string, string> = {
   '/debug': 'Debug',
 };
 
+/** Atualiza o título sempre que a rota (ou o título personalizado) muda. */
 export const usePageTitle = (customTitle?: string) => {
   const location = useLocation();
 

@@ -2,10 +2,20 @@
 // Só vale para empresas com tenants.menu_flags.instagram_vendas = true. Sem a flag, nada aqui é chamado.
 // deno-lint-ignore-file no-explicit-any
 
+/**
+ * instagram-sales.ts — Regras de venda por comentário no Instagram (live e posts).
+ * Quem usa: Edge Functions instagram-webhook (recebe os comentários) e instagram-sales-processor (manda os links).
+ * Tabelas: tenants (menu_flags), instagram_sales_settings, instagram_live_sessions, instagram_sale_posts,
+ *   instagram_waitlist e instagram_sale_bags (sacola aberta de cada @).
+ * Também monta os textos das mensagens (link de pagamento e pedido de telefone).
+ */
+
 import { extractProductEntries } from './live-comment-codes.ts';
 
+/** Modo da live: só o produto em tela vende, ou qualquer código vende. */
 export type LiveMode = 'on_screen' | 'all_codes';
 
+/** Configurações de venda pelo Instagram da loja (tabela instagram_sales_settings). */
 export interface InstagramSalesSettings {
   live_mode: LiveMode;
   reservation_minutes: number;
@@ -16,6 +26,7 @@ export interface InstagramSalesSettings {
   msg_ask_phone?: string | null;
 }
 
+/** Sessão de live aberta pela loja (tabela instagram_live_sessions). */
 export interface InstagramLiveSession {
   id: string;
   live_mode: LiveMode;
@@ -23,6 +34,7 @@ export interface InstagramLiveSession {
   media_id: string | null;
 }
 
+/** Post cadastrado para vender por comentário (tabela instagram_sale_posts). */
 export interface InstagramSalePost {
   media_id: string;
   accepted_codes: string[] | null;
@@ -30,12 +42,14 @@ export interface InstagramSalePost {
   is_active: boolean;
 }
 
+/** Tudo que as regras precisam saber da loja: id, configurações e live aberta (se houver). */
 export interface InstagramSalesContext {
   tenantId: string;
   settings: InstagramSalesSettings;
   session: InstagramLiveSession | null;
 }
 
+/** Valores usados quando a loja ainda não salvou configurações próprias. */
 export const DEFAULT_SETTINGS: InstagramSalesSettings = {
   live_mode: 'on_screen',
   reservation_minutes: 15,
@@ -44,6 +58,7 @@ export const DEFAULT_SETTINGS: InstagramSalesSettings = {
   ignored_usernames: [],
 };
 
+/** Normaliza o @ para comparar: sem espaços, sem @ na frente e em minúsculas. */
 const normUser = (u: string | null | undefined) => String(u || '').trim().replace(/^@+/, '').toLowerCase();
 
 /** Primeiro código do comentário no formato do parser compartilhado (C123x2, 2xC123, C370/24...). */
@@ -90,6 +105,12 @@ export function liveAcceptsProduct(
 /** Sessão de live aberta há mais que isto é ignorada (o painel não tem mais o botão Encerrar). */
 export const SESSION_MAX_AGE_MS = 12 * 60 * 60_000;
 
+// ===== Seção: Leitura de dados no banco =====
+
+/**
+ * Carrega o contexto de vendas da loja. Devolve null se a loja não tem a opção "instagram_vendas" ligada.
+ * Busca em paralelo as configurações e a live aberta mais recente (de até 12 h).
+ */
 export async function loadInstagramSalesContext(supabase: any, tenantId: string): Promise<InstagramSalesContext | null> {
   const { data: tenant } = await supabase.from('tenants').select('menu_flags').eq('id', tenantId).maybeSingle();
   if (tenant?.menu_flags?.instagram_vendas !== true) return null;
@@ -115,6 +136,7 @@ export async function loadInstagramSalesContext(supabase: any, tenantId: string)
   };
 }
 
+/** Busca o post de venda pelo id da mídia do Instagram (ou null se não cadastrado / sem id). */
 export async function loadSalePost(supabase: any, tenantId: string, mediaId: string | null | undefined) {
   if (!mediaId) return null;
   const { data } = await supabase
@@ -126,6 +148,7 @@ export async function loadSalePost(supabase: any, tenantId: string, mediaId: str
   return (data || null) as InstagramSalePost | null;
 }
 
+/** Coloca a cliente na lista de espera do produto (quando acabou o estoque). Falha só gera aviso no log. */
 export async function addToWaitlist(supabase: any, row: {
   tenant_id: string; product_id: number; product_code: string; instagram_user_id: string;
   username: string | null; qty: number; comment_id: string | null; live_session_id: string | null;
@@ -140,12 +163,14 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
   is_live: boolean; media_id: string | null; cart_id: number; order_id: number | null;
   items_count: number; total_amount: number;
 }) {
+  // ===== Seção: Sacola aberta (instagram_sale_bags) =====
   const now = new Date();
   // Todo comentário com código agenda o link: sai N min após o último código (live ou post), sempre com a sacola inteira.
   // Pelo WhatsApp se a cliente tem número cadastrado; senão pelo Direct. Nunca espera alguém clicar em nada.
   const sendAfter = new Date(now.getTime() + ctx.settings.post_send_delay_minutes * 60_000).toISOString();
   const phone = row.customer_phone && !row.customer_phone.startsWith('@') ? row.customer_phone : null;
 
+  // Procura a sacola ainda em andamento desse @ (aberta, esperando telefone ou com link já enviado)
   const { data: existing } = await supabase
     .from('instagram_sale_bags')
     .select('id')
@@ -173,12 +198,14 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
     ...(row.is_live && ctx.session ? { live_session_id: ctx.session.id, source: 'live' } : {}),
   };
 
+  // Já existe: atualiza e devolve o id
   if (existing) {
     const { error } = await supabase.from('instagram_sale_bags').update(patch).eq('id', existing.id);
     if (error) console.warn('[instagram-sales] bag update failed:', error.message);
     return existing.id as string;
   }
 
+  // Não existe: cria sacola nova (origem live ou post) e devolve o id (ou null se falhar)
   const { data, error } = await supabase
     .from('instagram_sale_bags')
     .insert({
@@ -198,20 +225,30 @@ export async function upsertSaleBag(supabase: any, ctx: InstagramSalesContext, r
   return data.id as string;
 }
 
+// ===== Seção: Textos das mensagens =====
+
+/** Formata número como dinheiro brasileiro (R$ 10,50). */
 export const money = (v: number) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
 
+/** Modelo padrão da mensagem com o link de pagamento. Variáveis: nome, itens, total, link, minutos. */
 export const DEFAULT_PAYMENT_LINK_TEMPLATE =
   'Oi{{nome}}! Separamos as peças que você pediu no Instagram 🛍️\n\n{{itens}}\n\n' +
   '🛒 Total: {{total}}\n\nPara finalizar e pagar, é só acessar:\n{{link}}\n\n' +
   '⏳ Suas peças ficam reservadas por {{minutos}} minutos.';
 
+/** Modelo padrão da mensagem que pede o telefone da cliente. Variáveis: produto, link. */
 export const DEFAULT_ASK_PHONE_TEMPLATE =
   '✅ *{{produto}}* separado para você!\n\n' +
   'Para receber o link de pagamento no seu WhatsApp, cadastre seu número aqui (leva 1 minuto):\n{{link}}';
 
+/** Troca as variáveis entre chaves duplas pelo valor; variável desconhecida fica como está. */
 const fill = (tpl: string, vars: Record<string, string>) =>
   tpl.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k in vars ? vars[k] : m));
 
+/**
+ * Monta a mensagem do link de pagamento: lista de itens, total, link e minutos de reserva.
+ * Usa o modelo da loja se houver; senão o padrão.
+ */
 export function renderPaymentLinkMessage(opts: {
   name?: string | null;
   items: Array<{ qty: number; product_name: string; unit_price: number }>;
@@ -239,6 +276,7 @@ export function renderPaymentLinkMessage(opts: {
   });
 }
 
+/** Monta a mensagem que pede o telefone (com o nome do produto e o link de cadastro). */
 export function renderAskPhoneMessage(opts: { productName: string; cadastroUrl: string; template?: string | null }): string {
   const tpl = opts.template && opts.template.trim() ? opts.template : DEFAULT_ASK_PHONE_TEMPLATE;
   return fill(tpl, { produto: opts.productName, link: opts.cadastroUrl });

@@ -2,6 +2,9 @@
 // Tudo passa por aqui com a service role e é sempre escopado à afiliada do token: ela só enxerga e mexe no que é dela,
 // e as permissões (oferta relâmpago, cupons, frete grátis) e os limites vêm do lojista (colunas allow_* e *_max_* da afiliada).
 // Ações: get | save_products | create_coupon | toggle_coupon | start_flash | end_flash | set_free_ship | set_pix
+//
+// Quem chama: a página da afiliada no app (link com o token secreto).
+// Tabelas: affiliates, tenants, products, affiliate_products (vitrine da afiliada), coupons, live_flash_offers e orders.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -9,14 +12,20 @@ const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+/** Cliente Supabase com chave de serviço (todas as consultas filtram pela afiliada do token). */
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
+// Ajudantes: resposta JSON, resposta de erro, número seguro (aceita vírgula), arredondar centavos e dividir lista em lotes
 const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 const fail = (error: string, code = 'ERROR') => json({ ok: false, error, code });
 const num = (v: unknown, d = 0) => { const n = typeof v === 'string' ? Number(v.replace(',', '.')) : typeof v === 'number' ? v : NaN; return Number.isFinite(n) ? n : d; };
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const chunk = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
+/**
+ * Confere o token do link: afiliada ativa e loja ativa com o módulo de afiliados ligado.
+ * Devolve a afiliada e a loja, ou null se o link não vale.
+ */
 async function authorize(body: any) {
   const token = String(body.token ?? '').trim();
   if (token.length < 20 || token.length > 100) return null;
@@ -36,6 +45,7 @@ async function loadPool(tenantId: string) {
     .eq('tenant_id', tenantId).eq('is_active', true).is('parent_product_id', null).in('sale_type', ['LIVE', 'AMBOS'])
     .order('code', { ascending: true }).range(0, 2999);
   const list = (parents || []) as any[];
+  // Soma o estoque das variações (só as que vendem na live) de cada produto principal, em lotes de 150
   const stockOf = new Map<number, { sum: number; n: number }>();
   for (const ids of chunk(list.map((p) => p.id), 150)) {
     const { data: kids } = await sb.from('products').select('parent_product_id, stock, sale_type')
@@ -47,6 +57,7 @@ async function loadPool(tenantId: string) {
       stockOf.set(k.parent_product_id, cur);
     }
   }
+  // Produto com variações mostra a soma do estoque delas; sem variações, o estoque próprio
   return list.map((p) => {
     const k = stockOf.get(p.id);
     return {
@@ -57,8 +68,13 @@ async function loadPool(tenantId: string) {
   });
 }
 
+/** Primeiro nome da cliente (ou "Cliente"), para não expor o nome completo à afiliada. */
 function firstName(v: unknown) { return String(v ?? '').trim().split(/\s+/)[0] || 'Cliente'; }
 
+/**
+ * Ação "get": carrega tudo da página da afiliada — produtos disponíveis, vitrine escolhida, cupons,
+ * ofertas relâmpago no ar, pedidos (até 300) e o resumo de vendas e comissões (total e do mês, horário de Brasília).
+ */
 async function getAll(aff: any, tenant: any) {
   const nowIso = new Date().toISOString();
   const [pool, selRes, couponsRes, flashRes, ordersRes] = await Promise.all([
@@ -80,6 +96,7 @@ async function getAll(aff: any, tenant: any) {
       commission: num(o.affiliate_commission_amount), percent: num(o.affiliate_commission_percent), status,
     };
   });
+  // Resumo: só pedidos pagos contam; "a receber" = comissão ainda não paga; "recebido" = comissão já paga
   const brtMonth = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 7);
   const monthOf = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3600_000).toISOString().slice(0, 7);
   let sales = 0, commission = 0, toReceive = 0, received = 0, salesMonth = 0, commissionMonth = 0;
@@ -91,6 +108,7 @@ async function getAll(aff: any, tenant: any) {
     }
   }
 
+  // Monta a resposta com os dados e os limites da afiliada definidos pelo lojista
   return {
     ok: true,
     affiliate: {
@@ -116,7 +134,9 @@ async function getAll(aff: any, tenant: any) {
   };
 }
 
+/** Ação "save_products": salva a vitrine da afiliada na ordem enviada (só produtos da live) e remove os que saíram. */
 async function saveProducts(aff: any, tenant: any, body: any) {
+  // Limpa a lista recebida: ids válidos, sem repetição, no máximo 3000
   const raw: unknown[] = Array.isArray(body.ids) ? body.ids : [];
   const wanted: number[] = [];
   const seen = new Set<number>();
@@ -132,6 +152,7 @@ async function saveProducts(aff: any, tenant: any, body: any) {
     for (const r of (data || []) as any[]) valid.add(r.id);
   }
   const kept = wanted.filter((id) => valid.has(id));
+  // Grava (upsert) em lotes de 200 com a posição de cada um
   const nowIso = new Date().toISOString();
   if (kept.length) {
     for (const part of chunk(kept.map((id) => ({ affiliate_id: aff.id, product_id: id, position: kept.indexOf(id) + 1, updated_at: nowIso })), 200)) {
@@ -139,6 +160,7 @@ async function saveProducts(aff: any, tenant: any, body: any) {
       if (error) return fail('Não foi possível salvar sua vitrine. Tente novamente.');
     }
   }
+  // Apaga da vitrine os produtos que não estão mais na lista
   const { data: current } = await sb.from('affiliate_products').select('product_id').eq('affiliate_id', aff.id);
   const keepSet = new Set(kept);
   const drop = ((current || []) as any[]).map((r) => r.product_id).filter((id) => !keepSet.has(id));
@@ -146,6 +168,7 @@ async function saveProducts(aff: any, tenant: any, body: any) {
   return json({ ok: true, saved: kept.length, ignored: wanted.length - kept.length });
 }
 
+/** Ação "create_coupon": cria cupom de % da afiliada respeitando o desconto máximo, pedido mínimo e limite de ativos. */
 async function createCoupon(aff: any, tenant: any, body: any) {
   if (!aff.allow_coupons) return fail('Cupons não estão liberados para você.', 'NOT_ALLOWED');
   const code = String(body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -165,6 +188,7 @@ async function createCoupon(aff: any, tenant: any, body: any) {
   return json({ ok: true });
 }
 
+/** Ação "toggle_coupon": ativa/desativa um cupom da afiliada (ativar respeita o limite de cupons ativos). */
 async function toggleCoupon(aff: any, tenant: any, body: any) {
   if (!aff.allow_coupons) return fail('Cupons não estão liberados para você.', 'NOT_ALLOWED');
   const id = Math.floor(num(body.id));
@@ -178,6 +202,10 @@ async function toggleCoupon(aff: any, tenant: any, body: any) {
   return json({ ok: true });
 }
 
+/**
+ * Ação "start_flash": dispara oferta relâmpago de um produto da vitrine, com preço menor que o normal,
+ * dentro do desconto e da duração máximos. Antes, encerra as ofertas da afiliada que já venceram.
+ */
 async function startFlash(aff: any, tenant: any, body: any) {
   if (!aff.allow_flash) return fail('Oferta relâmpago não está liberada para você.', 'NOT_ALLOWED');
   const productId = Math.floor(num(body.product_id));
@@ -208,6 +236,7 @@ async function startFlash(aff: any, tenant: any, body: any) {
   return json({ ok: true });
 }
 
+/** Ação "end_flash": encerra (cancela) uma oferta relâmpago da afiliada. */
 async function endFlash(aff: any, tenant: any, body: any) {
   const id = String(body.id ?? '');
   const { error } = await sb.from('live_flash_offers').update({ status: 'cancelled' }).eq('id', id).eq('tenant_id', tenant.id).eq('affiliate_id', aff.id);
@@ -215,6 +244,7 @@ async function endFlash(aff: any, tenant: any, body: any) {
   return json({ ok: true });
 }
 
+/** Ação "set_free_ship": define o valor mínimo para frete grátis (vazio = sem frete grátis), respeitando o mínimo do lojista. */
 async function setFreeShip(aff: any, _tenant: any, body: any) {
   if (!aff.allow_free_shipping) return fail('Frete grátis não está liberado para você.', 'NOT_ALLOWED');
   const raw = body.min;
@@ -225,6 +255,7 @@ async function setFreeShip(aff: any, _tenant: any, body: any) {
   return json({ ok: true });
 }
 
+/** Ação "set_pix": salva a chave Pix da afiliada para receber comissões. */
 async function setPix(aff: any, body: any) {
   const pix = String(body.pix_key ?? '').trim().slice(0, 120);
   const { error } = await sb.from('affiliates').update({ pix_key: pix || null, updated_at: new Date().toISOString() }).eq('id', aff.id);
@@ -232,6 +263,7 @@ async function setPix(aff: any, body: any) {
   return json({ ok: true });
 }
 
+// ===== Seção: Entrada da função (valida o token e encaminha para a ação) =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   try {

@@ -11,15 +11,20 @@
 //
 // Estados na tabela whatsapp_consent_state (expires_at = fim da fase atual):
 //   waiting_reply -> blocked -> (expira, some da tabela) | active
+// Quem usa: zapi-send-item-added (confere antes e marca "esperando resposta" depois de enviar),
+// zapi-send-product-canceled (confere) e zapi-webhook (ativa o consentimento quando a cliente responde).
 
+// Tempos da regra: 20 min esperando resposta, 60 min de bloqueio e 3 dias de consentimento ativo.
 export const WAITING_REPLY_MINUTES = 20;
 export const BLOCKED_MINUTES = 60;
 export const CONSENT_DAYS = 3;
 
+/** Resposta da checagem: pode enviar (e em que estado está) ou não pode (e por quê). */
 export type ConsentCheck =
   | { allow: true; state: "none" | "active" | "expired" }
   | { allow: false; reason: "waiting_reply" | "blocked" };
 
+/** Gera as formas possíveis do mesmo telefone (com/sem 55, com/sem o 9 do celular) para achar o registro. */
 export function buildConsentPhoneVariants(phone: string): string[] {
   const variants = new Set<string>();
   const p = (phone || "").replace(/\D/g, "");
@@ -41,6 +46,7 @@ export function buildConsentPhoneVariants(phone: string): string[] {
   return Array.from(variants);
 }
 
+/** Escolhe a forma "oficial" do telefone para gravar (de preferência 55 + DDD + 9 dígitos). */
 export function canonicalConsentPhone(phone: string): string {
   const variants = buildConsentPhoneVariants(phone);
   const with55_11 = variants.find((v) => v.startsWith("55") && v.length === 13);
@@ -50,6 +56,7 @@ export function canonicalConsentPhone(phone: string): string {
   return variants.find((v) => v.startsWith("55")) || variants[0] || "";
 }
 
+// Busca o registro de consentimento mais recente da cliente (procurando todas as formas do telefone).
 async function fetchState(supabase: any, tenantId: string, phone: string) {
   const variants = buildConsentPhoneVariants(phone);
   if (variants.length === 0) return null;
@@ -63,6 +70,7 @@ async function fetchState(supabase: any, tenantId: string, phone: string) {
   return (rows && rows[0]) || null;
 }
 
+/** A loja ligou a proteção de consentimento na integração de WhatsApp ativa? */
 export async function isConsentProtectionEnabled(supabase: any, tenantId: string): Promise<boolean> {
   const { data } = await supabase
     .from("integration_whatsapp")

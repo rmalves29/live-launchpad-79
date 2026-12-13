@@ -1,10 +1,13 @@
 // Vídeo redondo do WhatsApp ("recado de vídeo"): só funciona com vídeo leve em H.264.
 // Gravação de iPhone em HEVC (H.265) ou arquivo grande é aceito pela API, mas chega EM BRANCO para quem recebe.
+// Quem usa: editores do Fluxo de Envio (MessageComposer e SequenceSteps), antes de enviar o vídeo. Roda só no navegador.
 export const VIDEO_NOTE_MAX_MB = 16;
 
+/** Quantos bytes do começo (2 MB) e do fim (4 MB) do arquivo são lidos para procurar o codec. */
 const HEAD_BYTES = 2 * 1024 * 1024;
 const TAIL_BYTES = 4 * 1024 * 1024;
 
+/** Lê um pedaço do arquivo como texto simples (para procurar marcas como "hvc1"). */
 async function sliceToLatin1(file: File, start: number, end: number): Promise<string> {
   const buf = await file.slice(start, end).arrayBuffer();
   return new TextDecoder('latin1').decode(buf);

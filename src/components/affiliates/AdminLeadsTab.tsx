@@ -1,3 +1,11 @@
+/**
+ * AdminLeadsTab — aba de leads do programa de afiliados da plataforma (tela do super admin).
+ * Quem usa: src/pages/admin/Afiliados.tsx.
+ * Mostra: aviso do Google Agenda, configuração da agenda de reuniões, quadro de leads por status (estilo kanban)
+ * e pagamentos do Pagar.me que ainda não foram ligados a nenhuma empresa.
+ * Banco: platform_affiliate_leads, platform_unmatched_payments, platform_affiliate_settings, tenants e a função
+ * platform_link_unmatched_payment. Edge Function: affiliate-booking (status do Google, reagendar, cancelar, recriar evento).
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarClock, Link2, Loader2, RefreshCw, Save, StickyNote, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
@@ -14,20 +22,26 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { LEAD_ORIGEM, LEAD_STATUS, LEAD_STATUS_ORDER, MEETING_TYPE, SIGNUP_STATUS } from './lead-status';
 
+// ===== Seção: Formatação e chamada ao servidor =====
+// Datas sempre no fuso de Brasília.
 const TZ = { timeZone: 'America/Sao_Paulo' } as const;
 const fmt = (iso: string) => new Date(iso).toLocaleString('pt-BR', { ...TZ, weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const brl = (v: number) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+// Dias da semana da agenda (0 = domingo) e valor "todos" dos filtros.
 const WEEK = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const ALL = '__all__';
 /** datetime-local (Brasília) → ISO com -03:00 */
 const brtToIso = (v: string) => (v ? new Date(`${v}:00-03:00`).toISOString() : '');
 
+/** Chama a Edge Function affiliate-booking; devolve o JSON dela ou { success: false, error } se a chamada falhar. */
 async function invoke(body: any) {
   const { data, error } = await supabase.functions.invoke('affiliate-booking', { body });
   if (error) return { success: false, error: error.message };
   return data;
 }
 
+// ===== Seção: Componente da aba =====
+/** Aba de leads; recebe a lista de afiliadas (id e nome) para filtros e nomes nos cartões. */
 export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: string }[] }) {
   const { confirm, confirmDialogElement } = useConfirmDialog();
   const [leads, setLeads] = useState<any[]>([]);
@@ -49,6 +63,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
   const [tPick, setTPick] = useState<string | null>(null);
   const [signup, setSignup] = useState<Record<string, string>>({});
 
+  /** Carrega tudo de uma vez: leads, pagamentos pendentes sem empresa, agenda, status do Google e status de contratação das lojas. */
   const load = useCallback(async () => {
     setLoading(true);
     const [l, u, s, g, ts] = await Promise.all([
@@ -65,16 +80,19 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // Nome da afiliada por id, leads filtrados (afiliada/status) e quantas reuniões agendadas estão sem evento no Google.
   const affName = useMemo(() => Object.fromEntries(affiliates.map((a) => [a.id, a.nome])), [affiliates]);
   const filtered = useMemo(() => leads.filter((l) =>
     (fAff === ALL || (fAff === 'none' ? !l.affiliate_id : l.affiliate_id === fAff)) && (fStatus === ALL || l.status === fStatus)), [leads, fAff, fStatus]);
   const googleIssues = leads.filter((l) => l.status === 'reuniao_agendada' && l.google_error).length;
 
+  /** Muda o status de um lead direto na tabela. */
   const setStatus = async (l: any, status: string) => {
     const { error } = await supabase.from('platform_affiliate_leads' as any).update({ status }).eq('id', l.id);
     if (error) toast.error(error.message); else { toast.success(`${l.empresa || l.nome}: ${LEAD_STATUS[status]}`); load(); }
   };
 
+  /** Salva as notas do lead aberto na janela de notas. */
   const saveNotes = async () => {
     setBusy(true);
     const { error } = await supabase.from('platform_affiliate_leads' as any).update({ notas: notes || null }).eq('id', notesFor.id);
@@ -82,6 +100,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
     if (error) toast.error(error.message); else { toast.success('Notas salvas'); setNotesFor(null); load(); }
   };
 
+  /** Agenda/reagenda a reunião pelo servidor (que avisa no WhatsApp e atualiza o Google Agenda). */
   const reschedule = async () => {
     setBusy(true);
     const r = await invoke({ action: 'admin_reschedule', lead_id: resFor.id, meeting_at: brtToIso(resAt) });
@@ -91,17 +110,20 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
     setResFor(null); load();
   };
 
+  /** Cancela a reunião (depois de confirmar): tira do Google Agenda e avisa a pessoa no WhatsApp. */
   const cancelMeeting = async (l: any) => {
     if (!(await confirm({ title: `Cancelar reunião de ${l.empresa || l.nome}?`, description: 'O evento sai do Google Agenda e a pessoa recebe um aviso no WhatsApp.' }))) return;
     const r = await invoke({ action: 'admin_cancel', lead_id: l.id });
     if (!r?.success) toast.error(r?.error || 'Erro ao cancelar'); else { toast.success('Reunião cancelada'); load(); }
   };
 
+  /** Tenta de novo criar o evento no Google Agenda de uma reunião que falhou. */
   const retryGoogle = async (l: any) => {
     const r = await invoke({ action: 'admin_retry_google', lead_id: l.id });
     if (!r?.success) toast.error(r?.error || 'Erro no Google'); else { toast.success('Evento criado no Google Agenda'); load(); }
   };
 
+  /** Salva a agenda de reuniões; duração fixa de 30 min e fuso de São Paulo. */
   const saveAgenda = async () => {
     setSavingAgenda(true);
     const a = { ...agenda, antecedencia_min: Number(agenda.antecedencia_min) || 0, dias_frente: Number(agenda.dias_frente) || 14, duracao: 30, tz: 'America/Sao_Paulo' };
@@ -110,6 +132,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
     if (error) toast.error(error.message); else { toast.success('Agenda salva'); load(); }
   };
 
+  /** Abre a janela de vincular pagamento e carrega a lista de empresas (só na primeira vez). */
   const openLink = async (p: any) => {
     setLinkFor(p); setTPick(null); setTSearch('');
     if (tenants.length === 0) {
@@ -117,6 +140,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
       setTenants((data as any) || []);
     }
   };
+  /** Liga o pagamento sem empresa à empresa escolhida; o banco gera pagamentos, comissões e créditos. */
   const doLink = async () => {
     if (!tPick) return;
     setBusy(true);
@@ -132,6 +156,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
   return (
     <div className="space-y-5">
       {confirmDialogElement}
+      {/* Avisos do Google Agenda (não conectado ou reuniões sem evento) */}
       {google === false && (
         <Alert variant="destructive"><AlertTriangle className="h-4 w-4" /><AlertDescription>Google Agenda não conectado: as reuniões são salvas, mas sem evento nem link do Meet.</AlertDescription></Alert>
       )}
@@ -139,6 +164,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         <Alert variant="destructive"><AlertTriangle className="h-4 w-4" /><AlertDescription>{googleIssues} reunião(ões) sem evento no Google. Use "Tentar Google" no card.</AlertDescription></Alert>
       )}
 
+      {/* Configuração da agenda de reuniões: dias da semana, horário, antecedência e quantos dias à frente */}
       {agenda && (
         <section className="rounded-xl border bg-card p-4 space-y-3">
           <div className="flex items-center justify-between">
@@ -162,6 +188,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         </section>
       )}
 
+      {/* Filtros por afiliada e status + botão Atualizar */}
       <div className="flex flex-wrap gap-3 items-end">
         <div className="w-56"><Label>Afiliada</Label>
           <Select value={fAff} onValueChange={setFAff}><SelectTrigger><SelectValue /></SelectTrigger>
@@ -173,6 +200,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         <Button variant="outline" onClick={load}><RefreshCw className="h-4 w-4 mr-1" />Atualizar</Button>
       </div>
 
+      {/* Quadro de leads: uma coluna por status, um cartão por lead */}
       <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
         {LEAD_STATUS_ORDER.map((st) => {
           const col = filtered.filter((l) => l.status === st);
@@ -211,6 +239,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         })}
       </div>
 
+      {/* Tabela de pagamentos recebidos que ainda não têm empresa ligada */}
       <section className="rounded-xl border bg-card p-4">
         <div className="font-semibold mb-2">Pagamentos sem empresa vinculada</div>
         {unmatched.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum.</p> : (
@@ -230,6 +259,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         )}
       </section>
 
+      {/* Janela de notas do lead */}
       <Dialog open={!!notesFor} onOpenChange={(o) => !o && setNotesFor(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Notas · {notesFor?.empresa || notesFor?.nome}</DialogTitle></DialogHeader>
@@ -238,6 +268,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         </DialogContent>
       </Dialog>
 
+      {/* Janela de agendar/reagendar reunião */}
       <Dialog open={!!resFor} onOpenChange={(o) => !o && setResFor(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>{resFor?.meeting_at ? 'Reagendar' : 'Agendar'} reunião · {resFor?.empresa || resFor?.nome}</DialogTitle></DialogHeader>
@@ -251,6 +282,7 @@ export function AdminLeadsTab({ affiliates }: { affiliates: { id: string; nome: 
         </DialogContent>
       </Dialog>
 
+      {/* Janela de vincular pagamento a uma empresa (busca pelo nome, mostra até 100) */}
       <Dialog open={!!linkFor} onOpenChange={(o) => !o && setLinkFor(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Vincular pagamento a uma empresa</DialogTitle></DialogHeader>

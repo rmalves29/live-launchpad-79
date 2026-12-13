@@ -1,3 +1,10 @@
+/**
+ * InstagramPostComments — postagens (feed) do Instagram conectado e seus comentários (aba dentro de InstagramLiveComments).
+ * Permite: comentar numa postagem, responder um comentário, mandar mensagem privada (Direct) para quem comentou,
+ * ocultar/mostrar e excluir comentário.
+ * Tudo passa pela Edge Function instagram-post-comments (o campo "action" diz o que fazer: sem action = listar posts,
+ * 'comment', 'reply', 'private_reply', 'hide', 'delete'). Não lê tabelas do banco direto.
+ */
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent } from '@/components/ui/card';
@@ -9,6 +16,8 @@ import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { useState } from 'react';
 
+// ===== Seção: Tipos =====
+/** Um comentário de uma postagem, como a Edge Function devolve. */
 interface InstagramPostComment {
   id: string;
   text?: string;
@@ -17,6 +26,7 @@ interface InstagramPostComment {
   hidden?: boolean;
 }
 
+/** Uma postagem do Instagram com sua lista de comentários. */
 interface InstagramPost {
   id: string;
   caption?: string;
@@ -30,16 +40,21 @@ interface InstagramPost {
   comments: InstagramPostComment[];
 }
 
+/** Props: loja (tenantId). */
 interface InstagramPostCommentsProps {
   tenantId: string;
 }
 
+/** Resposta da listagem: @ da conta e postagens. */
 interface InstagramPostCommentsResponse {
   account_username?: string | null;
   posts: InstagramPost[];
 }
 
+// ===== Seção: Componente principal =====
+/** Tela de postagens e comentários. Recebe o tenantId (loja). */
 export default function InstagramPostComments({ tenantId }: InstagramPostCommentsProps) {
+  // Estado das caixinhas de resposta, novo comentário, Direct e do botão ocupado
   const [replyingTo, setReplyingTo] = useState<{ commentId: string; postId: string } | null>(null);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
@@ -50,6 +65,8 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
   const [dmText, setDmText] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // ===== Seção: Ações (todas pela Edge Function instagram-post-comments) =====
+  /** Chamada genérica à Edge Function com aviso de sucesso/erro. Devolve true se deu certo. */
   const call = async (body: Record<string, unknown>, okMsg: string, errMsg: string) => {
     setBusy(true);
     try {
@@ -68,18 +85,22 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     }
   };
 
+  /** Publica um comentário novo na postagem escolhida e recarrega a lista. */
   const handleNewComment = async () => {
     if (!newCommentPostId || !newCommentText.trim()) return;
     const ok = await call({ action: 'comment', media_id: newCommentPostId, message: newCommentText.trim() }, 'Comentário publicado na postagem!', 'Erro ao publicar comentário');
     if (ok) { setNewCommentText(''); setNewCommentPostId(null); refetch(); }
   };
 
+  /** Envia mensagem privada (Direct) para quem fez o comentário (action 'private_reply'). */
   const handleSendDm = async () => {
     if (!dmTo || !dmText.trim()) return;
     const ok = await call({ action: 'private_reply', comment_id: dmTo, message: dmText.trim() }, 'Mensagem enviada! Ela aparece no Direct do Instagram da pessoa.', 'Erro ao enviar a mensagem');
     if (ok) { setDmText(''); setDmTo(null); }
   };
 
+  // ===== Seção: Carregamento das postagens =====
+  // Lista as postagens com comentários (cache de 1 minuto)
   const { data, isLoading, isFetching, refetch, error } = useQuery({
     queryKey: ['instagram-post-comments', tenantId],
     queryFn: async () => {
@@ -103,6 +124,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     comments: Array.isArray(p?.comments) ? p.comments.filter(Boolean) : [],
   }));
 
+  /** Botão "Atualizar": recarrega e avisa se deu certo. */
   const handleRefresh = async () => {
     const result = await refetch();
     if (result.error) {
@@ -114,6 +136,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     toast.success('Comentários das postagens atualizados');
   };
 
+  /** Responde publicamente um comentário (action 'reply'). */
   const handleReply = async () => {
     if (!replyingTo || !replyText.trim()) return;
     setSending(true);
@@ -142,6 +165,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     }
   };
 
+  /** Oculta ou mostra um comentário (action 'hide'). */
   const handleToggleHide = async (commentId: string, currentlyHidden: boolean) => {
     setModeratingId(commentId);
     try {
@@ -161,6 +185,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     }
   };
 
+  /** Exclui um comentário (action 'delete'). */
   const handleDelete = async (commentId: string) => {
     setModeratingId(commentId);
     try {
@@ -180,6 +205,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     }
   };
 
+  /** Formata data/hora como "dd/mm hh:mm". */
   const formatDateTime = (value?: string) => {
     if (!value) return '';
     const date = new Date(value);
@@ -187,6 +213,8 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
       date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   };
 
+  // ===== Seção: Tela =====
+  // Estados de carregando, erro e sem postagens
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -214,8 +242,10 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
     );
   }
 
+  // Lista de postagens
   return (
     <div className="space-y-4">
+      {/* Cabeçalho com @ da conta, quantidade de posts e botão Atualizar */}
       <div className="flex items-center justify-between rounded-lg border bg-muted/40 px-3 py-2">
         <div>
           <p className="text-sm font-medium text-foreground">Posts e comentários da conta</p>
@@ -237,6 +267,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
             return (
               <Card key={post.id}>
                 <CardContent className="space-y-4 p-4">
+                  {/* Miniatura, tipo, número de comentários, data, legenda e link da postagem */}
                   <div className="flex items-start gap-3">
                     {previewImage ? (
                       <img
@@ -282,6 +313,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
                   </div>
 
                   <div className="space-y-2 border-t pt-3">
+                    {/* Caixa para comentar na postagem */}
                     {newCommentPostId === post.id ? (
                       <div className="flex items-center gap-2">
                         <Input
@@ -303,6 +335,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
                         Comentar nesta postagem
                       </Button>
                     )}
+                    {/* Lista de comentários com ações (responder, Direct, ocultar, excluir) */}
                     {post.comments.length === 0 ? (
                       <p className="text-xs text-muted-foreground">Esta postagem ainda não recebeu comentários.</p>
                     ) : (
@@ -370,6 +403,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
                           </div>
                           <p className="mt-1 text-sm text-foreground/80 break-words">{comment.text || 'Comentário sem texto.'}</p>
 
+                          {/* Caixa de mensagem privada (Direct) */}
                           {dmTo === comment.id && (
                             <div className="mt-2 space-y-1">
                               <p className="text-[11px] text-muted-foreground">
@@ -392,6 +426,7 @@ export default function InstagramPostComments({ tenantId }: InstagramPostComment
                             </div>
                           )}
 
+                          {/* Caixa de resposta pública */}
                           {replyingTo?.commentId === comment.id && (
                             <div className="mt-2 flex items-center gap-2">
                               <Input

@@ -10,20 +10,26 @@
 //   - value   is round(productsSubtotal * percent / 100, 2 decimals)
 //   - source  is the provider name that supplied the discount, or null
 
+//
+// Quem usa: Edge Functions create-payment e create-infinitepay-payment, e _shared/cobranca-pedidos.ts.
+// Tabelas lidas: integration_pagarme, integration_mp e integration_infinitepay (campo pix_discount_percent).
 // deno-lint-ignore-file no-explicit-any
 import { chargingProvider } from "./payment-provider.ts";
 
+/** Resultado: porcentagem, valor em reais do desconto e gateway de onde veio. */
 export type PixDiscountResult = {
   percent: number;
   value: number;
   source: string | null;
 };
 
+/** Converte texto ou número em número; inválido devolve o valor padrão. */
 function toNum(v: unknown, fallback = 0): number {
   const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** Arredonda para 2 casas (centavos). */
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -54,6 +60,7 @@ export async function resolvePixDiscount(
   if (subtotal <= 0) return empty;
 
   try {
+    // Busca em paralelo as três integrações de pagamento da loja
     const [pagarmeRes, mpRes, infRes] = await Promise.all([
       sb.from("integration_pagarme")
         .select("pix_discount_percent, is_active, api_key")
@@ -69,6 +76,7 @@ export async function resolvePixDiscount(
         .maybeSingle(),
     ]);
 
+    // Escolhe o gateway que vai cobrar e usa só a porcentagem dele
     const rows = {
       pagarme: pagarmeRes?.data,
       mercado_pago: mpRes?.data,
@@ -79,6 +87,7 @@ export async function resolvePixDiscount(
 
     if (percent <= 0) return empty;
 
+    // Calcula o valor do desconto sobre o subtotal dos produtos
     const value = round2((subtotal * percent) / 100);
     console.log(
       `[pix-discount] tenant=${tenantId} method=${method} subtotal=${subtotal.toFixed(2)} ` +

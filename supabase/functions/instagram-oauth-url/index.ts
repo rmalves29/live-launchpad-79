@@ -1,10 +1,19 @@
+/**
+ * instagram-oauth-url — monta o link de autorização do Instagram para a loja conectar a sua conta.
+ *
+ * Quem chama: a tela de integrações (botão de conectar Instagram), enviando o código da loja.
+ * Devolve o link do Instagram com as permissões básicas, de mensagens e de comentários; o código da loja vai
+ * no parâmetro "state" e volta para a função instagram-auth-callback depois da autorização.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -19,6 +28,7 @@ serve(async (req) => {
       );
     }
 
+    // Id do app do Instagram e endereço de volta (fixo, do projeto Supabase de produção)
     const IG_APP_ID = Deno.env.get('INSTAGRAM_APP_ID');
     const REDIRECT_URI = 'https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/instagram-auth-callback';
 
@@ -29,6 +39,7 @@ serve(async (req) => {
       );
     }
 
+    // Permissões pedidas à conta da loja
     const scopes = [
       'instagram_business_basic',
       'instagram_business_manage_messages',

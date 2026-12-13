@@ -1,10 +1,17 @@
+/**
+ * Arquivo: help-page-key.ts
+ * Quem usa: TopBar (botão de ajuda), Central de Tutoriais (src/pages/ajuda) e admin de Tutoriais.
+ * Descobre qual tutorial mostrar pela URL da tela e define os grupos/ordem dos tutoriais. Não acessa banco.
+ */
 // Mapeia pathname -> page_key + rótulo humano para a Central de Tutoriais.
 
+/** Identificação de uma página de ajuda: chave e nome amigável. */
 export interface HelpPageMeta {
   key: string;
   label: string;
 }
 
+/** Tabela de rotas -> chave do tutorial. A ordem importa: a primeira que casar vence. */
 const MAP: Array<{ match: RegExp; key: string; label: string }> = [
   { match: /^\/$/, key: 'dashboard', label: 'Painel Inicial' },
   { match: /^\/pedidos-manual/, key: 'pedidos-manual', label: 'Pedidos Manual' },
@@ -37,6 +44,7 @@ const MAP: Array<{ match: RegExp; key: string; label: string }> = [
   { match: /^\/admin/, key: 'admin', label: 'Admin' },
 ];
 
+/** Devolve a chave e o nome da página de ajuda para a rota atual (usa o 1º trecho da URL se não achar). */
 export function getHelpPageMeta(pathname: string): HelpPageMeta {
   const hit = MAP.find((m) => m.match.test(pathname));
   if (hit) return { key: hit.key, label: hit.label };
@@ -44,6 +52,7 @@ export function getHelpPageMeta(pathname: string): HelpPageMeta {
   return { key: seg, label: seg.replace(/-/g, ' ') };
 }
 
+/** Lista de todas as páginas de ajuda conhecidas. */
 export const ALL_HELP_PAGES: HelpPageMeta[] = MAP.map(({ key, label }) => ({ key, label }));
 
 // Áreas em que os tutoriais são agrupados (ordem = ordem de exibição).
@@ -67,6 +76,7 @@ export const HELP_GROUPS: Array<{ id: string; label: string; keys: string[] }> =
   },
 ];
 
+/** Acha o grupo de tutoriais ao qual a página pertence. */
 export function getHelpGroup(pageKey: string) {
   return HELP_GROUPS.find((g) => g.keys.includes(pageKey));
 }
@@ -82,6 +92,7 @@ export function helpPageRank(pageKey: string): number {
   return rank;
 }
 
+/** Extrai o id do vídeo de um link do YouTube (youtu.be, /embed/, /shorts/ ou ?v=). Devolve null se não achar. */
 export function extractYoutubeId(url: string): string | null {
   if (!url) return null;
   try {

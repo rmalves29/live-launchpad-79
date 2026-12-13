@@ -1,7 +1,9 @@
 /**
  * Dados da empresa que aparecem nos Termos de Uso e na Política de Privacidade.
  * Preencha RAZAO_SOCIAL e CNPJ: enquanto estiverem vazios, as páginas mostram só "Cartzy".
+ * Usado pelas páginas pages/TermsOfUse.tsx e pages/PrivacyPolicy.tsx.
  */
+/** Dados fixos da empresa (nome, razão social, CNPJ, foro, contatos, sites e data da última atualização). */
 export const LEGAL = {
   NOME: "Cartzy",
   RAZAO_SOCIAL: "",

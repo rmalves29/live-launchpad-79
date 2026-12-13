@@ -1,10 +1,15 @@
 // Webhook Retry — Fase 5
 // Reprocessa um webhook_log falho invocando o handler correto.
 // Idempotência garantida via external_event_id (Fase 1).
+//
+// Quem chama: tela src/pages/admin/SaudeSistema.tsx (botão de reprocessar). Tabela: webhook_logs (payload original,
+// tipo e contador de tentativas). Chama de novo a função certa do tipo do webhook, com no máximo 3 tentativas por registro.
+// Segurança: observeCaller só registra quem chama; ainda não bloqueia.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Máximo de reprocessamentos por registro de webhook. */
 const MAX_RETRIES = 3;
 
 // Mapa webhook_type -> edge function alvo
@@ -20,6 +25,7 @@ const HANDLER_MAP: Record<string, string> = {
   melhor_envio: "melhor-envio-webhook",
 };
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   observeCaller(req, "webhook-retry"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -38,6 +44,7 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Carrega o registro e confere limite de tentativas e se o tipo tem função mapeada
     const { data: log, error: logErr } = await supabase
       .from("webhook_logs")
       .select("*")

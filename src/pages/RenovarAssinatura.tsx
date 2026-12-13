@@ -1,3 +1,12 @@
+/**
+ * Arquivo: pages/RenovarAssinatura.tsx (rota /renovar-assinatura, só logado)
+ * Tela para a lojista com assinatura vencida/bloqueada renovar o plano do Cartzy.
+ * Quem manda para cá: o login (pages/Auth.tsx) quando a assinatura expirou. Conta só do Fluxo de Envio vai para /fluxo-envio/pagamento.
+ * Dois caminhos: (1) assinatura feita pelo Asaas (site) -> botão que abre o pagamento do Asaas (Edge Function asaas-renovar);
+ * (2) demais -> cards de planos com assinatura recorrente no cartão pela Pagar.me (PagarmeSubscribeDialog) e cancelamento
+ * (Edge Function pagarme-cancel-subscription). Banco: tabelas profiles, tenants e subscription_recurrences.
+ * Regra: o preço cobrado de verdade é o do servidor (_shared/plan-modules.ts); os valores daqui são só de exibição.
+ */
 import { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -10,6 +19,7 @@ import { AlertTriangle, Check, Crown, Rocket, Building2, Loader2, Zap, RefreshCw
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { PagarmeSubscribeDialog } from "@/components/billing/PagarmeSubscribeDialog";
 
+/** Plano mostrado na tela: nome, dias de acesso, preço (e parcelas), vantagens e ícone. */
 interface Plan {
   id: string;
   name: string;
@@ -27,6 +37,7 @@ interface Plan {
 // Tenant IDs com preços personalizados
 const JU_BIJOUX_TENANT_ID = "1761e19e-d04f-4ed2-8695-df1912441054";
 
+/** Planos antigos (Basic, Pro, Enterprise), com preço especial para a loja Ju Bijoux. */
 const getPlans = (tenantId?: string | null): Plan[] => {
   const isJuBijoux = tenantId === JU_BIJOUX_TENANT_ID;
 
@@ -151,17 +162,20 @@ const plansForTenant = (
   return novos ? getModulePlans() : getPlans(tenantId);
 };
 
+/** Tela de renovação da assinatura. */
 export default function RenovarAssinatura() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const { user, profile } = useAuth();
 
+  // ATENÇÃO: este return acontece antes dos useState/useEffect abaixo (hooks depois de um return condicional quebram a regra do React se o perfil mudar).
   // Fluxo de Envio tem página de renovação própria
   if ((profile as any)?.access_scope === 'fluxo_envio' && profile?.role !== 'super_admin') {
     return <Navigate to="/fluxo-envio/pagamento" replace />;
   }
 
   
+  // Dados da empresa, plano escolhido no diálogo e assinatura recorrente ativa (se houver)
   const [currentTenantId, setCurrentTenantId] = useState<string | null>(null);
   const [tenantInfo, setTenantInfo] = useState<{
     name: string;
@@ -177,6 +191,7 @@ export default function RenovarAssinatura() {
   const [asaasSub, setAsaasSub] = useState<boolean | null>(null);
   const [asaasLoading, setAsaasLoading] = useState(false);
 
+  // Ao abrir: pergunta ao servidor se a assinatura é do Asaas
   useEffect(() => {
     let vivo = true;
     supabase.functions
@@ -188,6 +203,7 @@ export default function RenovarAssinatura() {
     };
   }, []);
 
+  /** Abre o pagamento do Asaas para pagar o que venceu (redireciona o navegador). */
   const renovarAsaas = async () => {
     setAsaasLoading(true);
     try {
@@ -200,6 +216,7 @@ export default function RenovarAssinatura() {
     }
   };
 
+  /** Busca a assinatura recorrente ativa/pendente da empresa (tabela subscription_recurrences). */
   const loadRecurring = async (tid: string) => {
     const { data } = await supabase
       .from("subscription_recurrences" as any)
@@ -216,6 +233,7 @@ export default function RenovarAssinatura() {
     document.title = "Renovar Assinatura - Cartzy";
   }, []);
 
+  // Busca a empresa da conta logada (pelo perfil) e a assinatura recorrente dela
   useEffect(() => {
     const fetchTenantInfo = async () => {
       // Tentar buscar pelo profile.tenant_id primeiro
@@ -256,18 +274,21 @@ export default function RenovarAssinatura() {
     fetchTenantInfo();
   }, [profile?.tenant_id, user]);
 
+  /** Formata data como dd/mm/aaaa. */
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return "Não definido";
     return new Date(dateStr).toLocaleDateString("pt-BR");
   };
 
 
+  // Planos que esta empresa pode ver e se a assinatura já venceu
   const visiblePlans: Plan[] = tenantInfo ? plansForTenant(tenantInfo, currentTenantId) : [];
 
   const isExpired = tenantInfo?.subscription_ends_at
     ? new Date(tenantInfo.subscription_ends_at) < new Date()
     : false;
 
+  // ===== Seção: tela simplificada para assinatura do Asaas =====
   if (asaasSub) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-background via-background to-muted/30 py-10 px-4">
@@ -311,6 +332,7 @@ export default function RenovarAssinatura() {
     );
   }
 
+  // ===== Seção: tela com os cards de planos (Pagar.me) =====
   return (
     <div className="min-h-screen bg-gradient-to-br from-background via-background to-muted/30 py-8 px-4">
       <div className="max-w-5xl mx-auto">
@@ -470,6 +492,7 @@ export default function RenovarAssinatura() {
           </Card>
         )}
 
+        {/* Janela de pagamento da assinatura recorrente (Pagar.me) */}
         {recurringDialog && currentTenantId && user?.email && (
           <PagarmeSubscribeDialog
             open={!!recurringDialog}

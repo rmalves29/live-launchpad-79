@@ -1,3 +1,12 @@
+/**
+ * Edge function "uazapi-instance-manager" — gerencia a conexão de WhatsApp da loja pela UAZAPI.
+ * Quem chama: telas src/pages/whatsapp/ConexaoZAPI.tsx e src/pages/sendflow/Index.tsx (login da loja,
+ * conferido por authorizeTenantCaller).
+ * Ações: provision (cria a conexão automática com o token de administrador da plataforma e devolve o QR Code),
+ * save_credentials (grava URL/token digitados), init_instance, status (atualiza o telefone conectado),
+ * qrcode/connect, disconnect, reconfigure_webhook (aponta o webhook para a função uazapi-webhook).
+ * Tabela: integration_whatsapp. Chamadas à UAZAPI ficam em _shared/uazapi-api.ts.
+ */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -10,6 +19,7 @@ import {
   type UazapiConfig,
 } from "../_shared/uazapi-api.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -25,10 +35,12 @@ export function instanceNameFor(name: unknown, tenantId: string): string {
   return `${base}-${String(tenantId).slice(0, 8)}`;
 }
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -37,6 +49,7 @@ Deno.serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // ATENÇÃO: o usuário lido aqui não é usado depois (quem valida o acesso é a checagem logo abaixo).
     const authHeader = req.headers.get("Authorization") || "";
     const { data: { user } } = await supabase.auth.getUser(authHeader.replace("Bearer ", ""));
 
@@ -47,6 +60,7 @@ Deno.serve(async (req) => {
     const guard = await authorizeTenantCaller(req, supabase, tenant_id);
     if (!guard.ok) return json({ error: guard.error }, guard.status);
 
+    // Conexão atual da loja (se já tiver URL e token da UAZAPI)
     const { data: integration } = await supabase
       .from("integration_whatsapp")
       .select("id, uazapi_url, uazapi_token, uazapi_admin_token, provider")
@@ -94,6 +108,7 @@ Deno.serve(async (req) => {
         return json({ success: true, created: !cfg, qrCode: qr.qrcode, pairCode: qr.paircode, status: qr.status });
       }
 
+      // ----- save_credentials: grava URL/token informados manualmente e liga o webhook -----
       case "save_credentials": {
         const { uazapi_url, uazapi_token, uazapi_admin_token } = body;
         if (!uazapi_url || !uazapi_token) return json({ error: "uazapi_url e uazapi_token são obrigatórios" }, 400);
@@ -132,6 +147,7 @@ Deno.serve(async (req) => {
         return json({ success: true, webhook: hk });
       }
 
+      // ----- init_instance: cria uma instância com o token de administrador que a própria loja salvou -----
       case "init_instance": {
         // Cria uma nova instância usando admintoken
         const { name } = body;
@@ -154,6 +170,7 @@ Deno.serve(async (req) => {
         return json({ success: true, instance_name: instName, token: result.token });
       }
 
+      // ----- status: consulta se está conectado e salva o telefone conectado -----
       case "status": {
         if (!cfg) return json({ connected: false, status: "not_configured" });
         const result = await getInstanceStatus(cfg);
@@ -167,6 +184,7 @@ Deno.serve(async (req) => {
         return json(result);
       }
 
+      // ----- qrcode/connect: gera QR Code ou código de pareamento -----
       case "qrcode":
       case "connect": {
         if (!cfg) return json({ error: "Credenciais uazapi não configuradas" }, 400);
@@ -175,12 +193,14 @@ Deno.serve(async (req) => {
         return json({ success: true, qrCode: result.qrcode, pairCode: result.paircode, status: result.status });
       }
 
+      // ----- disconnect: desconecta o WhatsApp -----
       case "disconnect": {
         if (!cfg) return json({ error: "Credenciais uazapi não configuradas" }, 400);
         const result = await disconnectInstance(cfg);
         return json(result);
       }
 
+      // ----- reconfigure_webhook: aponta de novo o webhook para a função uazapi-webhook -----
       case "reconfigure_webhook": {
         if (!cfg) return json({ error: "Credenciais uazapi não configuradas" }, 400);
         const webhookUrl = `${supabaseUrl}/functions/v1/uazapi-webhook`;

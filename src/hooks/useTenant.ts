@@ -4,6 +4,10 @@
  * - Tenant admin/staff: usa tenant do profile automaticamente
  * 
  * IMPORTANTE: Cada usuário deve ver APENAS os dados da sua própria tenant
+ * Usado por dezenas de telas e componentes (menu, barra superior, integrações...). Cada chamada roda a busca abaixo,
+ * mas há um cache em memória por usuário para não ir ao banco de novo.
+ * Banco: funções `get_tenant_by_id` e `list_active_tenants_basic`. Também ajusta o filtro do supabaseTenant.
+ * ATENÇÃO: esta lógica é praticamente a mesma de contexts/TenantContext.tsx (duas implementações para a mesma coisa).
  */
 
 import { useEffect, useState, useRef } from 'react';
@@ -11,6 +15,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from './useAuth';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Dados da loja usados pelas telas (inclui menus ligados e data de vencimento do plano). */
 interface Tenant {
   id: string;
   name: string;
@@ -24,11 +29,13 @@ interface Tenant {
   subscription_ends_at?: string | null;
 }
 
+/** Chave do localStorage com a loja escolhida pelo super admin. */
 const PREVIEW_TENANT_KEY = 'previewTenantId';
 
 // Cache por usuário - key = user_id, value = { tenantId, tenant }
 const userTenantCache: Map<string, { tenantId: string; tenant: Tenant }> = new Map();
 
+/** Hook que devolve a loja atual do usuário (tenant), carregando, erro e se há loja válida. */
 export function useTenant() {
   const { user, profile, isLoading: authLoading } = useAuth();
   const [tenant, setTenant] = useState<Tenant | null>(null);
@@ -36,6 +43,7 @@ export function useTenant() {
   const [error, setError] = useState<string | null>(null);
   const fetchedRef = useRef<string | null>(null);
 
+  // ===== Seção: Descobrir e carregar a loja =====
   useEffect(() => {
     async function loadTenant() {
       // Se ainda está carregando auth, aguarda
@@ -53,6 +61,7 @@ export function useTenant() {
 
       const userId = user.id;
 
+      // ----- Super admin: loja escolhida no seletor (ou a primeira ativa) -----
       // Super admin pode usar preview tenant
       if (profile.role === 'super_admin') {
         const previewTenantId = localStorage.getItem(PREVIEW_TENANT_KEY);
@@ -167,6 +176,7 @@ export function useTenant() {
     loadTenant();
   }, [user?.id, profile?.tenant_id, profile?.role, authLoading]);
 
+  // ===== Seção: Retorno =====
   return {
     tenant,
     loading: loading || authLoading,

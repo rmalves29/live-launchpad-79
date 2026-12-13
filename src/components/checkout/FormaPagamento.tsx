@@ -1,12 +1,17 @@
 // Parte da tela do Checkout do sistema (/t/:slug/checkout), separada do PublicCheckout.tsx sem mudar o layout.
 // O que a tela mostra é conferido pelo teste visual tests/visual/checkout.mjs.
+// Escolha da forma de pagamento no checkout: Pix, Cartão e "Pagar na Retirada".
+// Quem usa: src/pages/pedidos/PublicCheckout.tsx (que decide quais opções a loja aceita).
+// Com InfinitePay a escolha Pix/Cartão não aparece (o próprio InfinitePay pergunta na página de pagamento).
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { CreditCard, Store } from 'lucide-react';
 import { formatCurrency } from './tipos';
 
+/** Formas de pagamento possíveis no checkout. */
 export type MetodoPagamento = 'pix' | 'card' | 'pay_on_pickup';
 
+/** Props: gateway ativo da loja, quais formas ela aceita, forma escolhida e dados do desconto Pix. */
 export interface FormaPagamentoProps {
   activePaymentProvider: 'infinitepay' | 'mp' | 'pagarme' | null;
   acceptPix: boolean;
@@ -19,6 +24,7 @@ export interface FormaPagamentoProps {
   showPayOnPickup: boolean;
 }
 
+/** Bloco de forma de pagamento do checkout público. */
 export function FormaPagamento({ activePaymentProvider, acceptPix, acceptCard, paymentMethod, setPaymentMethod, pixDiscountLoading, effectivePixPercent, currentPixDiscount, showPayOnPickup }: FormaPagamentoProps) {
   return (
     <>
@@ -33,6 +39,7 @@ export function FormaPagamento({ activePaymentProvider, acceptPix, acceptCard, p
               Forma de Pagamento
             </h4>
             <div className="space-y-2">
+              {/* Opção PIX (com selo do % de desconto quando houver) */}
               {acceptPix && (
                 <div 
                   className={`flex items-center justify-between p-3 border-2 rounded-lg cursor-pointer transition-all ${
@@ -58,6 +65,7 @@ export function FormaPagamento({ activePaymentProvider, acceptPix, acceptCard, p
                   )}
                 </div>
               )}
+              {/* Opção Cartão de Crédito */}
               {acceptCard && (
                 <div 
                   className={`flex items-center justify-between p-3 border-2 rounded-lg cursor-pointer transition-all ${
@@ -77,6 +85,7 @@ export function FormaPagamento({ activePaymentProvider, acceptPix, acceptCard, p
           </div>
         </>
       )}
+      {/* "Pagar na Retirada": marcar escolhe pay_on_pickup; desmarcar volta para Pix (ou Cartão, se a loja não aceita Pix) */}
       {showPayOnPickup && (
         <>
           <Separator />

@@ -3,6 +3,15 @@
 // Só lê o banco; quem envia e registra é a função.
 // deno-lint-ignore-file no-explicit-any
 
+/**
+ * health-rules.ts — Regras que detectam problemas no sistema inteiro (visão do super admin).
+ * Quem usa: a Edge Function system-health-check (cron a cada 15 min) e _shared/system-alerts.ts.
+ * Tabelas lidas: webhook_logs, sending_jobs, whatsapp_active_sessions, push_campaigns,
+ *   integration_bling, bling_sync_logs, internal_call_audit, tenants; RPC admin_health_cron_failures.
+ * Não grava nada nem envia nada: só devolve a lista de alertas.
+ */
+
+/** Formato de um alerta de saúde: chave estável (para não repetir), título, problema, dica e gravidade. */
 export interface HealthAlert {
   key: string;
   title: string;
@@ -12,6 +21,7 @@ export interface HealthAlert {
   severity: "warn" | "error";
 }
 
+/** Uma hora em milissegundos (base das janelas de tempo das regras). */
 const H = 3600_000;
 
 // Nome amigável dos tipos de webhook mais comuns (o resto aparece como está)
@@ -24,6 +34,7 @@ function webhookLabel(type: string): string {
   return type;
 }
 
+/** Busca o nome das lojas (tenants) pelos ids e devolve um mapa id -> nome (usado nos títulos dos alertas). */
 async function tenantNames(supabase: any, ids: string[]): Promise<Map<string, string>> {
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return new Map();
@@ -31,13 +42,19 @@ async function tenantNames(supabase: any, ids: string[]): Promise<Map<string, st
   return new Map((data || []).map((t: any) => [t.id, String(t.name || t.id).trim()]));
 }
 
+/**
+ * Roda todas as regras de saúde e devolve a lista de alertas encontrados.
+ * Recebe o cliente Supabase (com permissão de serviço) e o "agora" (dá para fixar em testes).
+ */
 export async function evaluateHealth(supabase: any, now = Date.now()): Promise<HealthAlert[]> {
   const alerts: HealthAlert[] = [];
+  // Atalho: data ISO de "agora menos X milissegundos" (início da janela de cada regra)
   const since = (ms: number) => new Date(now - ms).toISOString();
 
   // 1) Webhooks (pagamento, Bling, frete…) com mais de 20% de erro na última hora (mínimo 10 avisos)
   const { data: whRows } = await supabase.from("webhook_logs").select("webhook_type, status_code").gt("created_at", since(H));
   const byType = new Map<string, { total: number; err: number }>();
+  // Conta, por tipo de webhook, quantos avisos chegaram e quantos deram erro (sem código ou código >= 400)
   for (const row of whRows || []) {
     const t = row.webhook_type || "desconhecido";
     const e = byType.get(t) || { total: 0, err: 0 };
@@ -45,6 +62,7 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
     if (!row.status_code || row.status_code >= 400) e.err += 1;
     byType.set(t, e);
   }
+  // Só alerta se houve volume mínimo (10) e mais de 20% de erro
   for (const [type, s] of byType) {
     if (s.total >= 10 && s.err / s.total > 0.2) {
       alerts.push({
@@ -85,10 +103,12 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
   // 5–7) Bling: configuração das integrações ativas
   const { data: blings } = await supabase.from("integration_bling")
     .select("tenant_id, client_id, client_secret, token_expires_at, bling_company_id, app_mode").eq("is_active", true);
+  // Nomes das lojas com Bling ativo (para mostrar no título)
   const active = blings || [];
   const names = await tenantNames(supabase, active.map((b: any) => b.tenant_id));
   const nm = (id: string) => names.get(id) || id;
 
+  // 5) e 6) Por loja: integração sem credenciais do app próprio e acesso (token) vencido há mais de 1h
   for (const b of active) {
     if (b.app_mode !== "cartzy" && (!b.client_id || !b.client_secret)) {
       alerts.push({
@@ -111,6 +131,7 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
       });
     }
   }
+  // 7a) Lojas no aplicativo do Cartzy que ainda não têm a empresa do Bling gravada (só alerta se forem 2 ou mais)
   const semEmpresa = active.filter((b: any) => b.app_mode === "cartzy" && !b.bling_company_id);
   if (semEmpresa.length > 1) {
     alerts.push({
@@ -122,6 +143,7 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
       severity: "warn",
     });
   }
+  // 7b) O mesmo aplicativo do Bling (client_id) usado em mais de uma loja
   const byClient = new Map<string, any[]>();
   for (const b of active) if (b.client_id) byClient.set(b.client_id, [...(byClient.get(b.client_id) || []), b]);
   for (const [clientId, list] of byClient) {
@@ -139,6 +161,7 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
 
   // 8) Bling: falhas ao enviar pedido / baixar estoque na última hora (5+ por loja)
   const { data: syncErr } = await supabase.from("bling_sync_logs").select("tenant_id, action").eq("status", "error").gt("created_at", since(H));
+  // Conta as falhas por loja
   const errByTenant = new Map<string, number>();
   for (const r of syncErr || []) errByTenant.set(r.tenant_id, (errByTenant.get(r.tenant_id) || 0) + 1);
   const errNames = await tenantNames(supabase, [...errByTenant.keys()]);
@@ -173,6 +196,7 @@ export async function evaluateHealth(supabase: any, now = Date.now()): Promise<H
   // 10) P-03 (etapa 4.1): chamadas SEM identificação às funções internas nas últimas 24h.
   //     Enquanto a trava não liga, isto mostra se ainda há alguém chamando sem chave (o que seria recusado).
   const { data: semChave } = await supabase.from("internal_call_audit").select("fn").eq("caller", "sem_chave").gt("created_at", since(24 * H));
+  // Conta as chamadas sem chave por função interna
   const porFn = new Map<string, number>();
   for (const r of semChave || []) porFn.set(r.fn, (porFn.get(r.fn) || 0) + 1);
   for (const [fn, n] of porFn) {

@@ -1,21 +1,31 @@
 // Garante que a tenant (fluxo_envio) tenha uma instância uazapi provisionada.
 // Chamado no primeiro login como retry caso o signup não tenha conseguido criar.
+//
+// Quem chama: RequireFluxoScope (src/components), uma vez por sessão. Contas "só Fluxo de Envio" (escopo fluxo_envio)
+// usam WhatsApp pela UazAPI. Esta função, com o login do
+// usuário: confere o perfil, vê se a loja já tem instância (integration_whatsapp com token) e, se não tiver, cria a
+// instância na UazAPI usando a URL/token de administrador já salvos (da própria loja ou de outra linha qualquer
+// com UazAPI), grava o token e aponta o webhook da instância para a função uazapi-webhook.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { createInstance, setWebhook } from '../_shared/uazapi-api.ts';
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
+  // Atalho para responder JSON com o status escolhido
   const json = (b: unknown, s = 200) =>
     new Response(JSON.stringify(b), { status: s, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
   try {
+    // Cliente com a chave de serviço (usado também para validar o login do chamador)
     const admin = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
@@ -31,6 +41,7 @@ Deno.serve(async (req) => {
     if (userErr || !userData?.user) return json({ success: false, error: 'invalid auth' }, 401);
     const userId = userData.user.id;
 
+    // Só contas com escopo "fluxo_envio" podem usar esta função
     const { data: profile } = await admin
       .from('profiles')
       .select('tenant_id, access_scope')
@@ -48,6 +59,7 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (!tenant) return json({ success: false, error: 'tenant not found' });
 
+    // Integração UazAPI já existente da loja (se houver)
     const { data: existing } = await admin
       .from('integration_whatsapp')
       .select('id, uazapi_url, uazapi_admin_token, uazapi_token, instance_name')
@@ -77,6 +89,7 @@ Deno.serve(async (req) => {
     }
     if (!url || !adminToken) return json({ success: false, error: 'uazapi base not configured' });
 
+    // Nome da instância: o já salvo ou "<nome da loja> - FL"
     const instName = existing?.instance_name || `${tenant.name} - FL`;
     const webhookSecret = crypto.randomUUID();
 
@@ -92,6 +105,7 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Cria a instância na UazAPI e grava o token dela
     const created = await createInstance(
       { url, adminToken },
       instName,
@@ -101,11 +115,13 @@ Deno.serve(async (req) => {
       return json({ success: false, error: created.error || 'createInstance failed' });
     }
 
+    // ATENÇÃO: esta gravação filtra só pela loja (não pelo provedor); se a loja tiver também uma linha de Z-API, ela recebe o token da UazAPI.
     await admin
       .from('integration_whatsapp')
       .update({ uazapi_token: created.token, updated_at: new Date().toISOString() })
       .eq('tenant_id', tenant.id);
 
+    // Aponta o webhook da instância para a função uazapi-webhook (falha aqui só vai para o log)
     await setWebhook(
       { url, token: created.token },
       `${Deno.env.get('SUPABASE_URL')}/functions/v1/uazapi-webhook`,

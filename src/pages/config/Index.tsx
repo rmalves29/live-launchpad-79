@@ -1,3 +1,11 @@
+/**
+ * Tela de Configurações do sistema (rota /config, liberada para tenant_admin e super_admin pelo FeatureGate "configuracoes").
+ * É basicamente um conjunto de abas que montam componentes prontos de src/components:
+ * Configurações (checklist de integrações, WhatsApp, Melhor Envio), Empresa, Frete, Grupos, Cupons, Brindes,
+ * Categorias, Promoções (e limites de compra), Impressora e, só para o super admin, Empresas (TenantsManager + simulador).
+ * Lê direto as tabelas `integration_mp`, `shipping_integrations` (melhor_envio) e `app_settings` só para os cartões
+ * de resumo que o super admin vê. A aba inicial pode vir na URL (?tab=...).
+ */
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,6 +36,8 @@ import { formatBrasiliaDate } from '@/lib/date-utils';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 
+// ===== Seção: Tipos dos dados mostrados nos cartões de resumo =====
+/** Dados do evento mostrados no cartão "Configurações do Evento". */
 interface SystemConfig {
   event_date: string;
   event_type: string;
@@ -35,6 +45,7 @@ interface SystemConfig {
   handling_days: number;
 }
 
+/** Integração do Mercado Pago (tabela `integration_mp`). */
 interface MercadoPagoIntegration {
   access_token: string;
   client_id: string;
@@ -43,6 +54,7 @@ interface MercadoPagoIntegration {
   is_active: boolean;
 }
 
+/** Integração do Melhor Envio (tabela `shipping_integrations`, provider 'melhor_envio'). */
 interface MelhorEnvioIntegration {
   client_id: string;
   client_secret: string;
@@ -52,6 +64,8 @@ interface MelhorEnvioIntegration {
   is_active: boolean;
 }
 
+// ===== Seção: Componente da tela =====
+/** Tela de configurações. Só o super admin (isMaster) vê os blocos globais e a aba Empresas. */
 const Config = () => {
   const { toast } = useToast();
   const [searchParams] = useSearchParams();
@@ -64,6 +78,7 @@ const Config = () => {
   const [loadingSettings, setLoadingSettings] = useState(false);
   const [appSettings, setAppSettings] = useState<any>(null);
 
+  // Carrega as integrações (Mercado Pago, Melhor Envio) e o app_settings para os cartões de resumo.
   const loadSettings = async () => {
     setLoadingSettings(true);
     try {
@@ -122,6 +137,8 @@ const Config = () => {
     }
   };
 
+  // Ao abrir a tela: monta os dados do evento e carrega as configurações.
+  // ATENÇÃO: data e tipo do evento são fixos (mock) e appSettings ainda é null aqui, então "Disponibilidade" sempre mostra 3 dias.
   useEffect(() => {
     // Mock configuration data - in real implementation, this would come from backend
     const mockConfig: SystemConfig = {
@@ -135,6 +152,7 @@ const Config = () => {
     loadSettings();
   }, []);
 
+  // Cartões de resumo (só super admin): evento, Melhor Envio e Mercado Pago.
   const configSections = [
     {
       title: 'Configurações do Evento',
@@ -164,6 +182,7 @@ const Config = () => {
     }
   ];
 
+  // Cartões "Status das Integrações" com link para a documentação de cada serviço.
   const integrationDocs = [
     {
       title: 'Mercado Pago',
@@ -188,6 +207,7 @@ const Config = () => {
     }
   ];
 
+  /** Formata o valor de um item do cartão conforme o tipo (data, selo, link, segredo cortado, código, status). */
   const formatValue = (value: string | undefined, type: string) => {
     if (!value) return 'Não configurado';
 
@@ -219,6 +239,7 @@ const Config = () => {
     }
   };
 
+  // Enquanto verifica o login mostra "Carregando"; sem usuário logado mostra "Acesso Negado".
   if (isLoading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
@@ -241,6 +262,7 @@ const Config = () => {
     );
   }
 
+  // Estilo das abas (sublinhado roxo na aba ativa).
   const tabTriggerClass =
     "flex items-center gap-1.5 px-4 py-2.5 text-[13px] font-medium text-slate-500 whitespace-nowrap rounded-none border-b-2 border-transparent bg-transparent hover:text-[#4f46e5] data-[state=active]:text-[#4f46e5] data-[state=active]:border-[#4f46e5] data-[state=active]:shadow-none transition-colors";
 
@@ -256,6 +278,7 @@ const Config = () => {
           </p>
         </div>
 
+        {/* Abas: a inicial vem de ?tab= na URL; sem isso, super admin abre em "Configurações" e a loja em "Empresa" */}
         <Tabs defaultValue={searchParams.get('tab') || (isMaster ? 'config' : 'company')} className="w-full">
           <div className="border-b border-slate-200 px-8 sticky top-0 bg-white z-10 overflow-x-auto">
             <TabsList className="h-auto p-0 bg-transparent rounded-none gap-0 justify-start">
@@ -392,20 +415,24 @@ const Config = () => {
                   </Card>
                 </TabsContent>
 
+              {/* Aba Empresa: dados da loja */}
               <TabsContent value="company" className="space-y-6 mt-6">
                 <CompanySettings />
               </TabsContent>
 
+              {/* Aba Frete: opções de frete, dias extras e pagamento na retirada */}
               <TabsContent value="shipping" className="space-y-6 mt-6">
                 <ShippingOptionsManager />
                 <ShippingExtraDays />
                 <PayOnPickupSettings />
               </TabsContent>
 
+              {/* Aba Grupos de WhatsApp */}
               <TabsContent value="groups" className="space-y-6 mt-6">
                 <WhatsAppGroupsManager />
               </TabsContent>
 
+              {/* Abas de Cupons, Brindes, Categorias, Promoções (+ limites de compra) e Impressora */}
               <TabsContent value="coupons" className="space-y-6 mt-6">
                 <CouponsManager />
               </TabsContent>
@@ -427,6 +454,7 @@ const Config = () => {
                 <PrinterSettings />
               </TabsContent>
 
+              {/* Aba Empresas: gestão de tenants e simulador (só super admin) */}
               {isMaster && (
                 <TabsContent value="tenants" className="space-y-6 mt-6">
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

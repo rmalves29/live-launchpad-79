@@ -1,3 +1,15 @@
+/**
+ * AsaasIntegration — tela de configuração do Asaas (em Integrações).
+ *
+ * O que faz: guarda a chave de API do Asaas, ambiente (sandbox/produção), liga/desliga a integração e mostra
+ * a URL + token do webhook e os eventos que precisam ser cadastrados no painel do Asaas.
+ * Atenção ao uso: o Asaas aqui cobra a ASSINATURA mensal do Cartzy vendida pelo site (link recorrente, só cartão);
+ * não é forma de pagamento dos pedidos das lojas.
+ *
+ * Quem usa: src/components/TenantIntegrationsPage.tsx.
+ * Banco: tabela integration_asaas (leitura e upsert por tenant_id).
+ * Edge Function relacionada: "asaas-webhook" (recebe os avisos do Asaas; o token gerado aqui autentica o aviso).
+ */
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -10,10 +22,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, Copy, RefreshCw, Info } from 'lucide-react';
 
+/** Props: id da loja dona da configuração. */
 interface Props {
   tenantId: string;
 }
 
+/** Linha da tabela integration_asaas. */
 interface AsaasRow {
   id: string;
   api_key: string | null;
@@ -22,7 +36,9 @@ interface AsaasRow {
   is_active: boolean;
 }
 
+/** Endereço do webhook a cadastrar no Asaas (função asaas-webhook do Supabase). */
 const WEBHOOK_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/asaas-webhook`;
+/** Eventos que precisam ser marcados no webhook do Asaas. */
 const EVENTOS = [
   'PAYMENT_CONFIRMED',
   'PAYMENT_RECEIVED',
@@ -31,12 +47,14 @@ const EVENTOS = [
   'SUBSCRIPTION_INACTIVATED',
 ];
 
+/** Gera um token aleatório de 48 caracteres hexadecimais (24 bytes) para autenticar o webhook. */
 function novoToken() {
   const b = new Uint8Array(24);
   crypto.getRandomValues(b);
   return Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+/** Tela do Asaas: formulário da chave + bloco com dados do webhook. */
 export default function AsaasIntegration({ tenantId }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -45,6 +63,8 @@ export default function AsaasIntegration({ tenantId }: Props) {
   const [webhookToken, setWebhookToken] = useState('');
   const [ativo, setAtivo] = useState(true);
 
+    // ===== Seção: Carregar e salvar a configuração =====
+    // Lê a configuração salva da loja
   const { data: row, isLoading } = useQuery({
     queryKey: ['asaas-integration', tenantId],
     queryFn: async () => {
@@ -55,6 +75,7 @@ export default function AsaasIntegration({ tenantId }: Props) {
     enabled: !!tenantId,
   });
 
+    // Preenche o formulário com o que está salvo; se não há nada salvo, já gera um token novo
   useEffect(() => {
     if (row) {
       setApiKey(row.api_key || '');
@@ -66,6 +87,7 @@ export default function AsaasIntegration({ tenantId }: Props) {
     }
   }, [row, isLoading]);
 
+    /** Salva (upsert) chave, token, ambiente e ativo. Exige chave e token com 24+ caracteres. */
   const salvar = useMutation({
     mutationFn: async () => {
       if (!apiKey.trim()) throw new Error('Informe a chave de API do Asaas');
@@ -89,6 +111,7 @@ export default function AsaasIntegration({ tenantId }: Props) {
     onError: (e: Error) => toast({ title: 'Não foi possível salvar', description: e.message, variant: 'destructive' }),
   });
 
+    /** Copia um texto e avisa. */
   const copiar = (texto: string, rotulo: string) => {
     navigator.clipboard?.writeText(texto).then(() => toast({ title: `${rotulo} copiado` })).catch(() => undefined);
   };
@@ -101,8 +124,10 @@ export default function AsaasIntegration({ tenantId }: Props) {
     );
   }
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+            {/* Chave de API, sandbox, ativo e botão Salvar */}
       <Card>
         <CardHeader>
           <CardTitle>Asaas</CardTitle>
@@ -148,6 +173,7 @@ export default function AsaasIntegration({ tenantId }: Props) {
         </CardContent>
       </Card>
 
+            {/* Dados para cadastrar o webhook no Asaas */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Webhook (cadastrar no painel do Asaas)</CardTitle>

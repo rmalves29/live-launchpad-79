@@ -1,3 +1,9 @@
+/**
+ * Arquivo: main.tsx
+ * Ponto de entrada do front: monta o <App /> na div #root (index.html).
+ * Também: recarrega a página quando uma publicação nova deixou arquivos antigos sem existir,
+ * e liga o Sentry (monitor de erros) só depois que a página já carregou.
+ */
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -9,6 +15,7 @@ import {
 import App from "./App.tsx";
 import "./index.css";
 
+/** Endereço do projeto no Sentry, para onde vão os erros do navegador. */
 const SENTRY_DSN = "https://335d719db5d30da02c337fde1fb59194@o4511536610607104.ingest.us.sentry.io/4511536728637440";
 
 // O Sentry (cerca de 1 MB sem compactar) saiu do pacote principal: carrega depois que a página já está na tela.
@@ -56,10 +63,12 @@ function reloadOnStaleChunk(): boolean {
   window.location.reload();
   return true;
 }
+// Erro ao carregar um pedaço do código (publicação nova): recarrega
 window.addEventListener("vite:preloadError", (e) => {
   // Só suprime o erro se de fato for recarregar; senão o import resolve "undefined" e quebra a tela.
   if (reloadOnStaleChunk()) e.preventDefault();
 });
+// Mesmo caso quando o erro chega como promessa rejeitada (import dinâmico falhou)
 window.addEventListener("unhandledrejection", (e) => {
   const msg = String((e as PromiseRejectionEvent).reason?.message || "");
   if (/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(msg)) {
@@ -67,12 +76,14 @@ window.addEventListener("unhandledrejection", (e) => {
   }
 });
 
+// Desenha o app na tela
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
   </StrictMode>,
 );
 
+// Carrega o Sentry quando o navegador estiver livre (ou depois de 2 s)
 if ("requestIdleCallback" in window) {
   (window as any).requestIdleCallback(() => { initSentry().catch(() => {}); }, { timeout: 4000 });
 } else {

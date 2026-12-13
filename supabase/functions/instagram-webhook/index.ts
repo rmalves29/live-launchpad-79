@@ -12,6 +12,21 @@
  *    - Envia DM de confirmação via Graph API
  */
 
+/*
+ * Resumo para quem está chegando agora:
+ * - Quem chama: a Meta (webhook oficial do Instagram), a sincronização por minuto de comentários
+ *   (instagram-sync-live-comments) e o "ensaio" da tela, que mandam o cabeçalho x-internal-key.
+ * - Tabelas usadas: integration_instagram (qual loja é dona da conta), instagram_live_comments (cada comentário
+ *   e o status dele), products, carts, cart_items, orders, customers, whatsapp_templates, webhook_logs e instagram_dm_log.
+ * - Funções do banco: reserve_product_stock e release_product_stock (reserva/devolve estoque de forma atômica).
+ * - APIs externas: Graph API do Instagram/Facebook (DM, private reply, resposta pública) e a função
+ *   zapi-send-item-added (WhatsApp de "item adicionado").
+ * - Regras importantes: só código EXATO de produto; o primeiro comentário leva a última peça; a Meta permite
+ *   só UMA private reply por comentário; lojas com "Vendas pelo Instagram" (instagram_vendas) seguem outro caminho
+ *   (sacola + link pelo WhatsApp), sem DM de item adicionado aqui.
+ */
+
+// ===== Seção: Configuração e verificação da assinatura da Meta =====
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   addToWaitlist,
@@ -24,6 +39,7 @@ import {
   upsertSaleBag,
 } from '../_shared/instagram-sales.ts';
 
+/** Cabeçalhos CORS devolvidos nas respostas. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -37,12 +53,14 @@ const SIGNATURE_SECRETS = [Deno.env.get('INSTAGRAM_APP_SECRET'), Deno.env.get('F
 // Sem isso fica em modo "só registra" (aviso no log) para não derrubar entregas reais da Meta.
 const ENFORCE_SIGNATURE = Deno.env.get('INSTAGRAM_WEBHOOK_ENFORCE_SIGNATURE') === 'true';
 
+/** Calcula o HMAC-SHA256 (em hexadecimal) do corpo usando o segredo do app. */
 async function hmacHex(secret: string, payload: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
   return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Compara duas strings em tempo constante (evita ataque de tempo na checagem da assinatura). */
 function safeEqual(a: string, b: string) {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -50,6 +68,10 @@ function safeEqual(a: string, b: string) {
   return diff === 0;
 }
 
+/**
+ * Confere o cabeçalho X-Hub-Signature-256 enviado pela Meta contra cada segredo configurado.
+ * Devolve true se alguma assinatura bater.
+ */
 async function verifyMetaSignature(rawBody: string, header: string | null): Promise<boolean> {
   if (!header || !header.startsWith('sha256=')) return false;
   const received = header.slice('sha256='.length).toLowerCase();
@@ -59,13 +81,17 @@ async function verifyMetaSignature(rawBody: string, header: string | null): Prom
   return false;
 }
 
+// Token que a Meta precisa mandar no GET de validação do webhook (tem um valor padrão se a variável não existir).
 const WEBHOOK_VERIFY_TOKEN = Deno.env.get('INSTAGRAM_WEBHOOK_VERIFY_TOKEN') || 'orderzap_instagram_verify';
 
 // Regex para capturar código do produto com quantidade opcional
 // Formatos: "C517 2x", "2x C517", "C5172x", "2xC517", "C517" (default qty=1)
 const PRODUCT_WITH_QTY_REGEX = /\b(\d{1,3})\s*[xX]\s*([A-Za-z]{1,4}[-]?[0-9]{1,6})\b|\b([A-Za-z]{1,4}[-]?[0-9]{1,6})\s*(\d{1,3})\s*[xX]\b|\b([A-Za-z]{1,4}[-]?[0-9]{1,6})\b/i;
+// Campos do webhook que tratamos como comentário (post comum e comentário de live).
 const COMMENT_FIELDS = new Set(['comments', 'live_comments']);
 
+// ===== Seção: Tipos do payload e da integração =====
+/** Um "entry" do webhook: mudanças em comentários (changes) e/ou mensagens do Direct (messaging). */
 interface InstagramWebhookEntry {
   id: string;
   time: number;
@@ -100,11 +126,13 @@ interface InstagramWebhookEntry {
   }>;
 }
 
+/** Corpo completo que a Meta manda no POST. */
 interface InstagramWebhookPayload {
   object: string;
   entry: InstagramWebhookEntry[];
 }
 
+/** Linha da tabela integration_instagram já com os dados da loja (tenants) juntos. */
 interface InstagramIntegrationRecord {
   id: string;
   tenant_id: string;
@@ -117,10 +145,12 @@ interface InstagramIntegrationRecord {
   tenants?: { slug?: string | null; name?: string | null } | Array<{ slug?: string | null; name?: string | null }>;
 }
 
+// ===== Seção: Entrada principal do webhook (GET de validação e POST de eventos) =====
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const timestamp = new Date().toISOString();
 
+    // GET: a Meta valida o webhook; devolvemos o "challenge" só se o token conferir.
   if (req.method === 'GET') {
     const hubMode = url.searchParams.get('hub.mode');
     const hubVerifyToken = url.searchParams.get('hub.verify_token');
@@ -150,6 +180,7 @@ Deno.serve(async (req) => {
     return new Response('Method not allowed', { status: 405, headers: corsHeaders });
   }
 
+    // POST: processa os eventos enviados.
   try {
     const rawBody = await req.text();
 
@@ -170,6 +201,7 @@ Deno.serve(async (req) => {
       }
     }
 
+        // Lê o corpo, grava uma cópia no log e ignora objetos que não são do Instagram.
     const body: InstagramWebhookPayload = JSON.parse(rawBody);
     console.log(`[${timestamp}] [instagram-webhook] POST received:`, JSON.stringify(body, null, 2));
 
@@ -184,6 +216,7 @@ Deno.serve(async (req) => {
       });
     }
 
+        // Cada "entry" é uma conta (página/Instagram). Descobre a loja dona dela antes de tudo.
     for (const entry of body.entry) {
       const sourceId = entry.id;
       console.log(`[${timestamp}] [instagram-webhook] Processing entry for source: ${sourceId}`);
@@ -244,12 +277,14 @@ Deno.serve(async (req) => {
 
       if (!entry.changes) continue;
 
+            // ===== Seção: Processamento de cada comentário =====
       for (const change of entry.changes) {
         if (!COMMENT_FIELDS.has(change.field)) {
           console.log(`[${timestamp}] [instagram-webhook] Ignoring field: ${change.field}`);
           continue;
         }
 
+                // Dados do comentário: quem comentou, texto, mídia e o código de produto (com quantidade) extraído do texto.
         const { value } = change;
         const buyerIgId = value.from.id;
         // For DMs, use the Instagram-Scoped ID (IGSID) if available
@@ -301,6 +336,7 @@ Deno.serve(async (req) => {
 
         console.log(`[${timestamp}] [instagram-webhook] Comment from @${buyerUsername} (${buyerId}) [${change.field}]: "${commentText}"`);
 
+                // Evita processar o mesmo comentário duas vezes (pode chegar pelo webhook e pela sincronização).
         if (commentId) {
           const { data: existingComment, error: existingCommentError } = await supabase
             .from('instagram_live_comments')
@@ -366,6 +402,7 @@ Deno.serve(async (req) => {
           }
         }
 
+                // ----- Busca do produto pelo código -----
         let product = null;
 
         // Para comentários de live, filtrar apenas produtos com sale_type LIVE ou AMBOS
@@ -397,6 +434,7 @@ Deno.serve(async (req) => {
           product = exactProducts.find((p: any) => Number(p.stock) > 0) || exactProducts[0];
         }
 
+                // Produto não achado: se existir mas não for de live, marca como "not_for_live"; senão fica "not_found".
         if (!product) {
           // Check if product exists but is not for LIVE (sale_type mismatch)
           if (isLiveComment) {
@@ -431,6 +469,7 @@ Deno.serve(async (req) => {
           continue;
         }
 
+                // Coloca a cliente na lista de espera do produto (só para "Vendas pelo Instagram" e fora do ensaio).
         const joinWaitlist = async () => {
           if (!salesCtx || isSimulated) return;
           await addToWaitlist(supabase, {
@@ -440,6 +479,7 @@ Deno.serve(async (req) => {
           });
         };
 
+                // ----- Estoque: esgotado ou reserva atômica -----
         if (product.stock <= 0) {
           console.log(`[${timestamp}] [instagram-webhook] Product out of stock: ${product.code}`);
           await joinWaitlist();
@@ -472,6 +512,7 @@ Deno.serve(async (req) => {
         }
 
         console.log(`[${timestamp}] [instagram-webhook] Stock reserved: ${product.code} -${requestedQty} (restante=${reservedStock})`);
+                // Devolve ao estoque a quantidade reservada quando algum passo seguinte falha.
         const releaseReservedStock = async (reason: string) => {
           const { error: releaseError } = await supabase.rpc('release_product_stock', {
             p_product_id: product.id,
@@ -486,6 +527,7 @@ Deno.serve(async (req) => {
         const brasiliaTime = new Date(nowUtc.getTime() + brasiliaOffset * 60 * 60 * 1000);
         const today = brasiliaTime.toISOString().split('T')[0];
 
+                // ----- Cliente, carrinho e itens -----
         // Buscar cliente cadastrado pelo @instagram
         const customerData = await resolveCustomerByInstagram(supabase, tenantId, buyerUsername, timestamp);
         const customerPhone = customerData?.phone || `@${buyerUsername || buyerId}`;
@@ -501,6 +543,7 @@ Deno.serve(async (req) => {
           continue;
         }
 
+                // Procura o carrinho aberto desse comprador; se não houver, cria um novo.
         let { data: cart } = await supabase
           .from('carts')
           .select('*')
@@ -546,6 +589,7 @@ Deno.serve(async (req) => {
           }
         }
 
+                // Se o produto já está no carrinho soma a quantidade; senão insere um item novo.
         const { data: existingItem } = await supabase
           .from('cart_items')
           .select('*')
@@ -553,6 +597,7 @@ Deno.serve(async (req) => {
           .eq('product_id', product.id)
           .maybeSingle();
 
+                // Preço usado no carrinho: promocional quando existir, senão o preço normal.
         const effectiveUnitPrice = (product.promotional_price && product.promotional_price > 0)
           ? product.promotional_price
           : product.price;
@@ -602,6 +647,7 @@ Deno.serve(async (req) => {
         await updateLiveCommentStatus(supabase, tenantId, commentId, commentStatus, timestamp, true);
         await autoReply('added', product.name);
 
+                // ----- Pedido: recalcula o total do carrinho e cria/atualiza o pedido ligado a ele -----
         const { data: cartItems } = await supabase
           .from('cart_items')
           .select('unit_price, qty, product_name')
@@ -666,6 +712,7 @@ Deno.serve(async (req) => {
           }
         }
 
+                // Liga o comentário ao pedido gerado (para aparecer na tela de comentários).
         if (order?.id && commentId) {
           const { error: linkError } = await supabase
             .from('instagram_live_comments')
@@ -702,6 +749,7 @@ Deno.serve(async (req) => {
         }
 
 
+                // ----- Envio da DM no Instagram (fluxo antigo, lojas sem "Vendas pelo Instagram") -----
         if (isSimulated) {
           console.log(`[${timestamp}] [instagram-webhook] Ensaio: DM/WhatsApp não enviados para ${commentId}`);
         } else if (pageAccessToken) {
@@ -714,12 +762,14 @@ Deno.serve(async (req) => {
           } else {
             const checkoutUrl = `https://app.cartzy.com.br/t/${tenantSlug}/checkout`;
             const cadastroUrl = `https://app.cartzy.com.br/t/${tenantSlug}/cadastro-instagram`;
+                        // ATENÇÃO: o valor mostrado na DM usa o preço normal do produto, mesmo quando o carrinho usou o preço promocional.
             const priceFormatted = `R$ ${product.price.toFixed(2).replace('.', ',')}`;
             const totalFormatted = `R$ ${total.toFixed(2).replace('.', ',')}`;
             const qtyLabel = requestedQty > 1 ? ` (${requestedQty}x)` : '';
 
             console.log(`[${timestamp}] [instagram-webhook] DM recipient: ${dmRecipientId} (IGSID: ${buyerIgsid || 'N/A'}, IG ID: ${buyerIgId})`);
 
+                        // Template da DM de cadastro (tipo DM_INSTAGRAM_CADASTRO); se estiver desativado, não envia.
             const { data: dmTemplate } = await supabase
               .from('whatsapp_templates')
               .select('content, is_active')
@@ -732,6 +782,7 @@ Deno.serve(async (req) => {
             // valor e total) sair com sucesso, não enviamos a de "item adicionado" para o mesmo comentário.
             let cadastroDmSent = false;
 
+                        // Cliente sem cadastro ou sem telefone: manda a DM pedindo o cadastro (se a loja ligou essa opção).
             if ((!hasRegistration || !hasPhone) && integration.send_cadastro_dm && !dmCadastroDisabled) {
               let cadastroDmMessage = '';
               if (dmTemplate?.content) {
@@ -833,6 +884,7 @@ Deno.serve(async (req) => {
           console.log(`[${timestamp}] [instagram-webhook] No page_access_token, skipping DM`);
         }
 
+                // ----- WhatsApp de "item adicionado" para quem já tem telefone cadastrado -----
         // WhatsApp direto se tem telefone
         if (hasPhone && order && !isSimulated) {
           await triggerWhatsAppItemAdded(supabase, tenantId, customerData.phone, product, order, timestamp, requestedQty);
@@ -854,11 +906,16 @@ Deno.serve(async (req) => {
   }
 });
 
+// ===== Seção: Funções auxiliares (código, loja, logs e status do comentário) =====
 // Escapa curingas do LIKE/ILIKE para que a busca seja por igualdade exata (sem %, _ ou \ interpretados).
 function escapeLikeExact(value: string) {
   return value.replace(/[\\%_]/g, (ch) => '\\' + ch);
 }
 
+/**
+ * Extrai o código do produto e a quantidade de um comentário (ex.: "C517 2x", "2x C517", "C517").
+ * Devolve o código cru, o código normalizado (maiúsculo, sem hífen) e a quantidade (1 a 99), ou null.
+ */
 function extractProductCode(commentText: string) {
   const match = commentText.match(PRODUCT_WITH_QTY_REGEX);
   if (!match) return null;
@@ -876,12 +933,14 @@ function extractProductCode(commentText: string) {
   };
 }
 
+/** Devolve o slug da loja vindo do join com tenants (que pode chegar como objeto ou como lista). */
 function getTenantSlug(tenants: InstagramIntegrationRecord['tenants']) {
   if (!tenants) return '';
   if (Array.isArray(tenants)) return tenants[0]?.slug || '';
   return tenants.slug || '';
 }
 
+/** Guarda o corpo do webhook na tabela webhook_logs (se falhar, só avisa no log). */
 async function insertWebhookLog(supabase: ReturnType<typeof createClient>, body: InstagramWebhookPayload, timestamp: string) {
   try {
     const { error } = await supabase.from('webhook_logs').insert({
@@ -898,6 +957,10 @@ async function insertWebhookLog(supabase: ReturnType<typeof createClient>, body:
   }
 }
 
+/**
+ * Grava o comentário em instagram_live_comments.
+ * Devolve 'inserted', 'duplicate' (código 23505 = índice único já tem esse comentário) ou 'error'.
+ */
 async function insertLiveComment(
   supabase: ReturnType<typeof createClient>,
   payload: {
@@ -924,6 +987,7 @@ async function insertLiveComment(
   return 'inserted';
 }
 
+/** Atualiza o status do comentário (added, out_of_stock, not_found etc.) e se o produto foi achado. */
 async function updateLiveCommentStatus(
   supabase: ReturnType<typeof createClient>,
   tenantId: string,
@@ -943,6 +1007,11 @@ async function updateLiveCommentStatus(
   }
 }
 
+// ===== Seção: Descobrir qual integração (loja) é dona da conta =====
+/**
+ * Entre várias integrações candidatas, escolhe a melhor: page_id igual ao da origem pesa mais,
+ * depois ter token de página, depois token do Instagram; empate vai para a atualizada por último.
+ */
 function pickBestIntegration(
   rows: any[],
   sourceId: string,
@@ -963,6 +1032,10 @@ function pickBestIntegration(
   return sorted[0] as InstagramIntegrationRecord;
 }
 
+/**
+ * Acha a integração ativa da conta que gerou o evento (pelo page_id ou instagram_account_id).
+ * Plano B: se não achar, usa o @ do dono da conta que aparece num comentário dele mesmo.
+ */
 async function findIntegrationForEntry(
   supabase: ReturnType<typeof createClient>,
   entry: InstagramWebhookEntry,
@@ -999,6 +1072,7 @@ async function findIntegrationForEntry(
     return null;
   }
 
+    // Plano B: busca a integração pelo nome de usuário do Instagram.
   const { data: fallbackRows, error: fallbackError } = await supabase
     .from('integration_instagram')
     .select('*, tenants!inner(id, slug, name)')
@@ -1020,6 +1094,7 @@ async function findIntegrationForEntry(
 }
 
 
+/** Se o id que a Meta usou no webhook for diferente do page_id salvo, atualiza a integração com esse id. */
 async function syncWebhookSourceId(
   supabase: ReturnType<typeof createClient>,
   integration: InstagramIntegrationRecord,
@@ -1044,6 +1119,8 @@ async function syncWebhookSourceId(
   console.log(`[${timestamp}] [instagram-webhook] Synced webhook source id ${sourceId} to integration ${integration.id}`);
 }
 
+// ===== Seção: Envio de mensagens no Instagram =====
+/** Responde em privado a um comentário (private reply). Devolve sucesso/erro e o canal usado. */
 async function sendInstagramPrivateReply(
   commentId: string,
   accessToken: string,
@@ -1107,6 +1184,10 @@ async function logInstagramDm(
   }
 }
 
+/**
+ * Envia a mensagem para a compradora: tenta primeiro a private reply do comentário e,
+ * se falhar (ou não houver comentário), tenta a DM normal pelo id do destinatário.
+ */
 async function sendInstagramDM(
   recipientId: string,
   accessToken: string,
@@ -1164,6 +1245,8 @@ async function sendInstagramDM(
 }
 
 
+// ===== Seção: Cliente cadastrado e WhatsApp =====
+/** Dados do cliente cadastrado que usamos no pedido (telefone, nome, endereço, se está bloqueado). */
 interface ResolvedCustomer {
   phone: string;
   name: string;
@@ -1177,6 +1260,7 @@ interface ResolvedCustomer {
   is_blocked?: boolean | null;
 }
 
+/** Procura o cliente da loja pelo @ do Instagram (sem diferenciar maiúsculas). Devolve null se não achar. */
 async function resolveCustomerByInstagram(
   supabase: ReturnType<typeof createClient>,
   tenantId: string,
@@ -1208,6 +1292,7 @@ async function resolveCustomerByInstagram(
   return customer as ResolvedCustomer;
 }
 
+/** Chama a função zapi-send-item-added para mandar o WhatsApp de "item adicionado" ao cliente. */
 async function triggerWhatsAppItemAdded(
   supabase: ReturnType<typeof createClient>,
   tenantId: string,
@@ -1245,6 +1330,10 @@ async function triggerWhatsAppItemAdded(
   }
 }
 
+/**
+ * Preenche o template de "item adicionado" com os dados do produto e do pedido.
+ * Aceita variáveis no formato com chaves duplas ou simples; as que sobrarem são apagadas.
+ */
 function renderItemAddedTemplate(
   template: string,
   data: {
@@ -1279,6 +1368,7 @@ function renderItemAddedTemplate(
     .replace(v('itens_pedido'), data.itemsList)
     .replace(v('link_checkout'), data.checkoutUrl)
     .replace(v('checkout_url'), data.checkoutUrl)
+        // ATENÇÃO: a variável link_cadastro é trocada pelo link do checkout (não pelo link de cadastro).
     .replace(v('link_cadastro'), data.checkoutUrl);
 
   // Remove variáveis não suportadas remanescentes (formato {{dupla}} ou {simples})

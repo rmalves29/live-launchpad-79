@@ -1,13 +1,24 @@
+/**
+ * Edge function "support-chat" — chat de suporte com IA (botão de ajuda do sistema, src/components/WhatsAppSupportButton.tsx).
+ * Recebe a mensagem e a loja; cria/continua a conversa, monta o contexto (FAQ geral do Cartzy + base de conhecimento
+ * global e da loja), pergunta para a IA (gateway da Lovable, modelo Gemini) e devolve a resposta.
+ * Se a IA marcar que não resolveu várias vezes seguidas (ou o usuário pedir), escala para um humano: gera um resumo
+ * da conversa e manda por WhatsApp (função zapi-proxy) para o telefone de suporte da loja.
+ * Tabelas: support_settings, support_conversations, support_messages, knowledge_base, tenants.
+ * Limite: 30 mensagens por minuto (enforceRateLimit, chave "support-chat").
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { CARTZY_FAQ } from "./cartzy_faq.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Dados que a tela envia: mensagem, loja, conversa (se já existir), dados do cliente e se é para forçar o humano. */
 interface SupportChatRequest {
   message: string;
   tenant_id: string;
@@ -18,6 +29,7 @@ interface SupportChatRequest {
   force_escalation?: boolean;
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -185,6 +197,8 @@ ${knowledgeContext}
 Quando detectar esses indicadores, adicione no final da sua resposta:
 [PRECISA_HUMANO]`;
 
+    // ATENÇÃO: o histórico já inclui a mensagem atual (salva logo acima) e ela é mandada de novo no fim,
+    // então a IA recebe a última pergunta duas vezes.
     const conversationHistory = history?.map(msg => ({
       role: msg.role as "user" | "assistant",
       content: msg.content
@@ -226,6 +240,7 @@ Quando detectar esses indicadores, adicione no final da sua resposta:
     const aiResponse = await response.json();
     let assistantMessage = aiResponse.choices?.[0]?.message?.content || "Desculpe, não consegui processar sua mensagem.";
 
+    // ===== Seção: Decide se precisa passar para um atendente humano =====
     // Verificar se precisa escalar para humano
     const needsHuman = assistantMessage.includes("[PRECISA_HUMANO]");
     assistantMessage = assistantMessage.replace("[PRECISA_HUMANO]", "").trim();

@@ -1,13 +1,26 @@
+/**
+ * melhor-envio-labels: cuida da etiqueta de um pedido no Melhor Envio (API v2).
+ *
+ * Quem chama: a tela de Etiquetas (src/pages/etiquetas) e a função tracking-posted-sync (status periódico).
+ * Ações recebidas no corpo: create_shipment (põe a remessa no carrinho do Melhor Envio), buy_shipment (paga o frete
+ * com o saldo da conta da loja), get_label (gera e devolve o link da etiqueta), get_status (rastreio/postagem)
+ * e cancel_shipment. Campo opcional service_id força o serviço de frete.
+ * Tabelas: shipping_integrations (token da loja, provider melhor_envio, sandbox), orders, cart_items, customers,
+ * tenants (dados do remetente) e webhook_logs (aparece em "Logs de Integração").
+ * API externa: melhorenvio.com.br/api/v2 (ou sandbox), com token Bearer.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+/** Cabeçalhos CORS da resposta. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
 // Função helper para salvar logs de integração
+// Grava cada chamada (pedido, ação, status e resposta) em webhook_logs.
 async function saveIntegrationLog(
   supabase: any,
   tenant_id: string,
@@ -34,6 +47,7 @@ async function saveIntegrationLog(
 }
 
 // Mapeamento de transportadoras para service IDs do Melhor Envio
+// Texto (transportadora/serviço) → número do serviço no Melhor Envio. Ex.: PAC = 1, SEDEX = 2, Mini Envios = 17.
 const CARRIER_SERVICE_MAP: Record<string, number> = {
   // Correios
   "pac": 1,
@@ -58,6 +72,7 @@ const CARRIER_SERVICE_MAP: Record<string, number> = {
 };
 
 // Extrair service_id da observation do pedido
+// Lê a linha "[FRETE] Transportadora - Serviço | R$ ..." gravada no pedido e devolve o número do serviço (ou null).
 function extractServiceIdFromObservation(observation: string | null): number | null {
   if (!observation) return null;
   
@@ -90,6 +105,7 @@ function extractServiceIdFromObservation(observation: string | null): number | n
   return null;
 }
 
+// ===== Seção: Entrada principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -101,6 +117,7 @@ serve(async (req) => {
   const supabase = createClient(supabaseUrl, supabaseKey);
 
   try {
+        // Lê a ação, o pedido, a loja e o serviço opcional; loja e pedido são obrigatórios.
     const body = await req.json();
     const { action, order_id, tenant_id, service_id: overrideServiceId } = body;
     
@@ -182,6 +199,7 @@ serve(async (req) => {
       );
     }
 
+        // Ambiente (sandbox ou produção) e cabeçalhos com o token da loja.
     const baseUrl = integration.sandbox 
       ? "https://sandbox.melhorenvio.com.br/api/v2" 
       : "https://melhorenvio.com.br/api/v2";
@@ -228,6 +246,11 @@ serve(async (req) => {
   }
 });
 
+// ===== Seção: Criar remessa (carrinho do Melhor Envio) =====
+/**
+ * Monta a remessa do pedido (remetente, destinatário, produto único com o valor total, volume padrão 10x15x20 cm)
+ * e coloca no carrinho do Melhor Envio. Salva o id da remessa no pedido.
+ */
 async function createShipment(
   baseUrl: string, 
   headers: Record<string, string>, 
@@ -287,6 +310,7 @@ async function createShipment(
     customerCpf = ""; // Limpar documento inválido
   }
 
+    // Peso estimado: 0,15 kg por peça (mínimo 0,3 kg).
   // Buscar itens do pedido para calcular peso/dimensões
   let totalWeight = 0.3; // Peso mínimo padrão
   let totalVolumes = 1;
@@ -303,6 +327,7 @@ async function createShipment(
     }
   }
 
+    // Documento do remetente: CPF vai em "document", CNPJ em "company_document".
   // Determinar CPF/CNPJ do remetente
   const cleanedDocument = cleanDocument(tenant.company_document);
   const isCNPJ = cleanedDocument.length === 14;
@@ -405,6 +430,7 @@ async function createShipment(
 
   console.log("[melhor-envio-labels] Payload:", JSON.stringify(shipmentPayload, null, 2));
 
+    // Envia a remessa para o carrinho do Melhor Envio e registra o log.
   // Criar remessa no carrinho do Melhor Envio
   const response = await fetch(`${baseUrl}/me/cart`, {
     method: "POST",
@@ -428,6 +454,7 @@ async function createShipment(
     !response.ok ? responseText : undefined
   );
 
+    // Erro: junta as mensagens de validação do Melhor Envio numa frase só.
   if (!response.ok) {
     let errorMessage = "Erro ao criar remessa";
     try {
@@ -472,6 +499,11 @@ async function createShipment(
   );
 }
 
+// ===== Seção: Comprar o frete =====
+/**
+ * Paga o frete da remessa do pedido (checkout no Melhor Envio) e salva o código de rastreio, se vier.
+ * Sem remessa salva no pedido, usa o comportamento antigo de comprar o carrinho.
+ */
 async function buyShipment(
   baseUrl: string, 
   headers: Record<string, string>, 
@@ -545,6 +577,7 @@ async function buyShipment(
     );
   }
 
+    // ATENÇÃO: este caminho compra TODAS as remessas que estiverem no carrinho do Melhor Envio, não só a deste pedido.
   // Fallback: buscar no carrinho (comportamento antigo)
   const cartResponse = await fetch(`${baseUrl}/me/cart`, {
     method: "GET",
@@ -616,6 +649,8 @@ async function buyShipment(
   );
 }
 
+// ===== Seção: Gerar e imprimir etiqueta =====
+/** Gera a etiqueta da remessa do pedido e devolve o link público para imprimir. */
 async function getLabel(
   baseUrl: string, 
   headers: Record<string, string>, 
@@ -709,7 +744,12 @@ async function getLabel(
   );
 }
 
+// ===== Seção: Status / rastreio =====
 // Consultar status da remessa
+/**
+ * Consulta o rastreio da remessa no Melhor Envio, salva o código e marca "postado"
+ * só quando o status é posted, delivered ou undelivered.
+ */
 async function getShipmentStatus(
   baseUrl: string,
   headers: Record<string, string>,
@@ -726,6 +766,7 @@ async function getShipmentStatus(
       if (sr.ok) {
         const sd = await sr.json();
         const list = Array.isArray(sd) ? sd : (sd?.data || []);
+                // ATENÇÃO: se nenhum resultado tiver o mesmo código, usa o primeiro da busca (pode ligar a remessa errada).
         const found = list.find((s: any) => String(s?.tracking || "").toUpperCase() === String(order.melhor_envio_tracking_code).toUpperCase()) || list[0];
         if (found?.id) {
           shipmentId = found.id;
@@ -805,6 +846,7 @@ async function getShipmentStatus(
   );
 }
 
+// ===== Seção: Funções auxiliares e cancelamento =====
 // Funções auxiliares para limpar dados
 function cleanPhone(phone: string | null): string {
   if (!phone) return "";
@@ -822,6 +864,7 @@ function cleanDocument(doc: string | null): string {
 }
 
 // Cancelar remessa no Melhor Envio
+/** Cancela a remessa no Melhor Envio e, se deu certo, limpa a remessa e o rastreio do pedido para permitir uma nova. */
 async function cancelShipment(
   baseUrl: string,
   headers: Record<string, string>,

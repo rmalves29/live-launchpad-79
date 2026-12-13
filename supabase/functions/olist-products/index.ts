@@ -13,6 +13,9 @@
 //   import         cria no Cartzy os produtos escolhidos (ou só vincula quando o código já existe).
 //   sync_start / sync_status / sync_cancel  sincronização do catálogo em segundo plano (catálogos grandes; limite da Olist: 60 leituras/min).
 //   auto_catalog_sync  (só service role / agendamento a cada minuto) avança as sincronizações em andamento.
+//   Outras: set_multiempresa / set_extra_deposits (depósitos extras que somam no estoque) e sync_locations (localização para o romaneio).
+// Quem chama: a tela Integrações > Olist ERP (importação, estoque e fotos) e o agendamento na ação auto_catalog_sync.
+// Tabelas: integration_olist (configuração e estado da sincronização), products (estoque, vínculo, fotos), olist_catalog (catálogo guardado).
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
@@ -22,20 +25,26 @@ import { variationFromGrade } from "../_shared/variation.ts";
 import { runCatalogSync, newSyncState } from "../_shared/olist-catalog-sync.ts";
 import { olistItemSaldo, stockDepositIds } from "../_shared/olist-map.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+/** Tamanho da página nas leituras da Olist. */
 const PAGE = 100;
+/** Máximo de produtos aceitos por chamada de aplicar estoque. */
 const MAX_ITEMS = 300;
 
+// Ajudantes: número seguro e texto limpo
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const norm = (v: unknown) => String(v ?? "").trim();
 // Preço promocional da Olist: só vale quando é maior que zero e menor que o preço normal.
 const promoOf = (promo: unknown, preco: unknown) => { const pr = num(promo); return pr > 0 && pr < num(preco) ? pr : 0; };
 
+/** Pausa em milissegundos (para respeitar o limite de leituras da Olist). */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Depósitos da conta + os de outras empresas que aparecem no estoque (multiempresas).
@@ -69,6 +78,7 @@ async function olistImage(supabase: any, tenantId: string, olistId: number): Pro
   return a || null;
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -77,6 +87,7 @@ Deno.serve(async (req) => {
     const action = norm(body.action);
 
     // ---------- sincronização do catálogo em segundo plano (só service role / agendamento) ----------
+    // Aceita a chave service role ou o segredo do cron conferido no banco
     if (action === "auto_catalog_sync") {
       const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -91,6 +102,7 @@ Deno.serve(async (req) => {
       if (!authorized) return json({ success: false, error: "Nao autorizado" }, 403);
       if (body.dry_run === true) return json({ success: true, dry_run: true, authorized: true });
       const started = Date.now();
+      // Lojas com sincronização em andamento, começando pela que rodou há mais tempo
       const { data: running } = await supabase.from("integration_olist").select("tenant_id")
         .eq("is_active", true).eq("catalog_sync_running", true)
         .order("catalog_sync_last_at", { ascending: true, nullsFirst: true }).limit(20);
@@ -113,6 +125,7 @@ Deno.serve(async (req) => {
       return json({ success: true, tenants: out });
     }
 
+    // Daqui para baixo: ações chamadas pela tela, exigem usuário da própria loja e Olist conectada
     const tenantId = norm(body.tenant_id);
     if (!tenantId) return json({ success: false, error: "tenant_id é obrigatório" }, 400);
 
@@ -141,6 +154,7 @@ Deno.serve(async (req) => {
       return json({ success: true, state });
     }
 
+    // Situação da sincronização em segundo plano e quantas linhas o catálogo guardado tem
     if (action === "sync_status") {
       const { data: cur, error: curErr } = await supabase.from("integration_olist")
         .select("catalog_sync, catalog_sync_running, last_catalog_sync_at").eq("tenant_id", tenantId).maybeSingle();
@@ -149,6 +163,7 @@ Deno.serve(async (req) => {
       return json({ success: true, available: true, running: !!cur?.catalog_sync_running, state: cur?.catalog_sync || null, synced_at: cur?.last_catalog_sync_at || null, catalog_rows: count ?? 0 });
     }
 
+    // Interrompe a sincronização em segundo plano
     if (action === "sync_cancel") {
       await supabase.from("integration_olist").update({ catalog_sync_running: false }).eq("tenant_id", tenantId);
       return json({ success: true });
@@ -174,6 +189,7 @@ Deno.serve(async (req) => {
       return json({ success: true, use_multiempresa: body.enabled === true });
     }
 
+    // Grava os depósitos extras (só os que existem na Olist, até 20, sem repetir o principal)
     if (action === "set_extra_deposits") {
       const want = stockDepositIds(0, body.deposit_ids).filter((id) => id !== Number(integ.deposit_id)).slice(0, 20);
       if (want.length) {
@@ -212,6 +228,7 @@ Deno.serve(async (req) => {
       return json({ success: failed === 0 || read > 0, read, updated, failed, pending: pending ?? 0, error: lastError || undefined });
     }
 
+    // Escolhe o depósito principal (confere se ele existe na Olist)
     if (action === "set_deposit") {
       const id = num(body.deposit_id);
       if (!id) return json({ success: false, error: "Escolha um depósito." });
@@ -271,6 +288,7 @@ Deno.serve(async (req) => {
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500)
         .map((i: any) => ({ olist_id: num(i?.olist_id), sku: norm(i?.sku) })).filter((i: any) => i.olist_id > 0);
       if (!items.length) return json({ success: true, statuses: [] });
+      // Separa o que já está vinculado (pelo id da Olist) do que só tem o mesmo código (code ou sku_erp)
       const ids = items.map((i: any) => i.olist_id);
       const skus = [...new Set(items.map((i: any) => i.sku).filter(Boolean))];
       const byId = new Map<number, any>(), bySku = new Map<string, any>();
@@ -301,6 +319,7 @@ Deno.serve(async (req) => {
         }))
         .filter((i: any) => i.olist_id > 0);
       if (!items.length) return json({ success: true, updated: 0, linked: 0, changed: [], promos: 0 });
+      // Acha os produtos do Cartzy pelo vínculo e pelo sku_erp
       const ids = items.map((i: any) => i.olist_id);
       const skus = [...new Set(items.map((i: any) => i.sku).filter(Boolean))];
       const byId = new Map<number, any>(), bySku = new Map<string, any[]>();
@@ -321,6 +340,7 @@ Deno.serve(async (req) => {
         const { data: filhos } = await supabase.from("products").select("parent_product_id").eq("tenant_id", tenantId).in("parent_product_id", [...candidatos]);
         for (const f of filhos || []) pais.add(Number(f.parent_product_id));
       }
+      // Para cada item: muda estoque/promoção se diferente e cria o vínculo quando achou só pelo SKU
       let updated = 0, vinculados = 0, promos = 0;
       const changed: Array<{ cartzy_id: number; de: number; para: number }> = [];
       for (const i of items) {
@@ -359,6 +379,7 @@ Deno.serve(async (req) => {
       const paisFeitos = new Set<number>();
 
       // Produto com variações (pai "P" ou uma variação "V"): cria o pai e todas as variações com cor/tamanho, como no Bling.
+      /** Importa um produto com grade: cria o pai (se não existir) e cada variação ainda não importada. */
       const importarGrade = async (pai: any) => {
         const paiId = num(pai?.id);
         const { data: jaPai } = await supabase.from("products").select("id").eq("tenant_id", tenantId).eq("olist_product_id", paiId).maybeSingle();
@@ -397,6 +418,7 @@ Deno.serve(async (req) => {
         return { ok: true, parentId, filhos };
       };
 
+      // Para cada produto escolhido: pula vinculado, trata grade, vincula pelo código ou cria um produto novo com foto
       for (const i of items) {
         try {
           const { data: ja } = await supabase.from("products").select("id").eq("tenant_id", tenantId).eq("olist_product_id", i.olist_id).maybeSingle();
@@ -445,6 +467,7 @@ Deno.serve(async (req) => {
     }
 
     // ---------------- fotos ----------------
+    // Lista (em blocos de 1000) os ids da Olist dos produtos vinculados sem foto
     if (action === "images_pending") {
       const ids: number[] = [];
       for (let from = 0; from < 20000; from += 1000) {
@@ -456,6 +479,7 @@ Deno.serve(async (req) => {
       return json({ success: true, ids });
     }
 
+    // Busca a foto de até 25 produtos e grava só onde ainda não há imagem
     if (action === "sync_images") {
       const ids = (Array.isArray(body.ids) ? body.ids : []).slice(0, 25).map(num).filter((n: number) => n > 0);
       let updated = 0, semFoto = 0;
@@ -490,6 +514,7 @@ Deno.serve(async (req) => {
       return json({ success: true, rows, synced_at: meta?.last_catalog_sync_at || null });
     }
 
+    // Guarda uma leva (até 500) de produtos no catálogo local
     if (action === "catalog_save") {
       const at = new Date(norm(body.started_at) || Date.now()).toISOString();
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500)
@@ -509,6 +534,7 @@ Deno.serve(async (req) => {
       return json({ success: true, saved: items.length });
     }
 
+    // Fim da leitura completa: apaga do catálogo o que não veio nesta rodada
     if (action === "catalog_finish") {
       const at = new Date(norm(body.started_at) || Date.now()).toISOString();
       await supabase.from("olist_catalog").delete().eq("tenant_id", tenantId).lt("synced_at", at);

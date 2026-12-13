@@ -1,3 +1,14 @@
+/**
+ * CarouselCardsEditor — editor dos cartões de uma mensagem "Carrossel" do Fluxo de Envio.
+ *
+ * O que faz: lista/edita os cartões (foto, título, descrição, texto do botão, link do produto), permite
+ * reordenar, remover, criar cartão manual ou puxar produto ativo do catálogo (janela de busca).
+ * Limites de quantidade/tamanho e validação de link vêm de src/lib/fe-carousel.
+ *
+ * Quem usa: MessageComposer e SequenceSteps (quando o tipo de mensagem é carrossel).
+ * Banco: lê a tabela products (só ativos da loja, até 40, busca por nome ou código).
+ * Não grava nada: devolve a lista nova de cartões pelo onChange.
+ */
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -14,12 +25,14 @@ import {
 } from '@/lib/fe-carousel';
 import { formatCurrency } from '@/lib/utils';
 
+/** Props: cartões atuais, função que recebe a lista nova e id da loja (para buscar o catálogo). */
 interface Props {
   cards: CarouselCard[];
   onChange: (cards: CarouselCard[]) => void;
   tenantId: string;
 }
 
+/** Produto do catálogo como vem da busca (com código, cor e tamanho para mostrar na lista). */
 type CatalogProduct = CarouselProduct & { code: string; color?: string | null; size?: string | null };
 
 /** Editor dos cartões do carrossel: escolhe produtos ativos do catálogo ou cria cartões na mão. */
@@ -28,6 +41,7 @@ export default function CarouselCardsEditor({ cards, onChange, tenantId }: Props
   const [search, setSearch] = useState('');
   const full = cards.length >= CAROUSEL_MAX_CARDS;
 
+    // Busca no catálogo (só roda com a janela aberta); limpa caracteres que quebram o filtro .or() do Supabase
   const term = search.trim();
   const { data: products = [], isFetching } = useQuery({
     queryKey: ['fe-carousel-products', tenantId, term],
@@ -50,9 +64,13 @@ export default function CarouselCardsEditor({ cards, onChange, tenantId }: Props
     },
   });
 
+    // ===== Seção: Ações nos cartões (editar, remover, mover, adicionar do catálogo) =====
+    /** Altera campos de um cartão. */
   const update = (idx: number, patch: Partial<CarouselCard>) =>
     onChange(cards.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+    /** Remove um cartão. */
   const remove = (idx: number) => onChange(cards.filter((_, i) => i !== idx));
+    /** Move um cartão uma posição para cima (-1) ou para baixo (+1). */
   const move = (idx: number, dir: -1 | 1) => {
     const to = idx + dir;
     if (to < 0 || to >= cards.length) return;
@@ -60,17 +78,21 @@ export default function CarouselCardsEditor({ cards, onChange, tenantId }: Props
     [next[idx], next[to]] = [next[to], next[idx]];
     onChange(next);
   };
+    /** Adiciona um cartão a partir de um produto do catálogo (se ainda há vaga). */
   const addProduct = (p: CatalogProduct) => {
     if (full) return;
     onChange([...cards, cardFromProduct(p)]);
   };
 
+    /** Contador "usados/máximo" de caracteres de um campo (vermelho se passar). */
   const counter = (value: string, max: number) => (
     <span className={`text-[10px] ml-auto ${value.length > max ? 'text-destructive' : 'text-muted-foreground'}`}>{value.length}/{max}</span>
   );
+    /** Aviso em vermelho quando o link não começa com https://. */
   const urlHint = (value: string) =>
     value.trim() && !isHttpsUrl(value) ? <p className="text-[11px] text-destructive mt-0.5">O link precisa começar com https://</p> : null;
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -84,6 +106,7 @@ export default function CarouselCardsEditor({ cards, onChange, tenantId }: Props
         </p>
       )}
 
+            {/* Um bloco de edição por cartão */}
       {cards.map((c, idx) => (
         <div key={idx} className="p-3 rounded-lg border border-border bg-muted/30 space-y-2" data-testid={`carousel-card-${idx + 1}`}>
           <div className="flex items-center gap-2">
@@ -142,6 +165,7 @@ export default function CarouselCardsEditor({ cards, onChange, tenantId }: Props
         </div>
       ))}
 
+            {/* Botões para adicionar cartão (do catálogo ou manual) */}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" disabled={full} onClick={() => setPickerOpen(true)}>
           <Package className="h-4 w-4 mr-1" />Escolher produto do catálogo
@@ -152,6 +176,7 @@ export default function CarouselCardsEditor({ cards, onChange, tenantId }: Props
       </div>
       {full && <p className="text-xs text-muted-foreground">Limite de {CAROUSEL_MAX_CARDS} cartões por mensagem atingido.</p>}
 
+            {/* Janela de escolha de produto do catálogo */}
       <Dialog open={pickerOpen} onOpenChange={(o) => { setPickerOpen(o); if (!o) setSearch(''); }}>
         <DialogContent className="max-h-[90vh] flex flex-col">
           <DialogHeader><DialogTitle>Escolher produto do catálogo</DialogTitle></DialogHeader>

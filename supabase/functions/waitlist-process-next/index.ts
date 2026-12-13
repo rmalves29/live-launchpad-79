@@ -1,28 +1,39 @@
 // Processa a próxima cliente da fila de espera quando estoque volta.
 // Cria pedido reservado, decrementa estoque atomicamente, envia WhatsApp.
+//
+// Edge function "waitlist-process-next". Quem chama: tela da fila de espera (src/pages/fila-espera/Index.tsx) e o
+// banco (gatilho de quando o estoque do produto volta, criado em migration). Sem loja/produto informados faz uma
+// varredura de todas as filas com estoque disponível.
+// Tabelas: products, product_waitlist, customers (bloqueadas), tenants (fila ligada e minutos de reserva), orders,
+// carts, cart_items, whatsapp_templates (modelo WAITLIST_AVAILABLE), app_settings (endereço público).
+// Aviso à cliente: tenta notificação push primeiro; sem push, manda WhatsApp pela função zapi-send-message.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { tryPushBeforeWhatsApp } from "../_shared/push-fallback.ts";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function jsonResp(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 }
 
+/** Data de hoje (AAAA-MM-DD) no horário de Brasília. */
 function todayBR(): string {
   const now = new Date();
   const br = new Date(now.getTime() + (-3 - now.getTimezoneOffset() / 60) * 3600000);
   return br.toISOString().slice(0, 10);
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   observeCaller(req, "waitlist-process-next"); // etapa 4.4: só registra quem chama (não bloqueia)
@@ -75,6 +86,7 @@ Deno.serve(async (req) => {
   }
 });
 
+// ===== Seção: Funções auxiliares =====
 // Chave de comparação de telefone: DDD + últimos 8 dígitos (ignora 55 e o 9º dígito)
 function phoneKey(p: string | null | undefined): string {
   let d = String(p || '').replace(/\D/g, '');
@@ -82,6 +94,7 @@ function phoneKey(p: string | null | undefined): string {
   return d.length >= 10 ? d.slice(0, 2) + d.slice(-8) : d;
 }
 
+/** Diz se o telefone pertence a uma cliente bloqueada da loja (compara pela chave DDD + 8 últimos dígitos). */
 async function isBlockedCustomer(supabase: any, tenant_id: string, phone: string | null | undefined): Promise<boolean> {
   if (!phone || String(phone).startsWith('@')) return false;
   const key = phoneKey(phone);
@@ -90,6 +103,11 @@ async function isBlockedCustomer(supabase: any, tenant_id: string, phone: string
   return (data || []).some((c: any) => phoneKey(c.phone) === key);
 }
 
+// ===== Seção: Atende a próxima cliente da fila de um produto =====
+/**
+ * Reserva o produto para a próxima cliente da fila: baixa o estoque, põe o item num pedido aberto dela do dia
+ * (ou cria carrinho + pedido novo), marca a fila como "notified" com prazo e avisa a cliente.
+ */
 async function processOne(supabase: any, tenant_id: string, product_id: number) {
   // Próxima da fila (pula e remove da fila quem foi bloqueado depois de entrar)
   let next: any = null;
@@ -124,6 +142,8 @@ async function processOne(supabase: any, tenant_id: string, product_id: number) 
   if (!tenant?.waitlist_enabled) return { tenant_id, product_id, skipped: 'disabled' };
   const reserveMin = tenant.waitlist_reserve_minutes || 120;
 
+  // ATENÇÃO: grava o estoque calculado a partir da leitura anterior (não subtrai no banco); com duas baixas ao
+  // mesmo tempo o valor pode ficar errado. Os "desfazer" abaixo também regravam o estoque lido antes.
   // Decremento atômico
   const newStock = product.stock - next.qty;
   const { data: stockUpd, error: stockErr } = await supabase
@@ -218,6 +238,7 @@ async function processOne(supabase: any, tenant_id: string, product_id: number) 
   }).eq('id', next.id);
 
 
+  // Monta a mensagem (modelo da loja ou texto padrão) trocando produto, código, prazo e link
   // Envia WhatsApp (template WAITLIST_AVAILABLE)
   try {
     const { data: tpl } = await supabase.from('whatsapp_templates')

@@ -1,3 +1,8 @@
+/**
+ * Testes (Deno) das regras puras da contratação direta (rules.ts): CPF/CNPJ, WhatsApp, Instagram, anti-robô,
+ * permissões de cada plano, preço do combo e texto de boas-vindas (que não pode mostrar a senha).
+ * Rodar com o comando de testes do Deno; não acessa banco nem rede.
+ */
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { isValidCnpj, isValidCpf, looksLikeBot, normInstagram, parsePlan, planFlags, planPrice, welcomeSelfSignup, whatsappKey } from "./rules.ts";
 

@@ -1,6 +1,8 @@
 // Sorteio entre quem está nos grupos de WhatsApp da loja (função sorteio-grupos).
 // 1) "Atualizar participantes" lê os grupos um a um no WhatsApp (grupos grandes demoram).
 // 2) "Sortear" usa as leituras de até 30 min + quem entrou/saiu depois. Nada é enviado aos grupos.
+// Quem usa: a tela de sorteio (sorteio/Index.tsx), só para as lojas da lista abaixo.
+// Os grupos vêm do Fluxo de Envio; toda a leitura e o sorteio acontecem na edge function sorteio-grupos.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
@@ -17,17 +19,20 @@ import { formatPhoneForDisplay } from '@/lib/phone-utils';
 // Lojas com o sorteio por grupos liberado (mesma lista da função sorteio-grupos)
 export const GROUP_RAFFLE_TENANTS = ['b22bb1e6-e9a1-4469-aa4e-57ab13f29321']; // FL Semi Joias
 
+// Leituras com mais de 30 minutos são consideradas antigas; funções de formatar data/hora e idade da leitura em minutos
 const MAX_AGE_MIN = 30;
 const fmtDateTime = (iso: string) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
 const ageMin = (iso?: string | null) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity);
 
+/** Formatos dos dados devolvidos pela função sorteio-grupos: grupo, ganhador, grupo que ficou de fora, resultado e histórico. */
 type Group = { id: string; name: string; participants: number | null; read_at: string | null; status: string | null; error: string | null; read_count: number | null };
 type Winner = { phone: string; name: string; whatsapp_name?: string | null; image?: string | null; groups: string[] };
 type Fora = { grupo: string; motivo: string };
 type DrawResult = { winners: Winner[]; participants_count: number; groups_count: number; excluded_admins: number; no_phone_count: number; grupos_fora: Fora[]; created_at: string };
 type HistoryRow = { id: string; created_at: string; groups_count: number; participants_count: number; winners: Winner[] };
 
+/** Etiqueta da situação de leitura de um grupo: lendo, não existe mais, não lido/erro, ou quantos foram lidos e a hora. */
 function GroupStatus({ g, busy }: { g: Group; busy: boolean }) {
   if (busy) return <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" />lendo…</span>;
   if (g.status === 'not_found') return <Badge variant="destructive" className="text-[10px]">não existe mais</Badge>;
@@ -40,6 +45,7 @@ function GroupStatus({ g, busy }: { g: Group; busy: boolean }) {
   );
 }
 
+/** Foto do ganhador (do WhatsApp); se não tiver ou falhar, mostra a inicial do nome. */
 function Avatar({ w }: { w: Winner }) {
   const [broken, setBroken] = useState(false);
   const initial = (w.name || w.whatsapp_name || '?').trim().charAt(0).toUpperCase();
@@ -47,6 +53,7 @@ function Avatar({ w }: { w: Winner }) {
   return <div className="h-28 w-28 shrink-0 rounded-full bg-primary/15 text-primary flex items-center justify-center text-5xl font-bold">{initial}</div>;
 }
 
+/** Sorteio por grupos de WhatsApp: escolher grupos, atualizar leituras, sortear e ver histórico. Recebe o id da loja. */
 export default function GroupRaffle({ tenantId }: { tenantId: string }) {
   const { toast } = useToast();
   const [groups, setGroups] = useState<Group[]>([]);
@@ -62,6 +69,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
   const [alreadyWon, setAlreadyWon] = useState<string[]>([]);
   const [history, setHistory] = useState<HistoryRow[]>([]);
 
+  /** Chama a edge function sorteio-grupos com a ação pedida, já mandando o id da loja; devolve a resposta ou lança erro legível. */
   const call = async (body: Record<string, unknown>) => {
     const { data, error } = await supabase.functions.invoke('sorteio-grupos', { body: { tenant_id: tenantId, ...body } });
     if (error) {
@@ -72,6 +80,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
     return data;
   };
 
+  /** Carrega a lista de grupos; por padrão marca todos os que ainda existem. */
   const loadGroups = async (keepSelection = false) => {
     const d = await call({ action: 'groups' });
     if (!d?.success) throw new Error(d?.error || 'Falha ao carregar os grupos');
@@ -79,10 +88,12 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
     setGroups(list);
     if (!keepSelection) setSelected(new Set(list.filter((g) => g.status !== 'not_found').map((g) => g.id)));
   };
+  /** Carrega o histórico de sorteios (se falhar, só não mostra). */
   const loadHistory = async () => {
     try { const d = await call({ action: 'history' }); if (d?.success) setHistory(d.history || []); } catch { /* opcional */ }
   };
 
+  // Ao abrir (ou trocar de loja): carrega grupos e histórico
   useEffect(() => {
     (async () => {
       setLoadingGroups(true);
@@ -93,6 +104,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenantId]);
 
+  // Seleção de grupos e quantos deles estão com leitura antiga/sem leitura
   const allSelected = groups.length > 0 && selected.size === groups.length;
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const selectedGroups = useMemo(() => groups.filter((g) => selected.has(g.id)), [groups, selected]);
@@ -105,6 +117,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
     stopRef.current = false;
     setProgress({ done: 0, total: targets.length });
     let idx = 0; let done = 0; let failed = 0;
+    // Cada "trabalhador" pega o próximo grupo da fila e pede a leitura dele ao servidor
     const worker = async () => {
       while (idx < targets.length && !stopRef.current) {
         const g = targets[idx++];
@@ -119,11 +132,16 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
       }
     };
     await Promise.all([worker(), worker()]);
+    // Recarrega a lista mantendo a seleção e avisa o resultado
     try { await loadGroups(true); } catch { /* mantém a lista */ }
     setProgress(null);
     toast({ title: stopRef.current ? 'Atualização interrompida' : 'Participantes atualizados', description: failed ? `${failed} grupo(s) não puderam ser lidos.` : undefined });
   };
 
+  /**
+   * Faz o sorteio nos grupos escolhidos. allowPartial: aceita sortear mesmo com grupos de fora;
+   * excludeWinners: tira quem já ganhou nesta sessão. Se o servidor pedir confirmação, mostra os grupos de fora.
+   */
   const draw = async (allowPartial: boolean, excludeWinners: boolean) => {
     if (!selected.size) { toast({ title: 'Escolha pelo menos um grupo', variant: 'destructive' }); return; }
     setDrawing(true);
@@ -142,8 +160,10 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
 
   const busy = !!progress || drawing;
 
+  // ===== Seção: Tela (3 cartões: grupos, sorteio, histórico) =====
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      {/* Cartão 1: grupos e participantes */}
       <Card>
         <CardHeader><CardTitle className="text-lg">1. Grupos e participantes</CardTitle></CardHeader>
         <CardContent className="space-y-4">
@@ -198,6 +218,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
         </CardContent>
       </Card>
 
+      {/* Cartão 2: quantidade de ganhadores, botão de sortear e resultado */}
       <Card>
         <CardHeader><CardTitle className="text-lg">2. Sorteio</CardTitle></CardHeader>
         <CardContent className="space-y-4">
@@ -209,6 +230,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
             {drawing ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Sorteando…</> : <><Trophy className="mr-2 h-4 w-4" /> Sortear</>}
           </Button>
 
+          {/* Aviso de grupos que ficariam de fora, com opção de atualizar ou sortear mesmo assim */}
           {pendingFora && (
             <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
               <div className="flex items-center gap-1 font-medium"><AlertTriangle className="h-3 w-3" /> {pendingFora.length} grupo(s) ficariam de fora:</div>
@@ -220,6 +242,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
             </div>
           )}
 
+          {/* Ganhadores sorteados e resumo do sorteio */}
           {result && (
             <>
               <div className="space-y-3">
@@ -248,6 +271,7 @@ export default function GroupRaffle({ tenantId }: { tenantId: string }) {
         </CardContent>
       </Card>
 
+      {/* Cartão 3: histórico de sorteios */}
       <Card>
         <CardHeader><CardTitle className="text-lg flex items-center gap-2"><History className="h-4 w-4" /> Histórico</CardTitle></CardHeader>
         <CardContent>

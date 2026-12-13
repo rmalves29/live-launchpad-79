@@ -1,3 +1,4 @@
+// Testes (Deno) das regras de rules.ts do programa de afiliados: código pelo primeiro nome e telefone com DDI 55.
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { affiliateCodeFromName, normalizePhone } from "./rules.ts";
 

@@ -1,5 +1,14 @@
+/**
+ * instagram-profile-avatar — devolve a FOTO de perfil do Instagram da loja (a imagem em si, não um JSON).
+ *
+ * Quem chama: telas que mostram o avatar do Instagram da loja (por GET com tenant_id na URL ou POST com tenant_id).
+ * O que faz: lê o token em integration_instagram, pergunta à API do Instagram o link atual da foto, guarda esse link
+ * na integração e repassa a imagem (com cache de 5 minutos). Sem foto disponível, responde 404 em JSON.
+ * Não exige login (a resposta é só a foto pública do perfil).
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS e cabeçalhos das respostas JSON (sem cache).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -12,6 +21,7 @@ const jsonHeaders = {
   "Cache-Control": "no-store",
 };
 
+/** Busca na API do Instagram id, usuário e link da foto de perfil (tenta "me" e depois o id da conta); null se não achar. */
 async function fetchProfileData(token: string, accountId: string | null) {
   const attempts = [
     `https://graph.instagram.com/me?fields=id,username,profile_picture_url&access_token=${encodeURIComponent(token)}`,
@@ -54,12 +64,14 @@ async function fetchProfileData(token: string, accountId: string | null) {
   return null;
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Código da loja: na URL (GET) ou no corpo (POST)
     let tenant_id: string | null = null;
 
     if (req.method === "GET") {
@@ -82,6 +94,7 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
+    // Integração do Instagram da loja (precisa estar ativa e ter token e conta)
     const { data: config, error } = await supabase
       .from("integration_instagram")
       .select("instagram_account_id, page_access_token, access_token, is_active")
@@ -114,6 +127,7 @@ Deno.serve(async (req) => {
 
     const profileData = await fetchProfileData(token, accountId);
 
+    // Guarda o link da foto e repassa a imagem para quem pediu
     if (profileData?.profile_picture_url) {
       // Save the profile picture URL to DB for future direct use
       await supabase

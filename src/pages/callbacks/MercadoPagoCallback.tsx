@@ -1,9 +1,19 @@
+/**
+ * MercadoPagoCallback — Página de retorno depois que o cliente paga (ou tenta pagar) no Mercado Pago.
+ *
+ * Quem usa: rota "/mp/callback" do App.tsx (o Mercado Pago redireciona para cá com ?status=&payment_id=&preference_id=).
+ * O que faz: mostra se o pagamento foi aprovado, rejeitado ou ficou pendente; se aprovado, tenta achar o pedido
+ * na tabela "orders" pelo preference_id dentro do "payment_link" para mostrar número e valor.
+ * Depois de 10 segundos redireciona para "/pagamento/retorno" levando os mesmos parâmetros da URL.
+ * Não confirma pagamento no banco: a confirmação real vem pelo webhook do Mercado Pago.
+ */
 import { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 
+/** Dados do pagamento mostrados na tela (lidos da URL e, se der, do pedido). */
 interface PaymentInfo {
   status: string;
   paymentId: string;
@@ -12,6 +22,7 @@ interface PaymentInfo {
   orderId?: string;
 }
 
+/** Página de retorno do Mercado Pago. */
 export default function MercadoPagoCallback() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -50,6 +61,7 @@ export default function MercadoPagoCallback() {
     return () => clearInterval(timer);
   }, [searchParams, navigate]);
 
+  /** Procura o pedido cujo link de pagamento contém o preference_id e completa número e valor na tela. */
   const loadOrderInfo = async (preferenceId: string) => {
     try {
       const { data: order, error } = await supabase
@@ -77,6 +89,7 @@ export default function MercadoPagoCallback() {
     }
   };
 
+  /** Ícone, título, texto e cor para cada status devolvido pelo Mercado Pago. */
   const getStatusInfo = (status: string) => {
     switch (status) {
       case 'approved':
@@ -110,6 +123,7 @@ export default function MercadoPagoCallback() {
     }
   };
 
+  // ===== Seção: Tela =====
   if (!paymentInfo) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted">
@@ -140,6 +154,7 @@ export default function MercadoPagoCallback() {
         </CardHeader>
         
         <CardContent className="space-y-4">
+          {/* Número do pedido, valor e id do pagamento (só aparecem se existirem) */}
           {paymentInfo.orderId && (
             <div className="bg-muted p-4 rounded-lg">
               <p className="text-sm font-medium">Número do Pedido:</p>
@@ -163,6 +178,7 @@ export default function MercadoPagoCallback() {
             </div>
           )}
           
+          {/* Contagem regressiva com barra de progresso até o redirecionamento */}
           <div className="text-center pt-4">
             <p className="text-sm text-muted-foreground">
               Redirecionando em {countdown} segundo{countdown !== 1 ? 's' : ''}...

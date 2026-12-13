@@ -1,3 +1,14 @@
+/**
+ * Tela "Etiquetas de Envio" (painel da loja, rota /etiquetas).
+ * Lista os pedidos PAGOS (últimos 10 dias, um dia escolhido ou busca por nome) e, para cada um, permite:
+ * criar remessa, comprar frete, imprimir/baixar etiqueta, consultar status, cancelar remessa, editar CPF e código de rastreio.
+ * Cada transportadora tem sua Edge Function (SHIPPING_LABEL_PROVIDERS): melhor-envio-labels, mandae-labels, mandabem-labels,
+ * frenet-labels, superfrete-labels e correios-labels. A transportadora do pedido é a gravada no checkout (orders.shipping_provider);
+ * pedidos antigos usam a integração de frete ativa da empresa.
+ * Tabelas lidas/alteradas: orders, cart_items (+ products), customers (CPF e endereço) e webhook_logs (aba Logs, só super_admin).
+ * Etiquetas dos Correios em lote (PDF A4 ou Zebra) usam src/lib/correios-labels-download.ts.
+ * A mensagem de rastreio no WhatsApp NÃO sai daqui: só quando a transportadora confirma a postagem (tracking_posted).
+ */
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
@@ -25,6 +36,7 @@ import { Label } from '@/components/ui/label';
 import { getActiveShippingIntegration, type ShippingProvider } from '@/lib/shipping-utils';
 import { getBrasiliaDate, getBrasiliaDateISO, getBrasiliaDayBoundsISO, toBrasiliaDateISO, formatBrasiliaDate, formatBrasiliaDateTime } from '@/lib/date-utils';
 
+/** Pedido como esta tela usa: dados do pedido + endereço/CPF completados pelo cadastro do cliente + itens do carrinho. */
 interface Order {
   id: number;
   unique_order_id: string;
@@ -68,6 +80,7 @@ const validateOrderForShipment = (order: Order): { valid: boolean; missingFields
   };
 };
 
+/** Registro de chamada a uma transportadora (tabela webhook_logs), mostrado na aba Logs. */
 interface IntegrationLog {
   id: string;
   created_at: string;
@@ -95,13 +108,16 @@ export const SHIPPING_LABEL_PROVIDERS: Record<string, { label: string; functionN
   correios: { label: 'Correios', functionName: 'correios-labels', createAction: 'create_shipment' },
 };
 
+/** Nome bonito de cada transportadora (inclui Correios e Meus Correios). */
 const SHIPPING_PROVIDER_LABELS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(SHIPPING_LABEL_PROVIDERS).map(([k, v]) => [k, v!.label])),
   correios: 'Correios',
   meuscorreios: 'Meus Correios',
 };
 
+/** Componente da tela de etiquetas. */
 const Etiquetas = () => {
+  // ===== Seção: Estado da tela =====
   const { isSuperAdmin } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -148,6 +164,7 @@ const Etiquetas = () => {
   const [logsLoading, setLogsLoading] = useState(false);
   const [selectedLog, setSelectedLog] = useState<IntegrationLog | null>(null);
   
+  // ===== Seção: Qual transportadora cuida de cada pedido =====
   // Estado para integração de frete ativa
   const [activeShippingProvider, setActiveShippingProvider] = useState<ShippingProvider>(null);
   const activeProviderLabel = activeShippingProvider ? SHIPPING_PROVIDER_LABELS[activeShippingProvider] : 'integração de frete';
@@ -171,10 +188,12 @@ const Etiquetas = () => {
     return p ? SHIPPING_PROVIDER_LABELS[p] : 'integração de frete';
   };
 
+  /** Abre a tela de Integrações (onde ficam as configurações/etiquetas de algumas transportadoras). */
   const openIntegrationsPage = () => {
     window.location.assign('/integracoes');
   };
 
+  /** Mensagem para quando a transportadora não tem ações nesta tela (ou não há integração ativa). */
   const getUnsupportedProviderMessage = (provider: ShippingProvider = activeShippingProvider) => {
     const label = provider ? SHIPPING_PROVIDER_LABELS[provider] : 'integração de frete';
     if (provider === 'correios' || provider === 'meuscorreios') {
@@ -188,6 +207,8 @@ const Etiquetas = () => {
     return `Esta tela não oferece ações para ${label}.`;
   };
 
+  // ===== Seção: Carregar pedidos e logs =====
+  // Ao abrir / trocar a data / sair da busca: recarrega os pedidos e descobre a integração de frete ativa.
   useEffect(() => {
     if (!isSearchMode) {
       loadPaidOrders();
@@ -202,12 +223,14 @@ const Etiquetas = () => {
     }
   }, [dateFilter, isSearchMode]);
 
+  // Abre a aba Logs → carrega os logs.
   useEffect(() => {
     if (activeTab === 'logs') {
       loadLogs();
     }
   }, [activeTab]);
 
+  /** Carrega os pedidos pagos (do dia escolhido ou dos últimos 10 dias) com itens e dados do cliente (CPF, endereço). */
   const loadPaidOrders = async () => {
     console.log('🔄 Carregando pedidos pagos...');
     setLoading(true);
@@ -320,6 +343,8 @@ const Etiquetas = () => {
   };
 
   // Busca de pedidos por nome do cliente
+  /** Busca até 100 pedidos pagos pelo nome da cliente (qualquer data), com itens e dados do cliente. */
+  // ATENÇÃO: o campo de busca diz "pedido, cliente ou código de rastreio", mas aqui só procura pelo nome da cliente.
   const searchOrders = async () => {
     if (!searchQuery.trim()) {
       toast.error('Digite o nome do cliente para buscar');
@@ -406,6 +431,7 @@ const Etiquetas = () => {
     setIsSearchMode(false);
   };
 
+  /** Busca as 100 últimas chamadas às transportadoras (webhook_logs) para a aba Logs. */
   const loadLogs = async () => {
     setLogsLoading(true);
     try {
@@ -427,6 +453,8 @@ const Etiquetas = () => {
     }
   };
 
+  // ===== Seção: Ações por pedido (remessa, frete, etiqueta, status, cancelar) =====
+  /** "Criar Remessa": chama a função da transportadora do pedido com a ação de criar envio e recarrega a lista. */
   const sendToShippingProvider = async (orderId: number) => {
     const orderProvider = providerOfOrder(orders.find(o => o.id === orderId));
     const providerName = orderProvider ? SHIPPING_PROVIDER_LABELS[orderProvider] : 'integração de frete';
@@ -449,6 +477,7 @@ const Etiquetas = () => {
       const functionName = cfg.functionName;
       const action = cfg.createAction;
       
+      // Chamada à Edge Function da transportadora.
       const requestPayload = {
         action,
         order_id: orderId,
@@ -470,6 +499,7 @@ const Etiquetas = () => {
         errorKeys: error ? Object.keys(error) : []
       });
 
+      // Erro da função: tenta tirar a mensagem de dentro da resposta para mostrar à pessoa.
       if (error) {
         console.error('❌ [ETIQUETAS] Erro da edge function:', error, 'Data:', data);
         let errorMessage = data?.error || data?.message;
@@ -487,6 +517,7 @@ const Etiquetas = () => {
         throw new Error('Nenhuma resposta recebida da API');
       }
 
+      // Resposta OK: algumas transportadoras pedem para terminar no painel delas (manual + label_url).
       if (data.success === false) {
         console.error('❌ [ETIQUETAS] Erro na resposta:', data);
         throw new Error(data.error || data.details || 'Erro desconhecido na operação');
@@ -511,6 +542,7 @@ const Etiquetas = () => {
         }
       }
       
+    // Traduz o erro para uma mensagem mais clara.
     } catch (error: any) {
       console.error('❌ [ETIQUETAS] Erro crítico:', {
         message: error.message,
@@ -545,6 +577,7 @@ const Etiquetas = () => {
   };
 
   // Cancelar remessa — roteia por provider ativo / prefixo do shipment_id
+  /** Cancela a remessa: descobre a transportadora pelo prefixo do id da remessa (mandae_, frenet_...) ou pelo pedido. */
   const cancelShipment = async (orderId: number) => {
     console.log('🗑️ [ETIQUETAS] Cancelando remessa:', { orderId });
 
@@ -613,6 +646,7 @@ const Etiquetas = () => {
 
 
   // Comprar frete — roteia por provider ativo (Melhor Envio, Frenet, etc.)
+  /** "Comprar Frete": paga/gera a etiqueta na transportadora (Mandae e Manda Bem já geram sozinhas ao criar). */
   const buyShipment = async (orderId: number) => {
     const order = orders.find(o => o.id === orderId);
     const isMandae = order?.melhor_envio_shipment_id?.startsWith('mandae_');
@@ -690,6 +724,7 @@ const Etiquetas = () => {
   };
 
   // Imprimir etiqueta — roteia por provider ativo / prefixo do shipment_id
+  /** "Imprimir Etiqueta": abre/baixa o PDF da etiqueta conforme a transportadora do pedido. */
   const printLabel = async (orderId: number) => {
     const order = orders.find(o => o.id === orderId);
     const shipId: string = order?.melhor_envio_shipment_id || '';
@@ -803,12 +838,15 @@ const Etiquetas = () => {
     }
   };
 
+  /** Copia o código de rastreio. */
   const copyTrackingCode = (trackingCode: string) => {
     navigator.clipboard.writeText(trackingCode);
     toast.success('Código de rastreio copiado!');
   };
 
   // Consultar status de um pedido específico (suporta Melhor Envio e Mandae)
+  /** "Consultar Status": pergunta à transportadora se já tem rastreio e recarrega a lista. */
+  // ATENÇÃO: fora Mandae/Manda Bem, sempre chama melhor-envio-labels, mesmo se o pedido for Frenet ou SuperFrete.
   const checkOrderStatus = async (orderId: number) => {
     const order = orders.find(o => o.id === orderId);
     const isMandae = order?.melhor_envio_shipment_id?.startsWith('mandae_');
@@ -864,6 +902,7 @@ const Etiquetas = () => {
     }
   };
 
+  // ===== Seção: Edição de CPF e código de rastreio =====
   // Iniciar edição do código de rastreio
   const startEditingTracking = (orderId: number, currentCode: string) => {
     setEditingTrackingOrderId(orderId);
@@ -889,6 +928,7 @@ const Etiquetas = () => {
   };
 
   // Formatar CPF enquanto digita
+  /** Formata o CPF como 000.000.000-00 enquanto digita. */
   const formatCpfInput = (value: string) => {
     const numbers = value.replace(/\D/g, '').slice(0, 11);
     if (numbers.length <= 3) return numbers;
@@ -898,6 +938,7 @@ const Etiquetas = () => {
   };
 
   // Salvar CPF do cliente
+  /** Salva o CPF no cadastro do cliente (tabela customers, pelo telefone do pedido) e recarrega a lista. */
   const saveCpf = async (orderId: number, customerPhone: string) => {
     const cpfNumbers = editingCpf.replace(/\D/g, '');
     if (cpfNumbers.length !== 11) {
@@ -934,6 +975,7 @@ const Etiquetas = () => {
   };
 
   // Salvar código de rastreio editado
+  /** Salva o código de rastreio digitado à mão no pedido (não dispara mensagem). */
   const saveTrackingCode = async (orderId: number) => {
     if (!editingTrackingCode.trim()) {
       toast.error('Digite um código de rastreio válido');
@@ -967,6 +1009,9 @@ const Etiquetas = () => {
   };
 
   // Sincronizar todos os pedidos com remessa no Melhor Envio
+  // ===== Seção: Ações em lote =====
+  /** "Sincronizar Rastreios": consulta, um por um (pausa de 0,5 s), os pedidos com remessa e sem rastreio. */
+  // ATENÇÃO: chama sempre melhor-envio-labels, qualquer que seja a transportadora do pedido.
   const syncAllOrdersStatus = async () => {
     if (!isProviderHandledInLabelsPage) {
       toast.info(getUnsupportedProviderMessage());
@@ -1018,6 +1063,7 @@ const Etiquetas = () => {
     }
   };
 
+  // Seleção para "Criar Remessas em Lote": só pedidos sem remessa (e com endereço completo para marcar todos).
   // Pedidos elegíveis para seleção (pendentes e com dados válidos)
   const selectableOrders = orders.filter(o => !o.melhor_envio_shipment_id);
   const validSelectableOrders = selectableOrders.filter(o => validateOrderForShipment(o).valid);
@@ -1040,6 +1086,7 @@ const Etiquetas = () => {
   const downloadableLabelOrders = orders.filter(hasCorreiosLabel);
   const pendingLabelOrders = downloadableLabelOrders.filter(o => !o.tracking_posted);
 
+  /** Marca/desmarca um pedido para baixar a etiqueta dos Correios. */
   const toggleLabelSelection = (orderId: number) => {
     setLabelSelection(prev => {
       const next = new Set(prev);
@@ -1083,6 +1130,7 @@ const Etiquetas = () => {
   };
   
   // Criar remessas em lote para todos os selecionados
+  /** Cria remessa para todos os pedidos marcados, um por vez (pausa de 1 s), pulando os de endereço incompleto. */
   const createBatchShipments = async () => {
     if (!isProviderHandledInLabelsPage && !orders.some(o => selectedOrders.has(o.id) && isOrderHandledHere(o))) {
       toast.error(getUnsupportedProviderMessage());
@@ -1153,6 +1201,7 @@ const Etiquetas = () => {
     }
   };
 
+  // ===== Seção: Formatação e situação da remessa =====
   const formatDate = (dateString: string) => {
     return formatBrasiliaDate(dateString);
   };
@@ -1161,6 +1210,7 @@ const Etiquetas = () => {
     return formatBrasiliaDateTime(dateString);
   };
 
+  /** Formata celular de 11 dígitos como (11) 90000-0000. */
   const formatPhone = (phone: string) => {
     const cleaned = phone.replace(/\D/g, '');
     const match = cleaned.match(/^(\d{2})(\d{5})(\d{4})$/);
@@ -1170,6 +1220,7 @@ const Etiquetas = () => {
     return phone;
   };
 
+  /** Situação da remessa do pedido: Pendente, Remessa Criada ou Enviado (postagem confirmada). */
   const getShipmentStatus = (order: Order) => {
     // "Enviado" só depois que a transportadora confirmou a postagem (tracking_posted); só ter o código de rastreio não basta.
     if (order.melhor_envio_tracking_code && order.tracking_posted) {
@@ -1181,6 +1232,7 @@ const Etiquetas = () => {
     return { status: 'pending', label: 'Pendente', variant: 'outline' as const };
   };
 
+  /** Etiqueta colorida do código HTTP de um log (sucesso/erro). */
   const getStatusBadge = (statusCode: number) => {
     if (statusCode >= 200 && statusCode < 300) {
       return <Badge className="bg-green-600">Sucesso ({statusCode})</Badge>;
@@ -1192,6 +1244,7 @@ const Etiquetas = () => {
     return <Badge variant="secondary">{statusCode}</Badge>;
   };
 
+  /** Nome legível da ação registrada no log (só as do Melhor Envio têm nome; as outras mostram o código). */
   const getActionLabel = (webhookType: string) => {
     const actions: Record<string, string> = {
       'melhor_envio_create_shipment': 'Criar Remessa',
@@ -1203,6 +1256,7 @@ const Etiquetas = () => {
     return actions[webhookType] || webhookType;
   };
 
+  /** Deixa o JSON da resposta do log bonito (indentado); se não for JSON, mostra como veio. */
   const parseResponse = (response: string) => {
     try {
       return JSON.stringify(JSON.parse(response), null, 2);
@@ -1226,6 +1280,7 @@ const Etiquetas = () => {
     return s === statusFilter;
   });
 
+  // ===== Seção: Tela =====
   return (
     <div className="bg-white -mx-4 sm:-mx-6 lg:-mx-8 -my-4 sm:-my-6 lg:-my-8 min-h-screen">
     <div className="max-w-[1600px] mx-auto p-6 space-y-6">
@@ -1242,6 +1297,7 @@ const Etiquetas = () => {
           </p>
         </div>
 
+        {/* Botões do topo: sincronizar rastreios, formato e download das etiquetas dos Correios, remessas em lote */}
         {isProviderHandledInLabelsPage && (
           <div className="flex items-center gap-2 shrink-0">
             <Button
@@ -1303,6 +1359,7 @@ const Etiquetas = () => {
         )}
       </div>
 
+      {/* Abas: Etiquetas, Logs (super_admin) e Config Webhook (super_admin + Melhor Envio) */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="etiquetas" className="flex items-center gap-2">
@@ -1324,6 +1381,7 @@ const Etiquetas = () => {
         </TabsList>
 
         <TabsContent value="etiquetas" className="space-y-4">
+          {/* Aviso para transportadora cujas etiquetas são geradas em Integrações */}
           {isCorreiosProvider && !isProviderHandledInLabelsPage && (
             <Alert>
               <AlertCircle className="h-4 w-4" />
@@ -1411,6 +1469,7 @@ const Etiquetas = () => {
             </CardContent>
           </Card>
 
+          {/* Lista de pedidos: um cartão por pedido com Cliente, Endereço, Itens, Observação/Rastreio e Ações */}
           {filteredOrders.length === 0 ? (
             <Card>
               <CardContent className="p-8 text-center">
@@ -1630,6 +1689,7 @@ const Etiquetas = () => {
 
                         {/* AÇÕES */}
                         <div className="flex flex-col gap-2 min-w-[180px]">
+                          {/* Sem remessa: Criar Remessa */}
                           {!order.melhor_envio_shipment_id && isOrderHandledHere(order) && (
                             <Button
                               onClick={() => sendToShippingProvider(order.id)}
@@ -1646,6 +1706,7 @@ const Etiquetas = () => {
                             </Button>
                           )}
 
+                          {/* Correios tratado fora desta tela: botão para abrir Integrações */}
                           {!order.melhor_envio_shipment_id && isOrderCorreios(order) && !isOrderHandledHere(order) && (
                             <Button onClick={openIntegrationsPage} variant="outline" size="sm" className="justify-center">
                               <ExternalLink className="h-4 w-4 mr-2" />
@@ -1653,6 +1714,7 @@ const Etiquetas = () => {
                             </Button>
                           )}
 
+                          {/* Com remessa (menos Mandae e Correios): Comprar Frete */}
                           {order.melhor_envio_shipment_id && !isMandae && providerOfOrder(order) !== 'correios' && (
                             <Button
                               onClick={() => buyShipment(order.id)}
@@ -1670,6 +1732,7 @@ const Etiquetas = () => {
                             </Button>
                           )}
 
+                          {/* Com remessa: Imprimir Etiqueta (Mandae: Ver Rastreio) */}
                           {order.melhor_envio_shipment_id && (
                             <Button
                               onClick={() => printLabel(order.id)}
@@ -1687,6 +1750,7 @@ const Etiquetas = () => {
                             </Button>
                           )}
 
+                          {/* Com remessa (menos Correios): Consultar Status */}
                           {order.melhor_envio_shipment_id && providerOfOrder(order) !== 'correios' && (
                             <Button
                               onClick={() => checkOrderStatus(order.id)}
@@ -1704,6 +1768,7 @@ const Etiquetas = () => {
                             </Button>
                           )}
 
+                          {/* Cancelar Remessa: enquanto não há rastreio (Correios: sempre) */}
                           {order.melhor_envio_shipment_id && (!order.melhor_envio_tracking_code || providerOfOrder(order) === 'correios') && (
                             <Button
                               onClick={() => cancelShipment(order.id)}
@@ -1721,6 +1786,7 @@ const Etiquetas = () => {
                             </Button>
                           )}
 
+                          {/* Com rastreio: abre o Melhor Rastreio */}
                           {order.melhor_envio_tracking_code && (
                             <Button
                               variant="outline"
@@ -1742,6 +1808,7 @@ const Etiquetas = () => {
           )}
         </TabsContent>
 
+        {/* Aba Logs: lista de chamadas às transportadoras e detalhes da selecionada */}
         {isSuperAdmin && isProviderHandledInLabelsPage && (
           <TabsContent value="logs" className="space-y-4">
             <div className="flex items-center justify-between">
@@ -1870,6 +1937,7 @@ const Etiquetas = () => {
           </TabsContent>
         )}
 
+        {/* Aba Config Webhook: instruções para cadastrar o webhook do Melhor Envio */}
         {isSuperAdmin && activeShippingProvider === 'melhor_envio' && (
           <TabsContent value="config" className="space-y-4">
             <Card>

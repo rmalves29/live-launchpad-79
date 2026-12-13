@@ -1,3 +1,13 @@
+/**
+ * MonitoramentoMensagens — Painel técnico do super admin com métricas de WhatsApp por empresa.
+ *
+ * Quem usa: rota "/admin/monitoramento-mensagens" do App.tsx (RequireAuth).
+ * O que faz: chama a RPC "admin_whatsapp_activity_metrics" (p_from, p_to) para um dia, mês ou ano
+ * (sempre no horário de Brasília) e mostra: total de envios, picos por minuto/hora, tempo médio entre
+ * envios, desconexões, itens adicionados, cancelamentos, pagamentos, sem estoque e mensagens em grupo,
+ * no total e numa tabela por empresa (com filtro pelo nome da empresa).
+ * Serve para acompanhar o ritmo de disparos e achar números que estão caindo (desconectando).
+ */
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Loader2, RefreshCw, Activity } from "lucide-react";
 
+/** Uma linha devolvida pela RPC: métricas de uma empresa no período. */
 type Row = {
   tenant_id: string;
   tenant_name: string;
@@ -27,10 +38,16 @@ type Row = {
   last_msgs_before_disconnect: number | null;
 };
 
+/** Tipo de período escolhido no filtro. */
 type Granularity = "day" | "month" | "year";
 
+/** Completa com zero à esquerda (5 -> "05"). */
 function pad(n: number) { return String(n).padStart(2, "0"); }
 
+/**
+ * Calcula o intervalo de datas (em UTC) para o período escolhido, considerando o fuso de Brasília (-03:00).
+ * Recebe o tipo (dia/mês/ano) e a referência digitada; devolve início, fim e o rótulo para a tela.
+ */
 function buildRange(g: Granularity, ref: string): { from: string; to: string; label: string } {
   // ref formats: day = YYYY-MM-DD, month = YYYY-MM, year = YYYY
   if (g === "day") {
@@ -51,6 +68,7 @@ function buildRange(g: Granularity, ref: string): { from: string; to: string; la
   return { from: from.toISOString(), to: to.toISOString(), label: `${y}` };
 }
 
+/** Mostra segundos como "Xs", "X min" ou "X h" ("—" quando não há valor). */
 function formatDuration(seconds: number | null): string {
   if (seconds == null) return "—";
   if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -60,13 +78,16 @@ function formatDuration(seconds: number | null): string {
   return `${h.toFixed(2)} h`;
 }
 
+/** Página do monitoramento de mensagens. */
 export default function MonitoramentoMensagens() {
+  // Data de "hoje" no horário de Brasília para preencher os filtros por padrão
   const today = new Date();
   const brToday = new Date(today.getTime() - 3 * 3600 * 1000);
   const defaultDay = `${brToday.getUTCFullYear()}-${pad(brToday.getUTCMonth() + 1)}-${pad(brToday.getUTCDate())}`;
   const defaultMonth = `${brToday.getUTCFullYear()}-${pad(brToday.getUTCMonth() + 1)}`;
   const defaultYear = `${brToday.getUTCFullYear()}`;
 
+  // ===== Seção: Filtros e estado =====
   const [granularity, setGranularity] = useState<Granularity>("day");
   const [dayRef, setDayRef] = useState(defaultDay);
   const [monthRef, setMonthRef] = useState(defaultMonth);
@@ -76,9 +97,12 @@ export default function MonitoramentoMensagens() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Referência ativa conforme o tipo de período e o intervalo calculado
   const ref = granularity === "day" ? dayRef : granularity === "month" ? monthRef : yearRef;
   const range = useMemo(() => buildRange(granularity, ref), [granularity, ref]);
 
+  // ===== Seção: Busca das métricas =====
+  /** Chama a RPC com o intervalo atual e guarda as linhas (limpa a lista se der erro). */
   const load = async () => {
     setLoading(true);
     setError(null);
@@ -97,12 +121,15 @@ export default function MonitoramentoMensagens() {
     }
   };
 
+  // Recarrega sempre que o intervalo muda
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [range.from, range.to]);
 
+  // Filtro por nome da empresa (feito na memória)
   const filtered = rows.filter(r =>
     !tenantFilter || r.tenant_name.toLowerCase().includes(tenantFilter.toLowerCase())
   );
 
+  // Totais dos cartões: somas, média do tempo entre envios e maiores picos entre as empresas filtradas
   const totals = useMemo(() => {
     const totalSent = filtered.reduce((s, r) => s + Number(r.total_sent || 0), 0);
     const totalReceived = filtered.reduce((s, r) => s + Number(r.received_private || 0), 0);
@@ -120,6 +147,7 @@ export default function MonitoramentoMensagens() {
     return { totalSent, totalReceived, itemAdded, orderCancelled, payment, outOfStock, groupMsg, disc, avgGap, perMin, perHour, itemAddedPerMin: itemPeak };
   }, [filtered, range.from, range.to]);
 
+  // ===== Seção: Tela =====
   return (
     <div className="p-6 space-y-6 max-w-[1600px] mx-auto">
       <div className="flex items-center gap-3">
@@ -127,6 +155,7 @@ export default function MonitoramentoMensagens() {
         <h1 className="text-2xl font-bold">Monitoramento de Mensagens</h1>
       </div>
 
+      {/* Filtros: período, data/mês/ano e empresa */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Filtros</CardTitle>
@@ -172,6 +201,7 @@ export default function MonitoramentoMensagens() {
         </CardContent>
       </Card>
 
+      {/* Cartões de resumo — linha 1: volume, picos, tempo médio e desconexões */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Total de envios ({range.label})</CardTitle></CardHeader>
@@ -185,6 +215,7 @@ export default function MonitoramentoMensagens() {
           <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Pico msgs/h</CardTitle></CardHeader>
           <CardContent><div className="text-3xl font-bold">{Math.round(totals.perHour).toLocaleString("pt-BR")}</div></CardContent>
         </Card>
+        {/* ATENÇÃO: o cartão "Enviadas no privado" mostra o campo received_private (nome sugere recebidas) */}
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Enviadas no privado</CardTitle></CardHeader>
           <CardContent><div className="text-3xl font-bold">{totals.totalReceived.toLocaleString("pt-BR")}</div></CardContent>
@@ -202,6 +233,7 @@ export default function MonitoramentoMensagens() {
         </Card>
       </div>
 
+      {/* Cartões de resumo — linha 2: eventos de pedido e mensagens em grupo */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Item adicionado</CardTitle></CardHeader>
@@ -229,6 +261,7 @@ export default function MonitoramentoMensagens() {
         </Card>
       </div>
 
+      {/* Tabela detalhada por empresa */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Por empresa</CardTitle>

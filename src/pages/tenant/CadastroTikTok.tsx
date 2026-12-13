@@ -1,3 +1,10 @@
+/**
+ * Página pública de cadastro pelo TikTok (rota /t/:slug/cadastro-tiktok, link da bio).
+ * A cliente informa o @ do TikTok + WhatsApp; os pedidos que ela comentou na live sem cadastro
+ * são ligados a ela e o resumo segue pelo WhatsApp da loja.
+ * Usa: função do banco "get_tenant_by_slug" (nome da loja) e a edge function "tiktok-register" (cadastro com limite de tentativas).
+ * Não exige login.
+ */
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -12,6 +19,7 @@ import { cleanHandle } from '@/lib/social-handle';
 
 // Link da bio do TikTok: a cliente liga o @ dela ao WhatsApp (só dois campos, para voltar rápido para a live).
 // O cadastro passa pela edge function tiktok-register, que também manda o resumo do pedido pelo WhatsApp da loja.
+/** Componente da página: carrega o nome da loja e mostra o formulário de 2 campos. */
 export default function CadastroTikTok() {
   const { slug } = useParams<{ slug: string }>();
   const normalizedSlug = decodeURIComponent(slug || '').trim().toLowerCase();
@@ -24,6 +32,7 @@ export default function CadastroTikTok() {
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState<{ ordersLinked: number } | null>(null);
 
+  // ===== Seção: Carregar o nome da loja pelo slug =====
   useEffect(() => {
     const load = async () => {
       if (!normalizedSlug) {
@@ -46,8 +55,11 @@ export default function CadastroTikTok() {
     load();
   }, [normalizedSlug]);
 
+  // ===== Seção: Envio do cadastro =====
+  /** Valida @ e WhatsApp, chama a edge function tiktok-register e guarda quantos pedidos foram ligados. */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // @ só com letras minúsculas, números, ponto e sublinhado; telefone com 10 a 13 dígitos.
     const cleanTiktok = cleanHandle(tiktok).toLowerCase();
     const cleanPhone = phone.replace(/\D/g, '');
 
@@ -61,6 +73,7 @@ export default function CadastroTikTok() {
     }
 
     setSubmitting(true);
+    // O servidor responde quantos pedidos da live ficaram ligados a este @ (orders_linked).
     try {
       const { data, error } = await supabase.functions.invoke('tiktok-register', {
         body: { tenant_slug: normalizedSlug, tiktok: cleanTiktok, phone: cleanPhone },
@@ -75,6 +88,8 @@ export default function CadastroTikTok() {
     }
   };
 
+  // ===== Seção: Tela =====
+  // Carregando a loja.
   if (loadingTenant) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-background">
@@ -83,6 +98,7 @@ export default function CadastroTikTok() {
     );
   }
 
+  // Loja não achada ou erro ao carregar.
   if (tenantError) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-background">
@@ -97,6 +113,7 @@ export default function CadastroTikTok() {
       <div className="w-full max-w-md space-y-6">
         <h1 className="text-2xl font-bold text-center text-foreground">{tenantName}</h1>
 
+        {/* Depois de cadastrar mostra a confirmação; antes, o formulário */}
         {success ? (
           <Card>
             <CardContent className="pt-6 text-center space-y-4">
@@ -126,6 +143,7 @@ export default function CadastroTikTok() {
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSubmit} className="space-y-4">
+                {/* Campo @ do TikTok */}
                 <div className="space-y-2">
                   <Label htmlFor="tiktok">Seu @ do TikTok *</Label>
                   <Input
@@ -138,6 +156,7 @@ export default function CadastroTikTok() {
                     required
                   />
                 </div>
+                {/* Campo WhatsApp com DDD */}
                 <div className="space-y-2">
                   <Label htmlFor="phone">WhatsApp com DDD *</Label>
                   <Input

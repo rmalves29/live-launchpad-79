@@ -1,3 +1,11 @@
+/**
+ * RelatorioGlobal — Relatório consolidado de TODAS as empresas do sistema (visão do super admin).
+ *
+ * Quem usa: rota "/admin/relatorio-global" do App.tsx (RequireAuth).
+ * O que faz: chama a RPC "admin_global_report" (p_from, p_to) para Hoje, Mês, Ano ou datas escolhidas
+ * e mostra valores (vendido, pago, não pago, ticket médio), pedidos/produtos, detalhamento por dia,
+ * mensagens enviadas (privado/grupos) e base de clientes. Datas sempre no horário de Brasília (-03:00).
+ */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,8 +17,10 @@ import { RefreshCw, DollarSign, ShoppingCart, MessageSquare } from "lucide-react
 import { formatCurrency } from "@/lib/utils";
 import { getBrasiliaDateISO } from "@/lib/date-utils";
 
+/** Atalhos de período: hoje, mês atual, ano atual ou personalizado. */
 type Preset = "dia" | "mes" | "ano" | "custom";
 
+/** Formato do JSON devolvido pela RPC "admin_global_report". */
 interface ReportData {
   orders: {
     total_value: number;
@@ -33,6 +43,10 @@ interface ReportData {
 }
 
 // Bounds em Brasília (-03:00): [from, to)
+/**
+ * Calcula o intervalo [início, fim) em horário de Brasília para o atalho escolhido.
+ * No personalizado, o dia final entra inteiro (o fim vira o dia seguinte às 00:00).
+ */
 function rangeFor(preset: Preset, fromISO: string, toISO: string) {
   const today = getBrasiliaDateISO(); // yyyy-MM-dd
   const [y, m] = today.split("-");
@@ -65,6 +79,7 @@ function rangeFor(preset: Preset, fromISO: string, toISO: string) {
   };
 }
 
+/** Cartão pequeno com um rótulo e um valor (cor opcional). */
 const Metric = ({
   label,
   value,
@@ -78,7 +93,9 @@ const Metric = ({
   </div>
 );
 
+/** Página do Relatório Global. */
 export default function RelatorioGlobal() {
+  // ===== Seção: Estado e período =====
   const [preset, setPreset] = useState<Preset>("mes");
   const today = getBrasiliaDateISO();
   const [fromISO, setFromISO] = useState(today);
@@ -88,6 +105,8 @@ export default function RelatorioGlobal() {
 
   const range = useMemo(() => rangeFor(preset, fromISO, toISO), [preset, fromISO, toISO]);
 
+  // ===== Seção: Busca do relatório =====
+  /** Chama a RPC com o intervalo atual; em caso de erro mostra aviso e limpa os dados. */
   const load = useCallback(async () => {
     setLoading(true);
     const { data: res, error } = await supabase.rpc("admin_global_report", {
@@ -103,16 +122,20 @@ export default function RelatorioGlobal() {
     setLoading(false);
   }, [range.from, range.to]);
 
+  // Recarrega sempre que o período muda (load muda junto com o intervalo)
   useEffect(() => {
     load();
   }, [load]);
 
+  // Atalhos para cada bloco do relatório
   const o = data?.orders;
   const m = data?.messages;
   const c = data?.customers;
 
+  // ===== Seção: Tela =====
   return (
     <div className="p-4 md:p-6 space-y-6 max-w-[1600px] mx-auto">
+      {/* Título e botão de atualizar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Relatório Global</h1>
@@ -126,6 +149,7 @@ export default function RelatorioGlobal() {
         </Button>
       </div>
 
+      {/* Escolha do período (atalhos e datas personalizadas) */}
       <Card>
         <CardContent className="pt-6 flex flex-wrap items-end gap-3">
           <div className="flex gap-2">
@@ -173,6 +197,7 @@ export default function RelatorioGlobal() {
         </CardContent>
       </Card>
 
+      {/* Valores financeiros */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base">
@@ -187,6 +212,7 @@ export default function RelatorioGlobal() {
         </CardContent>
       </Card>
 
+      {/* Pedidos e produtos */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base">
@@ -201,6 +227,7 @@ export default function RelatorioGlobal() {
         </CardContent>
       </Card>
 
+      {/* Tabela por dia (só aparece se a RPC mandar daily_metrics) */}
       {data?.daily_metrics && data.daily_metrics.length > 0 && (
         <Card>
           <CardHeader className="pb-3">
@@ -231,6 +258,7 @@ export default function RelatorioGlobal() {
         </Card>
       )}
 
+      {/* Mensagens enviadas */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base">
@@ -244,6 +272,7 @@ export default function RelatorioGlobal() {
         </CardContent>
       </Card>
 
+      {/* Base de clientes */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base">

@@ -3,18 +3,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { liveApi } from '@/lib/live-shop';
 
+/** Uma venda para o aviso: nome da cliente, item comprado e há quantos minutos. */
 type Sale = { name: string; item: string; ago_min: number };
 type Props = { slug: string; intervalSec: number };
 
+// Tempo que cada aviso fica na tela e intervalo para buscar vendas novas.
 const SHOW_MS = 5000;
 const REFRESH_MS = 60_000;
 
+/** Converte minutos em texto: "agora mesmo", "há X min" ou "há X h". */
 const agoText = (m: number) => (m < 1 ? 'agora mesmo' : m < 60 ? `há ${m} min` : `há ${Math.floor(m / 60)} h`);
 
+/** Lê do aparelho se a cliente pediu "Não mostrar mais" (localStorage). */
 function readOff(key: string) {
   try { return localStorage.getItem(key) === '1'; } catch { return false; }
 }
 
+/** Aviso flutuante de prova social. Busca vendas na API da live (ação recent_sales) e mostra uma por vez. */
 export default function SocialProof({ slug, intervalSec }: Props) {
   const offKey = `live_noproof_${slug}`;
   const [off, setOff] = useState(() => readOff(offKey));
@@ -57,6 +62,7 @@ export default function SocialProof({ slug, intervalSec }: Props) {
         <b>{current.name}</b> comprou <b>{current.item}</b>
         <small>{agoText(current.ago_min)}</small>
       </div>
+      {/* Botão que desliga os avisos neste aparelho */}
       <button type="button" className="sp-off" onClick={() => { try { localStorage.setItem(offKey, '1'); } catch { /* ignora */ } setOff(true); }}>
         Não mostrar mais
       </button>

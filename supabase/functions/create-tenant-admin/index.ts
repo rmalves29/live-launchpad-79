@@ -1,12 +1,21 @@
+/**
+ * Edge Function create-tenant-admin — cria ou atualiza o usuário administrador de uma loja (tenant).
+ * Quem chama: tela de empresas do super admin (pages/empresas/Index.tsx e components/TenantsManager.tsx).
+ * Só funciona para quem está logado com o papel super_admin (conferido na tabela profiles).
+ * Recebe: tenant_id, email, password, tenant_name (só para a mensagem) e role ("super_admin" ou, por padrão, "tenant_admin").
+ * Usa: Supabase Auth e _shared/tenant-onboarding.ts (que de fato cria/atualiza o usuário e o perfil).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { upsertTenantAdmin } from "../_shared/tenant-onboarding.ts";
 
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   // Handle CORS preflight
   if (req.method === "OPTIONS") {
@@ -33,6 +42,7 @@ serve(async (req) => {
       );
     }
 
+    // Descobre quem está chamando a partir do token de login enviado
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
     });
@@ -44,6 +54,7 @@ serve(async (req) => {
       );
     }
 
+    // Confere o papel de quem chama na tabela profiles
     const { data: callerProfile } = await supabaseAdmin
       .from("profiles")
       .select("role")
@@ -58,6 +69,7 @@ serve(async (req) => {
     }
     // ===== END AUTH =====
 
+    // ===== Seção: Validação dos dados e criação do admin =====
     const { tenant_id, email, password, tenant_name, role } = await req.json();
 
     if (!tenant_id || !email || !password) {
@@ -71,6 +83,7 @@ serve(async (req) => {
     const userRole = role === 'super_admin' ? 'super_admin' : 'tenant_admin';
     console.log(`[create-tenant-admin] Caller=${userData.user.email} criando ${email} com role: ${userRole}`);
 
+    // Cria/atualiza o usuário no Auth e o vínculo com a loja (regra compartilhada)
     const result = await upsertTenantAdmin(supabaseAdmin, { tenant_id, email, password, role: userRole });
     if (!result.ok) {
       return new Response(

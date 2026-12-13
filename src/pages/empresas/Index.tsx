@@ -1,4 +1,15 @@
 /**
+ * EXPLICAÇÃO RÁPIDA (tela /empresas, só super_admin):
+ * Lista todas as empresas (lojas/tenants) do Cartzy e do Fluxo de Envio, com estatísticas de faturamento,
+ * filtros de situação e prazo, e as ações: criar, editar, enviar boas-vindas, bloquear e excluir.
+ * Tabelas: `tenants`, `tenant_credentials` (e-mail do login; a senha NÃO é gravada), `profiles` (papel do admin
+ * e quem é do Fluxo de Envio), `platform_affiliates` (nome de quem indicou), storage `tenant-logos` (logo).
+ * Edge Functions: `create-tenant-admin` (cria/atualiza o login do admin) e, via WelcomeSend.tsx, `tenant-welcome`.
+ * RPC: `platform_affiliate_attach_tenant` (liga a empresa nova ao afiliado que indicou).
+ * Janelas auxiliares na mesma pasta: OnboardingRequestsDialog (pré-cadastros), RecurringLinksDialog (links Pagar.me),
+ * WelcomeSend (boas-vindas) e admin-password (padrão da senha inicial).
+ */
+/**
  * Página de Administração de Empresas (Tenants)
  * Apenas para super_admin
  * Permite criar, editar, bloquear e gerenciar tenants
@@ -62,6 +73,8 @@ import { OnboardingRequestsDialog } from './OnboardingRequestsDialog';
 import { generateAdminPassword } from './admin-password';
 import { AffiliateSelect } from '@/components/affiliates/AffiliateSelect';
 
+// ===== Seção: Tipos e configuração =====
+/** Empresa (linha da tabela `tenants`) com os campos que a tela usa. */
 interface Tenant {
   id: string;
   name: string;
@@ -81,6 +94,7 @@ interface Tenant {
   affiliate_id?: string | null;
 }
 
+/** Login do administrador da empresa (tabela `tenant_credentials`). `password_hash` hoje é gravado vazio. */
 interface TenantCredential {
   id: string;
   tenant_id: string;
@@ -97,6 +111,8 @@ const PLAN_DAYS: Record<string, number> = {
   enterprise: 368,
 };
 
+// ===== Seção: Componente da tela =====
+/** Tela de administração das empresas. Só renderiza o conteúdo para quem tem role super_admin. */
 export default function EmpresasIndex() {
   const { profile } = useAuth();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -113,6 +129,7 @@ export default function EmpresasIndex() {
   const [activeTab, setActiveTab] = useState<'cartzy' | 'fluxo'>('cartzy');
   const [fluxoTenantIds, setFluxoTenantIds] = useState<Set<string>>(new Set());
 
+  // --- Estados do formulário "Nova/Editar Empresa" ---
   // Form states
   const [formName, setFormName] = useState('');
   const [formEmail, setFormEmail] = useState('');
@@ -155,6 +172,7 @@ export default function EmpresasIndex() {
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
+  /** Envia a logo escolhida (imagem até 2MB) para o storage `tenant-logos` e guarda a URL pública no formulário. */
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -198,6 +216,7 @@ export default function EmpresasIndex() {
     }
   };
 
+  /** Tira a logo do formulário e limpa o campo de arquivo. */
   const removeLogo = () => {
     setFormLogoUrl(null);
     if (logoInputRef.current) {
@@ -212,10 +231,16 @@ export default function EmpresasIndex() {
     setFormAdminPassword(generateAdminPassword(formContactName, formName));
   }, [formContactName, formName, editingTenant, passwordAuto]);
 
+  // Ao abrir a tela, carrega a lista de empresas.
   useEffect(() => {
     loadTenants();
   }, []);
 
+  // ===== Seção: Carregar dados =====
+  /**
+   * Carrega empresas, nomes dos afiliados, credenciais de login e quais empresas são do "Fluxo de Envio"
+   * (perfis com access_scope = 'fluxo_envio'). Mostra o erro na tela se algo falhar.
+   */
   const loadTenants = async () => {
     try {
       setLoading(true);
@@ -261,10 +286,12 @@ export default function EmpresasIndex() {
     }
   };
 
+  /** Devolve o login (credencial) da empresa, se existir. */
   const getTenantCredential = (tenantId: string) => {
     return credentials.find(c => c.tenant_id === tenantId);
   };
 
+  /** Mostra/esconde a senha de uma empresa na tabela. */
   const togglePassword = (tenantId: string) => {
     setShowPasswords(prev => ({
       ...prev,
@@ -281,6 +308,11 @@ export default function EmpresasIndex() {
     }
   };
 
+  // ===== Seção: Abrir o formulário (nova ou editar) =====
+  /**
+   * Abre a janela do formulário. Com `tenant`: preenche com os dados atuais (e busca o papel do admin em `profiles`
+   * e os dias que faltam). Sem `tenant`: limpa tudo para uma empresa nova, já com senha gerada no padrão.
+   */
   const handleOpenDialog = async (tenant?: Tenant) => {
     setShowAdminPassword(false);
     if (tenant) {
@@ -351,6 +383,12 @@ export default function EmpresasIndex() {
     setDialogOpen(true);
   };
 
+  // ===== Seção: Salvar empresa =====
+  /**
+   * Salva o formulário. Editando: atualiza `tenants`, o papel do admin em `profiles` e, se veio senha, recria o login
+   * pela função `create-tenant-admin`. Nova empresa: cria em `tenants`, liga ao afiliado, cria a credencial, cria o login
+   * e manda as boas-vindas (se houver WhatsApp), mostrando a mensagem pronta para copiar.
+   */
   const handleSave = async () => {
     try {
       setLoading(true);
@@ -371,6 +409,8 @@ export default function EmpresasIndex() {
       // Para super_admin, não definir data de expiração
       const isSuperAdmin = formAccessType === 'super_admin';
 
+      // Dados que vão para a tabela `tenants`. O valor mensal aceita "1.234,56"; vazio = null (vale o preço do produto).
+      // ATENÇÃO: os campos "Motivo do Bloqueio" e "Observações" do formulário não entram aqui, então nunca são salvos.
       const tenantData: any = {
         name: formName,
         email: formEmail || null,
@@ -402,6 +442,7 @@ export default function EmpresasIndex() {
 
       let tenantId: string;
 
+      // --- Editando empresa existente ---
       if (editingTenant) {
         // Indicação: só grava se mudou (comissão passa a sair nos próximos pagamentos)
         if ((formAffiliateId ?? null) !== (editingTenant.affiliate_id ?? null)) {
@@ -476,6 +517,7 @@ export default function EmpresasIndex() {
             if (credentialError) throw credentialError;
           }
         }
+      // --- Criando empresa nova ---
       } else {
         // Criar novo tenant
         const { data: newTenant, error: insertError } = await supabase
@@ -535,6 +577,7 @@ export default function EmpresasIndex() {
           setError(`Empresa salva, mas o login do administrador não foi criado: ${adminMsg}`);
           return;
         }
+        // Login criado: manda as boas-vindas pela Manuela (se tiver WhatsApp com DDD) e monta a mensagem para copiar.
         setWelcomeCopied(false);
         setWelcomeCopyError(null);
         setWelcomeStatus(null);
@@ -568,6 +611,8 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     }
   };
 
+  // ===== Seção: Ações da tabela (bloquear e excluir) =====
+  /** Liga/desliga o bloqueio da empresa em `tenants.is_blocked` e recarrega a lista. */
   const handleToggleBlock = async (tenant: Tenant) => {
     try {
       const { error: updateError } = await supabase
@@ -586,6 +631,10 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     }
   };
 
+  /**
+   * Exclui a empresa depois de confirmar: apaga credenciais, perfis e o tenant (nessa ordem).
+   * ATENÇÃO: erros ao apagar credenciais e perfis são ignorados; os usuários de login (auth) não são apagados aqui.
+   */
   const handleDeleteTenant = async (tenant: Tenant) => {
     const confirmed = await confirm({
       title: 'Excluir Empresa',
@@ -636,6 +685,8 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     }
   };
 
+  // ===== Seção: Selos e cálculos de situação/prazo =====
+  /** Situação de acesso da empresa: bloqueada, inativa, assinatura/teste ativo ou expirado, ou ativa sem prazo. */
   const getAccessStatus = (tenant: Tenant): string => {
     if (tenant.is_blocked) return 'blocked';
     if (!tenant.is_active) return 'inactive';
@@ -654,6 +705,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     return 'active';
   };
 
+  /** Dias que faltam até a data informada (null = sem prazo). */
   const getDaysRemaining = (subscriptionEndsAt: string | null): number | null => {
     if (!subscriptionEndsAt) return null;
     const endDate = new Date(subscriptionEndsAt);
@@ -661,6 +713,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     return differenceInDays(endDate, now);
   };
 
+  /** Selo colorido da situação de acesso. */
   const getStatusBadge = (status: string) => {
     const variants: Record<string, { variant: any; label: string; icon: any }> = {
       'active': { variant: 'default', label: 'Ativo', icon: CheckCircle },
@@ -683,6 +736,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     );
   };
 
+  /** Selo colorido do plano (trial, basic, pro, enterprise). */
   const getPlanBadge = (planType: string | null) => {
     const plan = planType || 'trial';
     const planColors: Record<string, string> = {
@@ -699,6 +753,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     );
   };
 
+  /** Selo do prazo: ilimitado, expirado, crítico (até 5 dias), atenção (até 10) ou ok. */
   const getPrazoBadge = (tenant: Tenant) => {
     // Super admin (trial ilimitado)
     if (tenant.plan_type === 'trial' && !tenant.subscription_ends_at && !tenant.trial_ends_at) {
@@ -756,6 +811,8 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     );
   };
 
+  // ===== Seção: Filtros da lista =====
+  // Aplica a aba (Cartzy x Fluxo de Envio), a busca por texto e os filtros de situação e prazo.
   const filteredTenants = tenants.filter(tenant => {
     // Filtro por aba (Cartzy x Fluxo de Envio)
     const isFluxo = fluxoTenantIds.has(tenant.id);
@@ -829,6 +886,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
     return true;
   });
 
+  // ===== Seção: Estatísticas e faturamento =====
   // Estatísticas
   const cartzyTenants = tenants.filter(t => !fluxoTenantIds.has(t.id));
   const fluxoTenants = tenants.filter(t => fluxoTenantIds.has(t.id));
@@ -887,6 +945,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
   const empresasInativas = totalStats.inactive;
   const empresasExpiradas = totalStats.expired;
 
+  // Quem não é super_admin vê só o aviso de acesso restrito.
   if (profile?.role !== 'super_admin') {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -914,6 +973,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
           </h1>
           <p className="text-muted-foreground">Gerencie todas as empresas do sistema</p>
         </div>
+        {/* Botões do topo: atualizar, pré-cadastros, links recorrentes e nova empresa */}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={loadTenants} disabled={loading}>
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
@@ -934,6 +994,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                 Nova Empresa
               </Button>
             </DialogTrigger>
+            {/* Janela do formulário: não fecha clicando fora nem com Esc */}
             <DialogContent
               className="max-w-2xl max-h-[90vh] overflow-y-auto"
               onInteractOutside={(e) => e.preventDefault()}
@@ -1249,6 +1310,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                 </div>
               </div>
 
+              {/* Erro ao salvar */}
               {error && (
                 <Alert variant="destructive" className="mb-4">
                   <XCircle className="h-4 w-4" />
@@ -1256,6 +1318,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                 </Alert>
               )}
 
+              {/* Botões Cancelar / Salvar */}
               <div className="flex justify-end gap-2">
                 <Button variant="outline" onClick={() => {
                   setDialogOpen(false);
@@ -1271,6 +1334,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
               </div>
             </DialogContent>
           </Dialog>
+          {/* Janela "Empresa criada com sucesso": resultado das boas-vindas e mensagem para copiar */}
           <Dialog open={welcomeMessage !== null} onOpenChange={(open) => {
             if (!open) {
               setWelcomeMessage(null);
@@ -1304,11 +1368,13 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
               </div>
             </DialogContent>
           </Dialog>
+          {/* Janela de reenvio das boas-vindas (botão de avião na tabela) */}
           <WelcomeResendDialog tenant={resendTenant} onClose={() => setResendTenant(null)} />
         </div>
       </div>
 
       {/* Estatísticas */}
+      {/* Cartões: previsto no mês, assinaturas, total, ativas, inativas e expiradas (os de valores começam ocultos) */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <Card>
           <CardContent className="pt-4">
@@ -1516,6 +1582,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
             </Alert>
           )}
 
+          {/* Carregando / lista vazia / tabela de empresas */}
           {loading && tenants.length === 0 ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -1564,6 +1631,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                             )}
                           </div>
                         </TableCell>
+                        {/* Coluna Credenciais: e-mail do login e "senha" */}
                         <TableCell>
                           {credential ? (
                             <div className="space-y-1">
@@ -1572,6 +1640,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                                 {credential.email}
                               </div>
                               <div className="flex items-center gap-1">
+                                {/* ATENÇÃO: password_hash hoje é sempre gravado vazio, então o botão de olho não mostra senha nenhuma */}
                                 <span className="text-xs font-mono bg-muted px-1 py-0.5 rounded">
                                   {showPassword ? credential.password_hash : '••••••••'}
                                 </span>
@@ -1604,6 +1673,7 @@ Vamos agendar nossa reunião de integração para configurar pagamento, frete e 
                         <TableCell className="text-center">
                           {getPrazoBadge(tenant)}
                         </TableCell>
+                        {/* Ações: editar, enviar boas-vindas, bloquear/desbloquear e excluir */}
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-2">
                             <Button

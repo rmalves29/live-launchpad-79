@@ -1,8 +1,15 @@
+/**
+ * Aviso "WhatsApp desconectado" usado na Cobrança em Massa (pages/whatsapp/Cobranca.tsx).
+ * Dois casos (context): 'precheck' = antes de enviar, a conexão já está caída; 'mid-send' = o envio foi pausado
+ * no meio por várias falhas seguidas. Botão "Reconectar agora" leva para /whatsapp/conexao.
+ * Só tela: não acessa banco nem API.
+ */
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { AlertTriangle, Wifi } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
+/** Propriedades: aberto, fechar, motivo técnico (mostrado em fonte mono) e em que momento o problema apareceu. */
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -10,6 +17,7 @@ interface Props {
   context?: 'precheck' | 'mid-send';
 }
 
+/** Janela de alerta com título e texto conforme o contexto. */
 export default function ZapiDisconnectedModal({ open, onClose, reason, context = 'precheck' }: Props) {
   const navigate = useNavigate();
 
@@ -36,6 +44,7 @@ export default function ZapiDisconnectedModal({ open, onClose, reason, context =
           </DialogDescription>
         </DialogHeader>
 
+        {/* Motivo técnico, quando informado */}
         {reason && (
           <div className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground font-mono">
             {reason}

@@ -1,3 +1,11 @@
+/**
+ * SendflowTodayHistory — cartão "Histórico de Produtos Enviados Hoje" da tela SendFlow.
+ * Mostra, por produto, em quais grupos ele já foi enviado hoje (horário de Brasília) e a que horas.
+ *
+ * Quem usa: tela /sendflow (src/pages/sendflow/Index.tsx), no fim da página.
+ * Tabelas: sendflow_history (gravada pelo sendflow-process a cada envio com sucesso),
+ * products (código e nome) e fe_groups (nome do grupo).
+ */
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -12,18 +20,21 @@ import {
 import { History, RefreshCw, Package, Loader2, ChevronDown, Users } from 'lucide-react';
 import { formatBrasiliaDateTime } from '@/lib/date-utils';
 
+/** Uma linha de sendflow_history: produto, grupo e quando foi enviado. */
 interface HistoryRow {
   product_id: number;
   group_id: string;
   sent_at: string;
 }
 
+/** Um envio de um produto para um grupo (já com o nome do grupo). */
 interface GroupSend {
   group_id: string;
   group_name: string;
   sent_at: string;
 }
 
+/** Resumo por produto: dados do produto, grupos que receberam e último envio. */
 interface ProductSummary {
   product_id: number;
   product_code: string;
@@ -32,6 +43,7 @@ interface ProductSummary {
   lastSentAt: string;
 }
 
+/** Devolve a meia-noite de hoje no horário de Brasília, em formato ISO com -03:00. */
 function startOfTodayBrasiliaISO(): string {
   const now = new Date();
   const brasilia = new Date(now.toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
@@ -42,12 +54,17 @@ function startOfTodayBrasiliaISO(): string {
   return `${y}-${m}-${d}T00:00:00-03:00`;
 }
 
+/** Cartão do histórico de hoje. Cada produto abre/fecha para mostrar os grupos. */
 export default function SendflowTodayHistory() {
   const { tenant } = useTenant();
   const [loading, setLoading] = useState(false);
   const [summaries, setSummaries] = useState<ProductSummary[]>([]);
   const [openProducts, setOpenProducts] = useState<Record<number, boolean>>({});
 
+  /**
+   * Busca os envios de hoje em sendflow_history (de 1000 em 1000), depois os nomes dos produtos
+   * e dos grupos, e agrupa por produto (mais recente primeiro).
+   */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     setLoading(true);
@@ -141,9 +158,11 @@ export default function SendflowTodayHistory() {
     load();
   }, [load]);
 
+  // Totais mostrados no subtítulo.
   const totalProducts = summaries.length;
   const totalSends = summaries.reduce((acc, s) => acc + s.groups.length, 0);
 
+  /** Abre/fecha a lista de grupos de um produto. */
   const toggle = (id: number) =>
     setOpenProducts((prev) => ({ ...prev, [id]: !prev[id] }));
 
@@ -183,6 +202,7 @@ export default function SendflowTodayHistory() {
         ) : (
           <div className="max-h-[28rem] overflow-y-auto space-y-2">
             {summaries.map((s) => {
+              // Um produto por linha (clique abre a lista de grupos que receberam).
               const isOpen = !!openProducts[s.product_id];
               return (
                 <Collapsible

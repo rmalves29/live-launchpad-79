@@ -1,12 +1,16 @@
 // Contas do zoom da foto ampliada (Loja da Live). Pontos são medidos a partir do centro da área da foto.
+// Quem usa: src/pages/live/ImageLightbox.tsx. Não acessa banco.
+/** Ponto (x, y), estado do zoom (escala s + deslocamento x/y) e medidas da área e da foto. */
 export type Pt = { x: number; y: number };
 export type ZoomView = { s: number; x: number; y: number };
 export type ZoomBox = { stageW: number; stageH: number; imgW: number; imgH: number };
 
+/** Zoom mínimo, máximo e o zoom do toque duplo. */
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 4;
 export const DOUBLE_TAP_ZOOM = 2.5;
 
+/** Prende um número entre um mínimo e um máximo; clampScale prende o zoom entre 1x e 4x. */
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 export const clampScale = (s: number) => clamp(Number.isFinite(s) ? s : MIN_ZOOM, MIN_ZOOM, MAX_ZOOM);
 

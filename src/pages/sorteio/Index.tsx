@@ -1,3 +1,11 @@
+/**
+ * Tela "Sorteio" (rota /sorteio, recurso sorteio) — sorteio ponderado pelo valor de compra.
+ * A loja escolhe a data (ou intervalo) do evento, o sistema soma quanto cada cliente comprou
+ * (tabela orders, só pedidos pagos por padrão) e sorteia no navegador: quem comprou mais tem mais chance.
+ * Também busca a foto do WhatsApp da ganhadora (edge function zapi-proxy) e grava a data do prêmio
+ * no cadastro da cliente (tabela customers, campo ultimo_sorteio_ganho).
+ * Lojas da lista do sorteio por grupos ganham também a aba "Participantes dos grupos" (GroupRaffle).
+ */
 import { useState, useMemo } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
@@ -18,6 +26,7 @@ import { formatBrasiliaDate } from '@/lib/date-utils';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import GroupRaffle, { GROUP_RAFFLE_TENANTS } from './GroupRaffle';
 
+/** Cliente que concorre: telefone, nome, receita somada, peso no sorteio, chance (%) e nº de pedidos. */
 interface Candidate {
   customer_phone: string;
   customer_name: string;
@@ -27,6 +36,7 @@ interface Candidate {
   order_count: number;
 }
 
+/** Ganhadora: dados da candidata + data(s) do evento e foto de perfil. */
 interface Winner extends Candidate {
   order_id?: number;
   event_date: string;
@@ -34,10 +44,13 @@ interface Winner extends Candidate {
   profile_image?: string;
 }
 
+// Loja específica (Roanne) que pode escolher entre "só pagos" e "todos com pedido"
 const ROANNE_TENANT_ID = '014457e5-e85f-4d62-874b-6bd0b72213bc';
 
+/** Quem participa: só pedidos pagos ou todos os pedidos. */
 type EligibilityMode = 'paid' | 'all';
 
+/** Sorteio por pedidos: configurações, lista de participantes e roleta com a ganhadora. */
 const SorteioPedidos = () => {
   const { toast } = useToast();
   const { tenantId } = useTenantContext();
@@ -93,6 +106,10 @@ const SorteioPedidos = () => {
   };
 
   // Carregar candidatos elegíveis
+  /**
+   * Calcula os participantes do período: busca os pedidos, soma a receita por telefone,
+   * completa nomes pelo cadastro de clientes e calcula peso e chance de cada um.
+   */
   const loadCandidates = async () => {
     if (!eventRange?.from) {
       toast({ title: 'Erro', description: 'Selecione a data (ou intervalo) do evento', variant: 'destructive' });
@@ -154,6 +171,7 @@ const SorteioPedidos = () => {
         .map(([phone]) => phone);
 
       if (phonesWithoutName.length > 0) {
+        // ATENÇÃO: busca todos os clientes da loja (sem filtrar pelos telefones sem nome); com muitos clientes pode ficar lento ou vir incompleto.
         const { data: customerData } = await supabaseTenant
           .from('customers')
           .select('phone, name');
@@ -168,6 +186,7 @@ const SorteioPedidos = () => {
         }
       }
 
+      // ATENÇÃO: o comentário abaixo descreve uma fórmula antiga; o peso real é a própria receita (mínimo 1).
       // Calcular pesos: Peso = 1.0 + (receita / 100) * 0.1
       const candidateList: Candidate[] = [];
       let totalWeight = 0;
@@ -208,6 +227,7 @@ const SorteioPedidos = () => {
   };
 
   // Sorteio ponderado (roleta)
+  /** Gira a roleta: sorteia uma candidata pelo peso, busca a foto, registra a ganhadora e a tira dos próximos giros. */
   const performRaffle = async () => {
     if (candidatesWithProbability.length === 0) {
       toast({ title: 'Erro', description: 'Nenhum candidato disponível para sorteio.', variant: 'destructive' });
@@ -217,6 +237,7 @@ const SorteioPedidos = () => {
     setLoading(true);
 
     try {
+      // Sorteio ponderado: número aleatório entre 0 e o peso total; vence quem "consumir" esse número
       const totalWeight = candidatesWithProbability.reduce((sum, c) => sum + c.weight, 0);
       let random = Math.random() * totalWeight;
 
@@ -269,6 +290,7 @@ const SorteioPedidos = () => {
     }
   };
 
+  /** Recomeça do zero: limpa ganhadora, participantes, excluídas e data. */
   const newRaffle = () => {
     setWinner(null);
     setCandidates([]);
@@ -276,10 +298,12 @@ const SorteioPedidos = () => {
     setEventRange(undefined);
   };
 
+  /** Formata valor em reais (R$). */
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
   };
 
+  // ===== Seção: Tela do sorteio por pedidos =====
   return (
     <div className="container mx-auto py-6 max-w-[1600px] space-y-6">
       {/* Header */}
@@ -306,6 +330,7 @@ const SorteioPedidos = () => {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
+              {/* Escolha da data ou intervalo do evento */}
               <label className="text-sm font-medium">Data(s) do Evento</label>
               <Popover>
                 <PopoverTrigger asChild>
@@ -337,6 +362,7 @@ const SorteioPedidos = () => {
               </p>
             </div>
 
+            {/* Escolha de quem participa (só para a loja liberada) */}
             {showEligibilityToggle && (
               <div className="space-y-2">
                 <label className="text-sm font-medium">Quem participa</label>
@@ -368,6 +394,7 @@ const SorteioPedidos = () => {
               </div>
             )}
 
+            {/* Botão de calcular participantes */}
             <Button
               onClick={loadCandidates}
               disabled={loadingCandidates || !eventRange?.from}
@@ -380,6 +407,7 @@ const SorteioPedidos = () => {
 
             <Separator />
 
+            {/* Explicação das regras do sorteio */}
             <div className="space-y-2 text-xs text-muted-foreground">
               <div className="flex items-start gap-2">
                 <div className="w-1.5 h-1.5 bg-primary rounded-full mt-1.5 shrink-0" />
@@ -421,6 +449,7 @@ const SorteioPedidos = () => {
             )}
           </CardHeader>
           <CardContent className="p-0">
+            {/* Tabela com os 8 primeiros participantes (maior peso primeiro) */}
             {candidatesWithProbability.length === 0 ? (
               <div className="px-6 pb-6 text-sm text-muted-foreground text-center py-8">
                 Selecione uma data e clique em "Calcular participantes"
@@ -469,6 +498,7 @@ const SorteioPedidos = () => {
             <CardTitle className="text-lg text-center">Realizar Sorteio</CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
+            {/* Círculo da roleta: gira enquanto sorteia e mostra a foto da ganhadora */}
             <div className="flex items-center justify-center py-4">
               <div className={cn(
                 "w-40 h-40 rounded-full border-[6px] border-primary/30 bg-primary/5 flex items-center justify-center transition-transform",
@@ -496,6 +526,7 @@ const SorteioPedidos = () => {
               {loading ? 'Sorteando...' : 'Girar Roleta'}
             </Button>
 
+            {/* Cartão com os dados da ganhadora */}
             {winner && (
               <div className="rounded-lg bg-primary/5 border border-primary/20 p-4 text-center space-y-1">
                 <div className="text-sm text-primary font-medium">🎉 Ganhadora</div>
@@ -519,6 +550,7 @@ const SorteioPedidos = () => {
 };
 
 // Lojas liberadas ganham a aba "Participantes dos grupos"; as demais seguem só com o sorteio por pedidos.
+/** Tela principal: lojas comuns veem só o sorteio por pedidos; lojas liberadas veem as duas abas. */
 const Sorteio = () => {
   const { tenantId } = useTenantContext();
   if (!tenantId || !GROUP_RAFFLE_TENANTS.includes(tenantId)) return <SorteioPedidos />;
@@ -529,6 +561,7 @@ const Sorteio = () => {
           <TabsTrigger value="grupos">Participantes dos grupos</TabsTrigger>
           <TabsTrigger value="pedidos">Por pedidos pagos</TabsTrigger>
         </TabsList>
+        {/* Aba de sorteio entre participantes dos grupos de WhatsApp */}
         <TabsContent value="grupos" className="pt-4">
           <div className="mb-4">
             <h1 className="text-2xl font-bold">Sorteio entre participantes dos grupos</h1>

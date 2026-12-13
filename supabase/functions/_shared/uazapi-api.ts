@@ -1,28 +1,43 @@
 // uazapi (uazapiGO) API wrapper
 // Docs: https://docs.uazapi.com
 
+// uazapi-api.ts — Todas as chamadas à API do WhatsApp UAZAPI (enviar mensagens, "digitando", instância,
+// grupos, etiquetas e arquivamento). Cada loja tem a própria instância (URL + token em integration_whatsapp).
+// Quem usa: zapi-send-message, zapi-send-item-added, zapi-send-paid-order, zapi-send-tracking,
+//   zapi-send-product-canceled, zapi-webhook, uazapi-webhook, uazapi-instance-manager, sendflow-process,
+//   fe-send-message, fe-spawn-group, fluxo-ensure-whatsapp, prospect-agent, prospect-outreach e landing-fluxo-signup.
+// As funções de envio nunca lançam erro: devolvem sucesso/erro em um objeto.
+
+/** Credenciais de uma instância da loja: endereço da UAZAPI e token da instância. */
 export interface UazapiConfig {
   url: string;   // ex: https://yourname.uazapi.com
   token: string; // token da instância
 }
 
+/** Credenciais de administrador da UAZAPI (para criar instâncias novas). */
 export interface UazapiAdminConfig {
   url: string;
   adminToken: string;
 }
 
+// ===== Seção: Ajudantes internos de chamada =====
+
+/** Tira as barras do final do endereço. */
 function trimUrl(u: string): string {
   return (u || "").replace(/\/+$/, "");
 }
 
+/** Cabeçalhos das chamadas feitas com o token da instância. */
 function instanceHeaders(token: string): Record<string, string> {
   return { "Content-Type": "application/json", "token": token };
 }
 
+/** Cabeçalhos das chamadas feitas com o token de administrador. */
 function adminHeaders(adminToken: string): Record<string, string> {
   return { "Content-Type": "application/json", "admintoken": adminToken };
 }
 
+/** Faz a chamada HTTP e cancela se passar do tempo limite (padrão 30 s). */
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 30_000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -33,6 +48,10 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 30_0
   }
 }
 
+/**
+ * Lê a resposta da UAZAPI: em sucesso devolve o id da mensagem (procura em vários campos possíveis);
+ * em erro devolve o código HTTP e um trecho do corpo (até 300 caracteres).
+ */
 async function readResult(res: Response): Promise<{ success: boolean; messageId?: string; error?: string; data?: any }> {
   const text = await res.text();
   let data: any = null;
@@ -50,6 +69,7 @@ async function readResult(res: Response): Promise<{ success: boolean; messageId?
 
 // ============ Mensagens ============
 
+/** Envia texto simples para um número (limite de 60 s). */
 export async function sendText(cfg: UazapiConfig, phone: string, text: string): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
     const res = await fetchWithTimeout(`${trimUrl(cfg.url)}/send/text`, {
@@ -63,6 +83,8 @@ export async function sendText(cfg: UazapiConfig, phone: string, text: string): 
   }
 }
 
+// ATENÇÃO: função não usada em nenhum lugar (não é exportada nem chamada neste arquivo) — código morto.
+/** Baixa uma mídia por URL e converte em base64 (se já não for URL, devolve como veio). */
 async function loadBase64(mediaUrl: string): Promise<string> {
   if (!/^https?:\/\//i.test(mediaUrl)) return mediaUrl;
   const r = await fetch(mediaUrl);
@@ -76,6 +98,10 @@ async function loadBase64(mediaUrl: string): Promise<string> {
   return btoa(binary);
 }
 
+/**
+ * Envia mídia (imagem, vídeo, áudio, documento, áudio gravado ou vídeo redondo) por URL ou base64,
+ * com legenda, nome do documento e visualização única opcionais (limite de 90 s).
+ */
 export async function sendMedia(
   cfg: UazapiConfig,
   phone: string,
@@ -102,6 +128,7 @@ export async function sendMedia(
   }
 }
 
+/** Atalhos de sendMedia para cada tipo: imagem, documento, áudio e vídeo. */
 export async function sendImage(cfg: UazapiConfig, phone: string, imageUrl: string, caption?: string) {
   return sendMedia(cfg, phone, "image", imageUrl, caption);
 }
@@ -123,6 +150,10 @@ export async function sendVideoNote(cfg: UazapiConfig, phone: string, videoUrl: 
   return sendMedia(cfg, phone, "ptv", videoUrl);
 }
 
+/**
+ * Envia mensagem com um botão de link (até 20 letras no botão; padrão "Pagar Agora").
+ * Sem link, manda só o texto.
+ */
 export async function sendButton(
   cfg: UazapiConfig,
   phone: string,
@@ -185,6 +216,7 @@ export async function sendLinkButton(
 }
 
 // Carrossel de produtos: cada cartão com foto, texto e um botão de link (CTA livre). UazAPI /send/carousel.
+// Aceita de 2 a 10 cartões (os extras são ignorados); texto do botão com até 20 letras (padrão "Comprar").
 export async function sendCarousel(
   cfg: UazapiConfig,
   phone: string,
@@ -209,6 +241,7 @@ export async function sendCarousel(
   }
 }
 
+/** Envia enquete com pergunta e no mínimo 2 opções; quantas opções podem ser marcadas fica entre 1 e o total. */
 export async function sendPoll(
   cfg: UazapiConfig,
   phone: string,
@@ -238,6 +271,7 @@ export async function sendPoll(
   }
 }
 
+/** Reage a uma mensagem com um emoji (padrão coração). Manda o id em vários campos para cobrir versões da API. */
 export async function sendReaction(
   cfg: UazapiConfig,
   phone: string,
@@ -281,6 +315,7 @@ export async function sendLinkMessage(
 
 // ============ Presença ============
 
+/** Mostra para a cliente um estado (digitando, gravando, online, pausado); se tiver espera, aguarda aqui também. */
 export async function sendPresence(
   cfg: UazapiConfig,
   phone: string,
@@ -307,10 +342,12 @@ export async function sendPresence(
   }
 }
 
+/** Mostra "digitando" pelo tempo pedido (padrão 3 s). */
 export async function sendPresenceComposing(cfg: UazapiConfig, phone: string, durationMs?: number) {
   return sendPresence(cfg, phone, "composing", durationMs || 3000);
 }
 
+/** Mostra "online" e espera um pouco (0,4 a 0,9 s, aleatório) para parecer humano. */
 export async function sendPresenceAvailable(cfg: UazapiConfig, phone: string) {
   await sendPresence(cfg, phone, "available");
   await new Promise((r) => setTimeout(r, 400 + Math.random() * 500));
@@ -326,6 +363,7 @@ export function calcTypingDuration(messageLength: number): number {
   return typingMs + pauses * 1000;
 }
 
+/** Divide o tempo de digitação em trechos com pausa de 1 s entre eles (um trecho a cada 300 caracteres). */
 export function calcTypingSegments(messageLength: number): { typingMs: number; pauseAfterMs: number }[] {
   const len = Math.max(0, messageLength | 0);
   const totalTyping = len * 60;
@@ -358,6 +396,7 @@ export async function runTypingSegments(cfg: UazapiConfig, phone: string, messag
 
 // ============ Instância ============
 
+/** Situação da instância: conectada ou não, número/nome do WhatsApp e QR code/código de pareamento quando houver. */
 export interface UazapiStatus {
   connected: boolean;
   status: string;
@@ -366,6 +405,7 @@ export interface UazapiStatus {
   paircode?: string;
 }
 
+/** Consulta se a instância está conectada; qualquer erro devolve "error" como desconectada. */
 export async function getInstanceStatus(cfg: UazapiConfig): Promise<UazapiStatus> {
   try {
     const res = await fetch(`${trimUrl(cfg.url)}/instance/status`, {
@@ -390,6 +430,7 @@ export async function getInstanceStatus(cfg: UazapiConfig): Promise<UazapiStatus
   }
 }
 
+/** Pede para conectar a instância: devolve QR code ou código de pareamento (se informar o telefone). */
 export async function connectInstance(cfg: UazapiConfig, phone?: string): Promise<{ qrcode?: string; paircode?: string; status?: string; error?: string }> {
   try {
     const body: Record<string, unknown> = {};
@@ -408,6 +449,7 @@ export async function connectInstance(cfg: UazapiConfig, phone?: string): Promis
   }
 }
 
+/** Desconecta (sai) o WhatsApp da instância. */
 export async function disconnectInstance(cfg: UazapiConfig): Promise<{ success: boolean; error?: string }> {
   try {
     const res = await fetch(`${trimUrl(cfg.url)}/instance/disconnect`, {
@@ -422,6 +464,7 @@ export async function disconnectInstance(cfg: UazapiConfig): Promise<{ success: 
   }
 }
 
+/** Cria uma instância nova na UAZAPI (com o token de administrador) e devolve o token dela. */
 export async function createInstance(admin: UazapiAdminConfig, name: string, systemName?: string): Promise<{ success: boolean; token?: string; error?: string; raw?: any }> {
   try {
     const res = await fetch(`${trimUrl(admin.url)}/instance/init`, {
@@ -439,6 +482,7 @@ export async function createInstance(admin: UazapiAdminConfig, name: string, sys
   }
 }
 
+/** Configura o endereço que recebe os avisos (webhook) da instância e quais eventos mandar. */
 export async function setWebhook(cfg: UazapiConfig, webhookUrl: string, events?: string[]): Promise<{ success: boolean; error?: string }> {
   try {
     const body = {
@@ -463,6 +507,7 @@ export async function setWebhook(cfg: UazapiConfig, webhookUrl: string, events?:
 
 // ============ Helpers ============
 
+/** Lista os participantes de um grupo (ids); em erro devolve lista vazia. */
 export async function getGroupParticipants(cfg: UazapiConfig, groupJid: string): Promise<string[]> {
   try {
     const res = await fetch(`${trimUrl(cfg.url)}/group/info`, {
@@ -508,6 +553,7 @@ export async function getGroupAdmins(cfg: UazapiConfig, groupJid: string): Promi
   }
 }
 
+/** Lista os grupos em que o número participa; em erro devolve lista vazia. */
 export async function listGroups(cfg: UazapiConfig): Promise<any[]> {
   try {
     const res = await fetch(`${trimUrl(cfg.url)}/group/list`, {
@@ -539,6 +585,7 @@ export async function getUazapiConfig(
   return { cfg: { url: data.uazapi_url, token: data.uazapi_token } };
 }
 
+/** Emojis usados nas reações automáticas, e sorteio de um deles. */
 const REACTION_EMOJIS = ["❤️", "🔥", "😍", "👏", "🛍️", "💜", "😱", "🤩", "👀", "💯"];
 export function getRandomReactionEmoji(): string {
   return REACTION_EMOJIS[Math.floor(Math.random() * REACTION_EMOJIS.length)];
@@ -546,17 +593,21 @@ export function getRandomReactionEmoji(): string {
 
 // ============ Etiquetas e arquivamento ============
 
+/** Etiqueta do WhatsApp Business (id, nome e cor). */
 export interface UazapiLabel { id?: string; labelid?: string; name?: string; color?: number }
 
+/** Deixa o erro de etiqueta mais claro quando a conta não é WhatsApp Business. */
 function friendlyLabelError(err?: string): string {
   const e = err || "erro desconhecido";
   if (/business/i.test(e)) return `conta não é WhatsApp Business (${e})`;
   return e;
 }
 
+/** Tempo limite das chamadas de etiqueta/chat (30 s) e espera antes de repetir (3 s). */
 const LABEL_TIMEOUT_MS = 30_000;
 const RETRY_WAIT_MS = 3_000;
 
+/** Erro que vale a pena tentar de novo (tempo esgotado ou conexão do WhatsApp caída). */
 function isRetryable(err?: string): boolean {
   return !!err && /abort|timeout|websocket not connected/i.test(err);
 }
@@ -591,6 +642,7 @@ async function callWithRetry(
   return last;
 }
 
+/** Lista as etiquetas da conta (precisa ser WhatsApp Business). */
 export async function listLabels(cfg: UazapiConfig): Promise<{ success: boolean; labels: UazapiLabel[]; error?: string }> {
   const r = await callWithRetry(cfg, "/labels", { method: "GET" }, "GET /labels");
   if (!r.success) return { success: false, labels: [], error: friendlyLabelError(r.error) };
@@ -599,6 +651,7 @@ export async function listLabels(cfg: UazapiConfig): Promise<{ success: boolean;
   return { success: true, labels };
 }
 
+/** Id da etiqueta (a API usa labelid ou id). */
 function labelRef(l: UazapiLabel): string | undefined {
   return (l.labelid || l.id) ? String(l.labelid || l.id) : undefined;
 }
@@ -619,11 +672,13 @@ export async function ensureLabel(cfg: UazapiConfig, name: string): Promise<{ la
   return { error: again.error || `etiqueta "${name}" criada mas não encontrada em /labels` };
 }
 
+/** Coloca a etiqueta na conversa com o número. */
 export async function addChatLabel(cfg: UazapiConfig, phone: string, labelId: string): Promise<{ success: boolean; error?: string }> {
   const r = await callWithRetry(cfg, "/chat/labels", { method: "POST", body: { number: phone, add_labelid: labelId } }, "POST /chat/labels");
   return r.success ? { success: true } : { success: false, error: friendlyLabelError(r.error) };
 }
 
+/** Arquiva (ou desarquiva) a conversa com o número. */
 export async function archiveChat(cfg: UazapiConfig, phone: string, archive = true): Promise<{ success: boolean; error?: string }> {
   const r = await callWithRetry(cfg, "/chat/archive", { method: "POST", body: { number: phone, archive } });
   return r.success ? { success: true } : { success: false, error: r.error };
@@ -638,6 +693,7 @@ export function brPhoneVariants(phone: string): string[] {
   return out;
 }
 
+/** Estado de uma conversa encontrada: id, se está arquivada, etiquetas e dados brutos resumidos. */
 export interface UazapiChatState { found: boolean; chatid?: string; archived?: boolean; labels?: unknown; raw?: any; error?: string }
 
 // POST /chat/find — consulta estado real do chat (só leitura), testando variantes com/sem 9.

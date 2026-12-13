@@ -1,7 +1,15 @@
+/**
+ * frenet-tracking-sync — atualiza o rastreio dos pedidos enviados pela Frenet (rodada por agendamento/cron).
+ *
+ * Pega até 200 pedidos com envio Frenet (id do envio começando com "frenet_") que ainda não estão "entregue",
+ * chama a função frenet-labels (ação de rastreio) para cada um e, conforme os eventos, marca o pedido como
+ * postado ou como entregue. Tabela: orders. Regras de "postado" em _shared/postage-confirmation.ts.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { isPostedFromEvents, isPostedStatus } from "../_shared/postage-confirmation.ts";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -17,6 +25,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    // Pedidos Frenet ainda não entregues
     const { data: orders } = await supabase
       .from("orders")
       .select("id, tenant_id, melhor_envio_shipment_id, melhor_envio_tracking_code, observation, order_status")
@@ -31,6 +40,7 @@ serve(async (req) => {
     for (const order of orders || []) {
       processed++;
       try {
+        // Consulta o rastreio pela função frenet-labels (com a chave de serviço)
         const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/frenet-labels`, {
           method: "POST",
           headers: {

@@ -1,15 +1,21 @@
 // Decides whether to send a push notification for an automatic event.
 // Called from the frontend/triggers BEFORE the WhatsApp send.
 // Returns { sent_push: boolean } — caller sends WhatsApp when false.
+// Em português: decide e envia a notificação push (no navegador da cliente) de um evento automático
+// (item adicionado/removido, pedido pago, rastreio, lista de espera, cliente bloqueada, cadastro pelo Instagram).
+// Se a loja ligou o modelo e a cliente tem inscrição ativa, manda o push e responde sent_push=true; senão quem chamou manda o WhatsApp.
+// Tabelas: push_templates (modelo da loja), tenants (nome e logo), push_subscriptions, push_notifications_log. Envio: _shared/web-push.ts.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { sendWebPush } from "../_shared/web-push.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Tipos de evento que têm modelo de push. */
 type TemplateType =
   | "cart_item_added"
   | "cart_item_removed"
@@ -19,6 +25,7 @@ type TemplateType =
   | "blocked_customer"
   | "instagram_signup";
 
+/** Troca as variáveis do modelo ({var} ou {{var}}) pelos valores recebidos. */
 function interpolate(tpl: string, vars: Record<string, string>): string {
   // suporta {var} (padrão push) e {{var}} (padrão WhatsApp) para alinhamento com templates existentes
   return String(tpl || "")
@@ -26,8 +33,10 @@ function interpolate(tpl: string, vars: Record<string, string>): string {
     .replace(/\{\s*(\w+)\s*\}/g, (_, k) => (vars[k] ?? ""));
 }
 
+/** Deixa só os dígitos. */
 function normalizeDigits(v?: string | null) { return String(v || "").replace(/\D/g, ""); }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
@@ -63,12 +72,14 @@ serve(async (req) => {
       return new Response(JSON.stringify({ success: true, sent_push: false, reason: "no_subscription" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // Título com o nome da loja na frente (se ainda não começa com ele) e corpo com as variáveis trocadas
     const rawTitle = interpolate((tpl as any).title, vars || {});
     const title = tenantName && !rawTitle.toLowerCase().startsWith(tenantName.toLowerCase())
       ? `${tenantName} · ${rawTitle}`
       : rawTitle;
     const bodyText = interpolate((tpl as any).body, vars || {});
 
+    // ===== Seção: Envio para cada inscrição da cliente =====
     let successCount = 0;
     for (const s of subs as any[]) {
       // insert log first to get id for tracking

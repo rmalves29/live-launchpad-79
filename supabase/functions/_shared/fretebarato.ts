@@ -1,5 +1,13 @@
+// Regras puras do Frete Barato (sem banco): validar a configuração da loja, montar o endereço e o corpo da cotação
+// e transformar a resposta em opções de frete do Cartzy.
+// Quem usa: fretebarato-quote-handler.ts e fretebarato-settings-handler.ts. Testes: tests/fretebarato.test.mjs.
+// Nome do provedor gravado em shipping_integrations e nas opções de frete.
 export const FRETEBARATO_PROVIDER = 'fretebarato';
 
+/**
+ * Valida plataforma e Customer ID (letras, números, - e _). Aceita também o link de cotação completo do domínio
+ * admin.fretebarato.com e tira dele a plataforma e o Customer ID. Lança erro com mensagem amigável se algo não bater.
+ */
 export function normalizeQuoteConfiguration(platform: string, customerId: string) {
   platform = platform.trim(); customerId = customerId.trim();
   if (/^https:\/\//i.test(platform)) {
@@ -17,11 +25,16 @@ export function normalizeQuoteConfiguration(platform: string, customerId: string
   return { platform, customerId };
 }
 
+/** Endereço da API de cotação da loja (plataforma + Customer ID já validados). */
 export function quoteEndpoint(platform: string, customerId: string): string {
   ({ platform, customerId } = normalizeQuoteConfiguration(platform, customerId));
   return `https://admin.fretebarato.com/${platform}/price/v1/json/${customerId}`;
 }
 
+/**
+ * Monta o corpo genérico da cotação: CEP de destino com 8 dígitos, de 1 a 100 itens com quantidade, valor,
+ * medidas e peso válidos. Soma o valor total e arredonda medidas para cima.
+ */
 export function buildQuotePayload(cep: unknown, products: unknown) {
   const zipcode = String(cep ?? '').replace(/\D/g, '');
   if (zipcode.length !== 8) throw new Error('Informe um CEP de destino com 8 dígitos.');
@@ -46,12 +59,15 @@ export function buildQuotePayload(cep: unknown, products: unknown) {
 }
 
 // Nuvemshop's carrier callback uses grams and an items/destination envelope, not the generic API contract.
+// Valida o CEP de origem da loja (com ou sem hífen) e devolve só os 8 dígitos.
+// (O comentário em inglês logo acima fala da função seguinte, do formato Nuvemshop.)
 export function normalizeOriginPostalCode(value: unknown): string {
   const raw = String(value ?? '').trim();
   if (!/^\d{5}-?\d{3}$/.test(raw)) throw new Error('Informe o CEP de origem da loja com 8 dígitos.');
   return raw.replace('-', '');
 }
 
+/** Corpo da cotação no formato da Nuvemshop: origem e destino, itens com peso em gramas e medidas. */
 export function buildNuvemshopQuotePayload(payload: ReturnType<typeof buildQuotePayload>, originPostalCode: unknown) {
   return {
     cart_id: 'cartzy-quote', currency: 'BRL', language: 'pt', total_price: payload.amount,
@@ -63,6 +79,7 @@ export function buildNuvemshopQuotePayload(payload: ReturnType<typeof buildQuote
   };
 }
 
+// Converte as tarifas da Nuvemshop em opções de frete: só envio em reais, sem repetir código e com data de entrega válida.
 function normalizeNuvemshopRates(rates: any[]) {
   const seen = new Set<string>();
   return rates.flatMap((r: any) => {
@@ -84,6 +101,10 @@ function normalizeNuvemshopRates(rates: any[]) {
   });
 }
 
+/**
+ * Converte a resposta do Frete Barato em opções de frete do Cartzy (formato Nuvemshop ou genérico com prazo em dias úteis).
+ * Descarta itens incompletos ou repetidos. Resposta sem lista de cotações lança erro.
+ */
 export function normalizeQuotes(data: unknown) {
   if (data && Array.isArray((data as any).rates)) return normalizeNuvemshopRates((data as any).rates);
   if (!data || !Array.isArray((data as any).quotes)) throw new Error('Resposta de cotação inválida do Frete Barato.');

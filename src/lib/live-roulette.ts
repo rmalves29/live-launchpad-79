@@ -1,6 +1,9 @@
+// Quem usa: vitrine da Loja da Live (LiveShop, RouletteSpin, RouletteTrail, RouletteWheel) e a tela de config RouletteManager.
+// Não acessa banco: só calcula. A quantidade de giros que vale de verdade é a da função SQL no pagamento.
 // Roleta da Loja da Live: cálculo de giros (espelha public.live_roulette_spins_for_order, que é a regra
 // que vale de verdade, no pagamento) e marcos da trilha de progresso da vitrine.
 
+/** Configuração da roleta: por pedido (1 giro) ou por valor (1 giro a cada R$ step), teto de giros e cores. */
 export type RouletteSettings = {
   enabled: boolean; mode: 'per_order' | 'per_value'; step: number; max: number;
   /** cores das fatias (até 8, "#rrggbb"); vazio = cores padrão */
@@ -9,6 +12,7 @@ export type RouletteSettings = {
   ring?: string;
 };
 
+/** Texto da fatia sem prêmio, cores padrão da roda e temas prontos de cores. */
 export const NO_LUCK = 'Não foi dessa vez';
 export const ROULETTE_DEFAULT_COLORS = ['#f2557a', '#7c3aed', '#1b97bd', '#f0a13a', '#22a06b', '#e5325a', '#5b5bd6', '#d9780f'];
 export const ROULETTE_DEFAULT_RING = '#f2557a';
@@ -26,6 +30,7 @@ export function rouletteColors(raw: unknown): string[] {
   const list = Array.isArray(raw) ? raw.filter((c): c is string => typeof c === 'string' && HEX.test(c)).slice(0, 8) : [];
   return list.length >= 2 ? list : ROULETTE_DEFAULT_COLORS;
 }
+/** Cor da borda da roda (usa a padrão se a salva não for "#rrggbb"). */
 export function rouletteRing(raw: unknown): string {
   return typeof raw === 'string' && HEX.test(raw) ? raw : ROULETTE_DEFAULT_RING;
 }
@@ -39,6 +44,7 @@ export function rouletteSegments(wheel: string[], prizes: string[]): string[] {
   return out.slice(0, Math.max(6, unit.length));
 }
 
+/** Linha do carrinho para contar giros (preço, quantidade e giros extras do produto). */
 export type SpinLine = { price: number; qty: number; extraSpins?: number };
 
 /** Base dos giros: produtos − cupom (frete fora). */
@@ -47,6 +53,10 @@ export function spinBase(lines: SpinLine[], couponDiscount = 0): number {
   return Math.max(0, Math.round((sub - Math.max(0, couponDiscount)) * 100) / 100);
 }
 
+/**
+ * Quantos giros o pedido ganha: 1 por pedido ou 1 a cada "step" reais, mais os giros extras dos produtos.
+ * Respeita o teto da loja (max) e nunca passa de 100.
+ */
 export function spinsFor(cfg: RouletteSettings | null | undefined, lines: SpinLine[], couponDiscount = 0): number {
   if (!cfg?.enabled) return 0;
   const base = spinBase(lines, couponDiscount);

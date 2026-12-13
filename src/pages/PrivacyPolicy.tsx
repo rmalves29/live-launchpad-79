@@ -1,7 +1,13 @@
+/**
+ * Arquivo: pages/PrivacyPolicy.tsx (rota /politica-de-privacidade)
+ * Página pública com a Política de Privacidade do Cartzy (LGPD e exigências da Meta). Só texto, sem banco.
+ * Usa o layout LegalLayout e os dados da empresa de components/legal/legalInfo (e-mail, WhatsApp, data de atualização).
+ */
 import type { ReactNode } from "react";
 import LegalLayout from "@/components/legal/LegalLayout";
 import { LEGAL, identificacaoEmpresa } from "@/components/legal/legalInfo";
 
+/** Mini componentes de estilo do texto: título de seção (H2), parágrafo (P), lista (UL) e negrito (B). */
 const H2 = ({ children }: { children: ReactNode }) => (
   <h2 className="text-lg font-semibold text-primary mt-9 mb-2.5 pb-1.5 border-b-2 border-primary/10">{children}</h2>
 );
@@ -9,6 +15,7 @@ const P = ({ children }: { children: ReactNode }) => <p className="mb-3.5 leadin
 const UL = ({ children }: { children: ReactNode }) => <ul className="list-disc ml-6 mb-3.5 space-y-2">{children}</ul>;
 const B = ({ children }: { children: ReactNode }) => <strong className="text-primary/90">{children}</strong>;
 
+/** Trecho com o e-mail e o WhatsApp de contato. */
 const Contato = () => (
   <>
     <a href={`mailto:${LEGAL.EMAIL}`}>{LEGAL.EMAIL}</a> ou pelo WhatsApp{" "}
@@ -16,6 +23,7 @@ const Contato = () => (
   </>
 );
 
+/** Página da Política de Privacidade (seções 1 a 12). */
 const PrivacyPolicy = () => {
   return (
     <LegalLayout current="privacy">

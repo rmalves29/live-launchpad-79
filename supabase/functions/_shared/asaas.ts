@@ -1,11 +1,14 @@
 // Cliente mínimo da API v3 do Asaas. A chave fica só no servidor (integration_asaas ou secret ASAAS_API_KEY).
 // Dados de cartão NUNCA passam por aqui: o cliente paga na página hospedada do Asaas (link de pagamento).
 
+// Quem usa: assinar-site (cria cliente e cobrança da assinatura do site), asaas-renovar e asaas-webhook (confere o token do aviso).
 // deno-lint-ignore-file no-explicit-any
 
+// ATENÇÃO: admin-push-notify.ts tem uma constante com o mesmo nome apontando para outra loja (a "orderzap" de platform.ts).
 /** Tenant Cartzy: dono da conta Asaas que cobra a assinatura do site. */
 export const CARTZY_TENANT_ID = "b82a01c9-dbab-4f4d-b412-bb29fca58ffd";
 
+/** Configuração para falar com o Asaas: chave da API, token que o Asaas manda nos avisos (webhook) e se é ambiente de teste. */
 export interface AsaasConfig {
   apiKey: string | null;
   webhookToken: string | null;
@@ -25,12 +28,17 @@ export async function asaasConfig(sb: any): Promise<AsaasConfig> {
   };
 }
 
+/** Erro de chamada ao Asaas, com o status HTTP e os detalhes que a API devolveu. */
 export class AsaasError extends Error {
   constructor(public status: number, msg: string, public detalhes?: unknown) {
     super(msg);
   }
 }
 
+/**
+ * Faz uma chamada à API do Asaas (produção ou sandbox) com limite de 20s.
+ * Devolve o JSON da resposta; se a resposta não for de sucesso, lança AsaasError com a mensagem do Asaas.
+ */
 export async function asaas<T = any>(cfg: AsaasConfig, method: string, path: string, body?: unknown): Promise<T> {
   const key = cfg.apiKey;
   if (!key) throw new AsaasError(500, "Chave do Asaas não configurada");

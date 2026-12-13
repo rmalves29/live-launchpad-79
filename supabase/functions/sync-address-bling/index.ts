@@ -1,14 +1,25 @@
+/**
+ * Edge function "sync-address-bling" — leva o endereço do PEDIDO para o contato da cliente no Bling (ERP) e, se o
+ * pedido já existe no Bling, também atualiza o endereço de entrega (transporte) do pedido de venda.
+ * Quem chama: botão "Atualizar Endereço no Bling" (src/components/ViewOrderDialog.tsx) e a atualização em massa
+ * (src/components/integrations/BlingBulkAddressSync.tsx).
+ * Tabelas: orders, customers (CPF e bling_contact_id), integration_bling (token; renova se faltar menos de 5 min).
+ * API externa: Bling v3 (contatos e pedidos/vendas). Regra: o endereço do pedido sempre prevalece sobre o do cadastro.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { blingAppCreds } from "../_shared/bling-app.ts";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Endereço base da API v3 do Bling. */
 const BLING_API_URL = 'https://api.bling.com.br/Api/v3';
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -33,6 +44,7 @@ serve(async (req) => {
       );
     }
 
+    /** Log com o número do pedido e o modo "force" em cada linha. */
     const log = (msg: string, data?: unknown) => {
       console.log(`[sync-address-bling] [order=${order_id}] [force=${force}] ${msg}`, data !== undefined ? JSON.stringify(data) : '');
     };
@@ -110,11 +122,14 @@ serve(async (req) => {
       }
     }
 
+    // ===== Seção: Monta o endereço a partir do pedido =====
     const blingHeaders = {
       'enable-jwt': '1', 'Authorization': `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     };
 
+    // ATENÇÃO: o comentário abaixo fala em usar o cadastro da cliente como reserva, mas o código só usa o pedido
+    // (o cadastro só entra para o nome).
     // Endereço SEMPRE do pedido (pedido prevalece sobre cadastro do cliente)
     // Fallback para customer apenas se o campo do pedido estiver vazio
     const street = order.customer_street || '';
@@ -124,6 +139,7 @@ serve(async (req) => {
     const cep = (order.customer_cep || '').replace(/\D/g, '');
     const city = order.customer_city || '';
     const rawState = order.customer_state || '';
+    // Converte nome do estado por extenso (sem acento) na sigla de 2 letras
     const UF_MAP: Record<string, string> = {
       'acre':'AC','alagoas':'AL','amapa':'AP','amazonas':'AM','bahia':'BA','ceara':'CE',
       'distrito federal':'DF','espirito santo':'ES','goias':'GO','maranhao':'MA',
@@ -147,6 +163,7 @@ serve(async (req) => {
 
     const cpfClean = (customer?.cpf || '').replace(/\D/g, '');
 
+    // ===== Seção: Acha o contato no Bling =====
     // Resolver bling_contact_id
     // PRIORIDADE: 1) customer.bling_contact_id, 2) busca por CPF (numeroDocumento), 3) busca por pesquisa geral
     let blingContactId: number | null = customer?.bling_contact_id ?? null;
@@ -200,6 +217,7 @@ serve(async (req) => {
       }
     }
 
+    // ATENÇÃO: pela busca por nome pega o primeiro contato que aparecer, que pode ser outra pessoa com nome parecido.
     if (!blingContactId && customerName) {
       // Último fallback: busca por nome
       log(`Buscando contato por nome: ${customerName}`);
@@ -244,6 +262,7 @@ serve(async (req) => {
       contactBody.numeroDocumento = cpfClean;
     }
 
+    // ===== Seção: Atualiza o contato existente (e o endereço de entrega do pedido no Bling) =====
     // Se encontrou o contato no Bling, fazer PUT para atualizar o endereço
     if (blingContactId) {
       log(`PUT /contatos/${blingContactId} com endereço do pedido`);
@@ -330,6 +349,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Cria o contato novo (ou acha o que já tem o mesmo CPF) =====
     // Contato não encontrado → criar novo com endereço do pedido
     log('Contato não encontrado no Bling. Criando novo contato com endereço do pedido...');
 

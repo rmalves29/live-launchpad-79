@@ -3,14 +3,21 @@
 //
 // - event_type = 'leave': agenda convites em fe_return_pending
 // - event_type = 'join' : se houver convite pendente, envia recompensa (cupom)
+//
+// Parte do Fluxo de Envio (grupos VIP): "automação de retorno" = convidar de volta quem saiu de um grupo
+// e premiar (com cupom) quem volta. O envio do convite em si é feito depois por fe-return-automation-dispatcher (cron).
+// Tabelas: fe_groups, fe_campaign_groups, fe_return_automations (regras: grupos/campanhas, atraso, validade,
+// intervalo mínimo, textos e cupom), fe_return_pending (pendências) e customers (nome). Mensagem privada via zapi-send-message.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Corpo recebido do webhook: loja, grupo (id e/ou código), telefone e tipo do evento (entrou/saiu). */
 interface Body {
   tenant_id: string;
   group_id?: string | null;
@@ -20,10 +27,12 @@ interface Body {
   event_type: "join" | "leave";
 }
 
+/** Troca as variáveis entre chaves no texto pelos valores; variável desconhecida vira vazio. */
 function fillVars(tpl: string, vars: Record<string, string>): string {
   return tpl.replace(/\{(\w+)\}/g, (_m, k) => vars[k] ?? "");
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -33,6 +42,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    // Validação: loja, grupo, telefone e tipo do evento são obrigatórios
     const body: Body = await req.json();
     const { tenant_id, group_jid, phone, event_type } = body;
     if (!tenant_id || !group_jid || !phone || !event_type) {
@@ -65,6 +75,7 @@ serve(async (req) => {
       }
     }
 
+    // ===== Seção: Saída do grupo — agenda o convite de retorno =====
     if (event_type === "leave") {
       // Busca automações ativas que cubram este grupo
       const { data: autos } = await supabase
@@ -83,6 +94,7 @@ serve(async (req) => {
         campaignIds = (cg || []).map((r: any) => r.campaign_id);
       }
 
+      // Fica só com as automações que valem para este grupo (direto ou por uma campanha que contém o grupo)
       const applicable = (autos || []).filter((a: any) => {
         const inGroups = groupId && Array.isArray(a.group_ids) && a.group_ids.includes(groupId);
         const inCampaigns = Array.isArray(a.campaign_ids)
@@ -124,6 +136,7 @@ serve(async (req) => {
           .limit(1);
         if (active && active.length > 0) continue;
 
+        // Calcula quando o convite sai (atraso) e até quando ele vale (validade em dias)
         const now = Date.now();
         const delayMs = Math.max(0, (a.delay_minutes ?? 0)) * 60 * 1000;
         const inviteAt = new Date(now + delayMs).toISOString();
@@ -148,6 +161,7 @@ serve(async (req) => {
       });
     }
 
+    // ===== Seção: Entrada no grupo — entrega a recompensa =====
     // event_type === 'join' → entrega recompensa se houver pendente 'invited'
     if (event_type === "join") {
       const nowIso = new Date().toISOString();
@@ -189,6 +203,7 @@ serve(async (req) => {
           grupo: groupName || "",
         });
 
+        // ATENÇÃO: a chamada de outra função não lança erro quando o envio falha (o erro vem no retorno), então a pendência pode ser marcada "rewarded" mesmo sem a mensagem sair.
         try {
           await supabase.functions.invoke("zapi-send-message", {
             body: { tenant_id, phone, message: msg },

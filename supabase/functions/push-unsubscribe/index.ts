@@ -1,11 +1,17 @@
+/**
+ * push-unsubscribe — desativa a inscrição de notificação push de um navegador (pelo endpoint).
+ * Quem chama: as páginas públicas da loja quando a cliente desliga as notificações. Tabela: push_subscriptions. Sempre responde 200.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {

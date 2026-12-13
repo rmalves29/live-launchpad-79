@@ -1,3 +1,8 @@
+/**
+ * MeusCorreiosServiceCodes — "Dicionário de Serviços" do MeusCorreios (usado dentro de MeusCorreiosIntegration).
+ * A loja liga um nome (ex.: PAC, SEDEX) a um código de serviço dos Correios (5 dígitos) usado na geração de etiquetas.
+ * Salva o dicionário como texto JSON na coluna webhook_secret da linha da integração em shipping_integrations.
+ */
 import { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -8,6 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { Loader2, BookOpen, Plus, Trash2 } from 'lucide-react';
 
+/** Props: loja, id da linha da integração, códigos já salvos e função chamada depois de salvar. */
 interface MeusCorreiosServiceCodesProps {
   tenantId: string;
   integrationId: string;
@@ -15,6 +21,7 @@ interface MeusCorreiosServiceCodesProps {
   onSaved: () => void;
 }
 
+/** Códigos conhecidos dos Correios — só para mostrar um selo com o nome ao lado do código. */
 const KNOWN_SERVICES: Record<string, string> = {
   '03298': 'PAC (Contrato)',
   '03220': 'SEDEX (Contrato)',
@@ -28,6 +35,7 @@ const KNOWN_SERVICES: Record<string, string> = {
   '03050': 'SEDEX (Público v2)',
 };
 
+/** Componente do dicionário. Edita a lista localmente e só grava ao clicar em "Salvar". */
 export default function MeusCorreiosServiceCodes({ tenantId, integrationId, currentCodes, onSaved }: MeusCorreiosServiceCodesProps) {
   const { toast } = useToast();
   const [codes, setCodes] = useState<Record<string, string>>({ ...currentCodes });
@@ -35,10 +43,12 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
   const [newCode, setNewCode] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
+  /** Troca o código de um serviço da lista. */
   const handleUpdate = (name: string, code: string) => {
     setCodes(prev => ({ ...prev, [name]: code }));
   };
 
+  /** Remove um serviço da lista. */
   const handleRemove = (name: string) => {
     setCodes(prev => {
       const next = { ...prev };
@@ -47,6 +57,7 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
     });
   };
 
+  /** Adiciona um serviço novo (nome em maiúsculas). */
   const handleAdd = () => {
     if (!newName.trim() || !newCode.trim()) return;
     setCodes(prev => ({ ...prev, [newName.trim().toUpperCase()]: newCode.trim() }));
@@ -54,6 +65,7 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
     setNewCode('');
   };
 
+  /** Grava o dicionário (JSON) em shipping_integrations.webhook_secret. */
   const handleSave = async () => {
     setIsSaving(true);
     try {
@@ -72,6 +84,7 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -84,6 +97,7 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Lista de serviços com código editável e lixeira */}
         <div className="border rounded-md divide-y">
           {Object.entries(codes).map(([name, code]) => (
             <div key={name} className="flex items-center gap-3 px-3 py-2">
@@ -108,6 +122,7 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
           ))}
         </div>
 
+        {/* Linha para adicionar serviço novo */}
         <div className="flex gap-2 items-end">
           <div className="flex-1 space-y-1">
             <Label className="text-xs">Nome do Serviço</Label>
@@ -133,6 +148,7 @@ export default function MeusCorreiosServiceCodes({ tenantId, integrationId, curr
           </Button>
         </div>
 
+        {/* Botão Salvar */}
         <Button onClick={handleSave} disabled={isSaving} className="w-full">
           {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           Salvar Dicionário de Serviços

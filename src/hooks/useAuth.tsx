@@ -1,8 +1,17 @@
+/**
+ * Login do Cartzy: AuthProvider (envolve o app em App.tsx) + hook useAuth() para as telas.
+ * - Guarda o usuário e a sessão do Supabase Auth e carrega o perfil da tabela `profiles` (papel, loja, escopo).
+ * - Papéis: super_admin, tenant_admin, staff, affiliate. isSuperAdmin = profile.role === 'super_admin'.
+ * - Só reage a login (SIGNED_IN) e logout (SIGNED_OUT) explícitos; renovação de token não recarrega nada
+ *   (a não ser que a sessão inicial tenha falhado e chegue depois).
+ * - No logout limpa a loja escolhida pelo super admin ('previewTenantId') e o filtro do supabaseTenant.
+ */
 import { createContext, useContext, useEffect, useState, ReactNode, useRef } from 'react';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Perfil do usuário (linha da tabela `profiles`). */
 interface UserProfile {
   id: string;
   email: string | null;
@@ -14,6 +23,7 @@ interface UserProfile {
   updated_at: string;
 }
 
+/** O que useAuth() entrega para as telas. */
 interface AuthContextType {
   user: User | null;
   session: Session | null;
@@ -30,6 +40,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 // Cache global para profile - persiste entre re-renders
 let profileCache: UserProfile | null = null;
 
+/** Provedor de login: descobre a sessão atual, escuta login/logout e carrega o perfil. */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -43,14 +54,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const isSuperAdmin = profile?.role === 'super_admin';
 
+  // ===== Seção: Sessão inicial e escuta de login/logout =====
   useEffect(() => {
     let isMounted = true;
+    // Segurança: se em 4 s não houver usuário, para de mostrar "carregando"
     const loadingFallback = window.setTimeout(() => {
       if (isMounted && !currentUserId.current) {
         setIsLoading(false);
       }
     }, 4000);
     
+    // ATENÇÃO: com StrictMode (só em desenvolvimento) o efeito roda 2 vezes; a 2ª sai aqui sem registrar o ouvinte de login, pois a 1ª já foi desmontada. Em produção não acontece.
     // Evitar inicialização dupla
     if (isInitialized.current) return;
     isInitialized.current = true;
@@ -144,6 +158,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // ===== Seção: Perfil e ações de login =====
+  /** Busca o perfil do usuário em `profiles` e guarda no cache global (evita duas buscas ao mesmo tempo). */
   const loadProfile = async (userId: string) => {
     // Evitar carregamentos simultâneos
     if (loadingProfile.current) return;
@@ -169,6 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  /** Entra com e-mail e senha; devolve { error }. */
   const signIn = async (email: string, password: string) => {
     const { error } = await supabase.auth.signInWithPassword({
       email,
@@ -177,6 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error };
   };
 
+  /** Cria conta com e-mail e senha (o link de confirmação volta para a página inicial); devolve { error }. */
   const signUp = async (email: string, password: string) => {
     const redirectUrl = `${window.location.origin}/`;
     const { error } = await supabase.auth.signUp({
@@ -189,6 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error };
   };
 
+  /** Sai da conta (limpa a loja de preview e o cache do perfil). */
   const signOut = async () => {
     // Limpar localStorage de preview tenant para segurança
     localStorage.removeItem('previewTenantId');
@@ -211,6 +230,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
+/** Hook para ler o login atual; dá erro se usado fora do AuthProvider. */
 export const useAuth = () => {
   const context = useContext(AuthContext);
   if (context === undefined) {

@@ -1,3 +1,7 @@
+/**
+ * Testes (bun test) das regras de venda pelo Instagram (supabase/functions/_shared/instagram-sales.ts):
+ * leitura do código no comentário, quem é ignorado, quando post/live aceita o código e a mensagem do link.
+ */
 import { describe, expect, it } from 'bun:test';
 import {
   DEFAULT_SETTINGS,

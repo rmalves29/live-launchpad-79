@@ -1,3 +1,9 @@
+/**
+ * Tela "Vendas pelo Instagram" (menu do painel).
+ * Organiza abas: Live, Posts que vendem, Sacolas (cobranças pendentes + pedidos + sacolas), Relatórios e Configurações.
+ * Os dados vêm do hook useInstagramVendas; cada aba é um componente em src/components/instagram-vendas/.
+ * Só aparece se a empresa tiver a flag instagram_vendas ligada (tenants.menu_flags).
+ */
 import { Card, CardContent } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Instagram, Loader2, Radio, ImageIcon, ShoppingBag, FileBarChart, Settings2, Copy, ExternalLink, UserPlus } from 'lucide-react';
@@ -16,6 +22,7 @@ import { ChargePending } from '@/components/instagram-vendas/ChargePending';
 // A live é detectada sozinha pelos comentários; não existe "começar live".
 // Liberado por empresa em tenants.menu_flags.instagram_vendas.
 
+/** Componente da tela. Sem a flag liberada (ou sem empresa) mostra só um aviso. */
 export default function InstagramVendas() {
   const { tenant } = useTenant();
   const tenantId = (tenant as any)?.id as string | undefined;
@@ -30,11 +37,13 @@ export default function InstagramVendas() {
     );
   }
 
+  // Live mais recente (para o selo "ao vivo") e quantas sacolas ainda estão abertas (número na aba Sacolas).
   const live = data.lives[0];
   const openBags = data.bags.filter((b) => ['open', 'pending_phone', 'link_sent'].includes(b.status)).length;
 
   return (
     <div className="p-4 md:p-6 space-y-5 max-w-7xl mx-auto">
+      {/* Cabeçalho: título + selo "Live acontecendo agora" */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-amber-400 via-pink-500 to-purple-600 flex items-center justify-center shadow-sm">
@@ -52,6 +61,7 @@ export default function InstagramVendas() {
         )}
       </div>
 
+      {/* Cartão com o link de cadastro das clientes (/t/:slug/cadastro-instagram) para copiar ou abrir */}
       {(() => {
         const slug = (tenant as any)?.slug as string | undefined;
         if (!slug) return null;
@@ -72,6 +82,7 @@ export default function InstagramVendas() {
         );
       })()}
 
+      {/* Abas (ou carregando) */}
       {data.loading ? (
         <div className="flex justify-center py-20"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
       ) : (

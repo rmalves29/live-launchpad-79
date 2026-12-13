@@ -1,3 +1,5 @@
+// Testes (Deno) de correios-prepostagem.ts: leitura dos códigos de serviço do contrato da loja, escolha do código
+// do pedido (PAC, SEDEX, Mini Envios), códigos alternativos para tentar e caixa fixa do Mini Envios.
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   ajustarDimensoes,
@@ -9,6 +11,7 @@ import {
 
 // Contrato da Francisca Joias: PAC 03298 e SEDEX 03220 (não tem 04669/04162)
 const FRANCISCA = parseCodigosServico({ PAC: "03298", SEDEX: "03220" });
+// Medidas de exemplo de uma caixa (em cm).
 const CAIXA = { altura: 6, largura: 11, comprimento: 10 };
 
 Deno.test("parseCodigosServico: aceita objeto ou JSON, completa o zero e ignora lixo", () => {

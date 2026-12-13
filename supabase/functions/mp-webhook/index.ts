@@ -1,17 +1,30 @@
+/**
+ * mp-webhook — recebe os avisos de pagamento do Mercado Pago (IPN antigo, Webhook V2 e merchant_order).
+ * Quem chama: o próprio Mercado Pago, na URL de notificação montada com o tenant_id da loja na query string.
+ * O que faz: consulta o pagamento na API do MP com o token da PRÓPRIA loja (integration_mp), e se estiver
+ * aprovado marca o(s) pedido(s) como pagos (tabela orders) e, se a loja usa Bling, pede a sincronização (bling-sync-orders).
+ * Tabelas: webhook_logs (registro de tudo), integration_mp, orders, integration_bling, audit_logs.
+ * Regras: é a ÚNICA forma de confirmar pagamento do MP (nunca pelo navegador); avisos de cancelamento/estorno
+ * são ignorados por política; sempre responde 200 para o MP não ficar reenviando.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { getActiveTenantMpToken } from "../_shared/tenant-mp-token.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada do webhook =====
 serve(async (req) => {
+  // Pré-checagem CORS do navegador
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Confere a configuração do Supabase antes de tudo
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
@@ -26,12 +39,14 @@ serve(async (req) => {
   const sb = createClient(supabaseUrl, serviceKey);
 
   try {
+    // O tenant_id vem na URL de notificação cadastrada no MP
     const url = new URL(req.url);
     const tenantIdFromQuery = url.searchParams.get("tenant_id");
 
     const body = await req.json();
     console.log("[mp-webhook] Received webhook:", JSON.stringify({ tenant_id: tenantIdFromQuery, body }));
 
+    // Guarda o aviso bruto no log antes de processar
     await sb.from("webhook_logs").insert({
       webhook_type: "mercadopago_webhook",
       status_code: 200,
@@ -60,6 +75,7 @@ serve(async (req) => {
       });
     }
 
+    // Descobre o tipo de aviso e encaminha para o processamento certo
     const { type, data, topic, resource, action } = body;
 
     // === IPN-style: topic=payment, resource=paymentId ===
@@ -84,6 +100,7 @@ serve(async (req) => {
       await processMerchantOrder(sb, String(resource), mpAccessToken, tenantIdFromQuery);
     }
 
+    // Sempre responde 200 (mesmo em erro) para o MP não reenviar em loop
     return new Response(JSON.stringify({ success: true }), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -108,6 +125,11 @@ serve(async (req) => {
 // Payment processing
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Processa um pagamento do MP: busca os dados na API, ignora cancelamentos, e se aprovado
+ * marca como pagos os pedidos citados no external_reference (formato "orders:1,2" e "tenant:uuid")
+ * ou, se não houver, os pedidos cujo link de pagamento contém o preference_id.
+ */
 async function processPayment(sb: any, paymentId: string, mpAccessToken: string, tenantIdHint: string | null) {
   console.log(`[mp-webhook] Processing payment: ${paymentId}`);
 
@@ -147,6 +169,7 @@ async function processPayment(sb: any, paymentId: string, mpAccessToken: string,
       return;
     }
 
+    // Lê os números dos pedidos e a loja a partir do external_reference
     const externalRef = payment.external_reference || "";
     const orderIds = parseOrderIds(externalRef);
     const tenantId = parseTenantId(externalRef) || tenantIdHint;
@@ -164,6 +187,7 @@ async function processPayment(sb: any, paymentId: string, mpAccessToken: string,
     if (mpMethod === "pix") detectedMethod = "pix";
     const detectedInstallments = Number(payment.installments) || 1;
 
+    // Caminho principal: pedidos listados no external_reference
     if (orderIds.length > 0) {
       for (const orderId of orderIds) {
         await markOrderAsPaid(sb, orderId, tenantId, paymentId, detectedMethod, detectedInstallments);
@@ -196,6 +220,7 @@ async function processPayment(sb: any, paymentId: string, mpAccessToken: string,
     } else {
       console.log(`[mp-webhook] Payment ${paymentId} approved but no way to find matching order`);
     }
+  // Qualquer erro vira registro no webhook_logs (não derruba o webhook)
   } catch (error) {
     console.error(`[mp-webhook] Error processing payment ${paymentId}:`, error);
     await sb.from("webhook_logs").insert({
@@ -217,6 +242,11 @@ async function processPayment(sb: any, paymentId: string, mpAccessToken: string,
 // QR code that was regenerated) and should be ignored.
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Trata pagamento cancelado/estornado: pula pedido nunca pago e pedido com outro pagamento aprovado;
+ * nos demais chama a função de "cancelamento" (que hoje só registra alerta).
+ * ATENÇÃO: esta função não é chamada em lugar nenhum do arquivo (código morto, a política atual ignora cancelamentos).
+ */
 async function handleCancelledPayment(
   sb: any,
   payment: any,
@@ -228,6 +258,7 @@ async function handleCancelledPayment(
   const orderIds = parseOrderIds(externalRef);
   const tenantId = parseTenantId(externalRef) || tenantIdHint;
 
+  // Monta a lista de pedidos a conferir (pelo external_reference ou, se vazio, pelo preference_id)
   let ordersToCheck: any[] = [];
 
   if (orderIds.length > 0) {
@@ -283,6 +314,10 @@ async function handleCancelledPayment(
 // Check if another APPROVED payment exists for the same external_reference
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Pergunta ao MP se existe OUTRO pagamento aprovado com o mesmo external_reference.
+ * Em erro da API devolve true (conservador: na dúvida, não cancela).
+ */
 async function hasAnotherApprovedPayment(
   externalReference: string,
   excludePaymentId: string,
@@ -321,6 +356,7 @@ async function hasAnotherApprovedPayment(
 // Fetch payment details from MP
 // ──────────────────────────────────────────────────────────────────
 
+/** Busca os detalhes de um pagamento na API do MP. Devolve o JSON ou null se a API falhar. */
 async function fetchPaymentFromMP(paymentId: string, mpAccessToken: string): Promise<any | null> {
   const paymentRes = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
     headers: { Authorization: `Bearer ${mpAccessToken}` },
@@ -339,6 +375,10 @@ async function fetchPaymentFromMP(paymentId: string, mpAccessToken: string): Pro
 // Merchant order processing
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Processa aviso de merchant_order: baixa a ordem na URL recebida e processa
+ * cada pagamento aprovado dela como um pagamento normal.
+ */
 async function processMerchantOrder(sb: any, resourceUrl: string, mpAccessToken: string, tenantIdHint: string | null) {
   try {
     const orderRes = await fetch(resourceUrl, {
@@ -373,6 +413,10 @@ async function processMerchantOrder(sb: any, resourceUrl: string, mpAccessToken:
 // Mark order as paid
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Marca um pedido como pago (is_paid, forma de pagamento e parcelas), registra no webhook_logs
+ * e dispara a sincronização com o Bling. Não faz nada se o pedido não existe ou já está pago.
+ */
 async function markOrderAsPaid(
   sb: any,
   orderId: number,
@@ -383,6 +427,7 @@ async function markOrderAsPaid(
 ) {
   console.log(`[mp-webhook] Marking order ${orderId} as paid (payment: ${paymentId}, method: ${paymentMethod}, x${installments})`);
 
+  // Busca o pedido para checar se existe e se já foi pago (evita processar duas vezes)
   const { data: existingOrder } = await sb
     .from("orders")
     .select("id, is_paid, tenant_id, customer_phone, total_amount, payment_method")
@@ -401,6 +446,7 @@ async function markOrderAsPaid(
 
   const orderTenantId = existingOrder.tenant_id || tenantId;
 
+  // Monta o que será gravado no pedido
   const updatePayload: Record<string, unknown> = { is_paid: true };
   if (paymentMethod) updatePayload.payment_method = paymentMethod;
   if (installments && installments > 0) updatePayload.payment_installments = installments;
@@ -439,6 +485,10 @@ async function markOrderAsPaid(
 // Bling ERP sync
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Se a loja tem Bling ativo com sincronização de pedidos, chama a função bling-sync-orders
+ * para enviar o pedido pago ao ERP. Erros só vão para o console.
+ */
 async function syncOrderWithBling(sb: any, orderId: number, tenantId: string | null) {
   if (!tenantId) return;
 
@@ -487,6 +537,10 @@ async function syncOrderWithBling(sb: any, orderId: number, tenantId: string | n
 // Mark order as cancelled
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * "Cancela" um pedido — na prática NÃO altera o pedido: só grava um alerta em audit_logs e webhook_logs
+ * para o admin decidir manualmente. Recebe pedido, loja, id do pagamento e o motivo (status do MP).
+ */
 async function markOrderAsCancelled(sb: any, orderId: number, tenantId: string | null, paymentId: string, reason: string) {
   // NOVA REGRA: webhooks de estorno/cancelamento NÃO alteram o pedido.
   // Apenas registram um alerta para o admin decidir manualmente.
@@ -535,12 +589,14 @@ async function markOrderAsCancelled(sb: any, orderId: number, tenantId: string |
 // Helpers
 // ──────────────────────────────────────────────────────────────────
 
+/** Extrai os números de pedido do texto "orders:1,2,3" do external_reference. */
 function parseOrderIds(externalRef: string): number[] {
   const match = externalRef.match(/orders:([0-9,]+)/);
   if (!match) return [];
   return match[1].split(",").map((id) => parseInt(id, 10)).filter((id) => !isNaN(id));
 }
 
+/** Extrai o id da loja do texto "tenant:uuid" do external_reference (ou null). */
 function parseTenantId(externalRef: string): string | null {
   const match = externalRef.match(/tenant:([a-f0-9-]+)/i);
   return match ? match[1] : null;

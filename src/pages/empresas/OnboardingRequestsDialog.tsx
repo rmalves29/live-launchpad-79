@@ -1,3 +1,11 @@
+/**
+ * Janela "Pré-cadastros" da tela de Empresas (só super_admin).
+ * Cria pré-cadastros de lojas novas que só viram empresa depois que o número aprovador responde OK
+ * no WhatsApp (ou alguém clica em Aprovar aqui). Também reenvia o pedido de aprovação e cancela.
+ * Usa: tabela `tenant_onboarding_requests` (lista), tabela `app_settings` (número aprovador)
+ * e a Edge Function `tenant-onboarding` (ações 'create', 'resend', 'cancel', 'approve').
+ * Recebe `onTenantCreated` para a tela de Empresas recarregar a lista quando uma empresa é aprovada.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Loader2, RefreshCw, Send, XCircle, CheckCircle } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,6 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { AffiliateSelect } from '@/components/affiliates/AffiliateSelect';
 
+// Final da senha: 2 caracteres especiais sorteados com crypto. A senha do pré-cadastro é "slug do nome + final".
 const SUFFIX_CHARS = ['*', '+', '@', '#', '$', '%'];
 const pick = () => {
   const b = new Uint32Array(1);
@@ -19,9 +28,11 @@ const pick = () => {
   return SUFFIX_CHARS[b[0] % SUFFIX_CHARS.length];
 };
 const newSuffix = () => pick() + pick();
+// Transforma o nome da empresa em slug: minúsculas, sem acento, só letras e números, até 20 caracteres.
 const slugFromName = (n: string) =>
   n.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '').substring(0, 20);
 
+/** Um pré-cadastro como vem da tabela `tenant_onboarding_requests`. */
 interface Req {
   id: string; short_code: string; status: string; company_name: string; slug: string; admin_email: string;
   contact_name: string | null; contact_phone: string | null; sells_live: boolean; sells_bazar: boolean;
@@ -29,8 +40,10 @@ interface Req {
   welcome_sent_at: string | null; approval_sent_at: string | null;
 }
 
+/** Formulário vazio do novo pré-cadastro. */
 const EMPTY = { company_name: '', admin_email: '', company_email: '', contact_name: '', contact_phone: '', instagram: '', cnpj: '', address: '', notes: '', logo_url: '', sells_live: true, sells_bazar: false };
 
+/** Chama a função `tenant-onboarding`; lança erro com a mensagem do servidor se falhar. */
 async function call(body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke('tenant-onboarding', { body });
   if (error) {
@@ -42,9 +55,11 @@ async function call(body: Record<string, unknown>) {
   return data;
 }
 
+// Cor do selo de situação do pré-cadastro (aprovado, pendente/processando, erro, outros).
 const statusVariant = (s: string) =>
   s === 'aprovado' ? 'default' : s === 'pendente' || s === 'processando' ? 'secondary' : s === 'erro' ? 'destructive' : 'outline';
 
+/** Componente da janela (botão "Pré-cadastros" + conteúdo). */
 export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?: () => void }) {
   const { confirm, confirmDialogElement } = useConfirmDialog();
   const [open, setOpen] = useState(false);
@@ -60,6 +75,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
   const [approver, setApprover] = useState('');
   const [settingsId, setSettingsId] = useState<number | null>(null);
 
+  // Carrega os últimos 100 pré-cadastros e o número aprovador salvo em `app_settings`.
   const load = async () => {
     setLoading(true);
     const [{ data, error: e }, { data: st }] = await Promise.all([
@@ -74,11 +90,14 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
     setLoading(false);
   };
 
+  // Recarrega sempre que a janela abre.
   useEffect(() => { if (open) load(); }, [open]);
 
+  // Senha que será usada, mostrada antes de criar; e atalho para mudar um campo do formulário.
   const previewPassword = useMemo(() => `${slugFromName(form.company_name) || 'slug'}${suffix}`, [form.company_name, suffix]);
   const set = (k: keyof typeof EMPTY, v: string | boolean) => setForm((f) => ({ ...f, [k]: v }));
 
+  // Salva o número aprovador (só dígitos) em `app_settings`: atualiza a linha existente ou cria uma.
   const saveApprover = async () => {
     setError(null); setInfo(null);
     const digits = approver.replace(/\D/g, '');
@@ -89,6 +108,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
     if (e) setError(e.message); else { setInfo('Número aprovador salvo.'); load(); }
   };
 
+  // Cria o pré-cadastro e manda o pedido de aprovação ao número aprovador; mostra a senha gerada.
   const create = async () => {
     setError(null); setInfo(null); setBusy('create');
     try {
@@ -100,6 +120,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
     } catch (e) { setError((e as Error).message); } finally { setBusy(null); }
   };
 
+  // Ações de cada pré-cadastro pendente: reenviar pedido, cancelar ou aprovar (pede confirmação antes).
   const act = async (row: Req, action: 'resend' | 'cancel' | 'approve') => {
     if (action === 'approve' && !(await confirm({ title: 'Aprovar pré-cadastro', description: `Criar a empresa ${row.company_name} e enviar as boas-vindas?` }))) return;
     if (action === 'cancel' && !(await confirm({ title: 'Cancelar pré-cadastro', description: `Cancelar o cadastro ${row.short_code}?` }))) return;
@@ -117,6 +138,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
       <DialogTrigger asChild>
         <Button variant="outline"><ClipboardList className="h-4 w-4 mr-2" />Pré-cadastros</Button>
       </DialogTrigger>
+      {/* A janela não fecha clicando fora nem com Esc, para não perder o formulário */}
       <DialogContent
         className="max-w-4xl max-h-[90vh] flex flex-col p-0"
         onInteractOutside={(e) => e.preventDefault()}
@@ -131,6 +153,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
           {error && <Alert variant="destructive"><AlertDescription className="whitespace-pre-wrap">{error}</AlertDescription></Alert>}
           {info && <Alert><AlertDescription>{info}</AlertDescription></Alert>}
 
+          {/* Número aprovador */}
           <section className="space-y-2">
             <Label>Número aprovador (WhatsApp)</Label>
             {!approver && <p className="text-sm text-destructive">Configure o número aprovador: sem ele, os pré-cadastros ficam pendentes.</p>}
@@ -140,6 +163,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
             </div>
           </section>
 
+          {/* Formulário do novo pré-cadastro */}
           <section className="space-y-3 border rounded-lg p-4">
             <h3 className="font-semibold">Novo pré-cadastro</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -158,6 +182,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
               <label className="flex items-center gap-2"><Switch checked={form.sells_bazar} onCheckedChange={(v) => set('sells_bazar', v)} />Vende bazar/catálogo (Fluxo de Envio)</label>
             </div>
             <p className="text-sm text-muted-foreground">Plano basic · 31 dias · WhatsApp uazapi · acesso Empresa</p>
+            {/* Prévia da senha e botão para sortear outro final */}
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span>Senha que será usada:</span>
               <code className="px-2 py-1 rounded bg-muted font-mono">{previewPassword}</code>
@@ -169,6 +194,7 @@ export function OnboardingRequestsDialog({ onTenantCreated }: { onTenantCreated?
             </Button>
           </section>
 
+          {/* Lista dos pré-cadastros; os pendentes e não vencidos ganham botões de ação */}
           <section className="space-y-2">
             <h3 className="font-semibold">Pedidos</h3>
             {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : rows.length === 0 ? (

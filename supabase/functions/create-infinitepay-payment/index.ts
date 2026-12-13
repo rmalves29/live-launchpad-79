@@ -1,6 +1,10 @@
 // Edge Function: create-infinitepay-payment
 // Gera link de checkout do InfinitePay para um (ou vários) pedido(s).
 // Atualiza endereço/frete dos pedidos antes de gerar o link, igual create-payment.
+// Quem chama: create-payment (quando a loja usa InfinitePay) e o teste em Integrações > InfinitePay.
+// Usa: tabelas integration_infinitepay (InfiniteTag/handle da loja), customers, orders; API de links da InfinitePay.
+// O pagamento confirmado volta pela função infinitepay-webhook (endereço montado aqui com tenant_id e order_nsu).
+// Regra: o desconto (cupom e Pix) é sempre recalculado no servidor; o valor enviado pela tela é ignorado.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { paymentReturnUrl } from "../_shared/payment-return.ts";
@@ -8,11 +12,14 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { resolvePixDiscount } from "../_shared/pix-discount.ts";
 import { carregarPedidosParaCobranca, calcularDescontoDoServidor, repartirCobranca, itensDaCobranca } from "../_shared/cobranca-pedidos.ts";
 
+// ===== Seção: Configuração e tipos =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Um item do carrinho como a tela envia (nome, código, quantidade e preço unitário). */
 type CartItem = {
   product_name: string;
   product_code: string;
@@ -20,6 +27,7 @@ type CartItem = {
   unit_price: number;
 };
 
+/** Endereço de entrega da cliente. */
 type AddressData = {
   cep: string;
   street: string;
@@ -30,6 +38,7 @@ type AddressData = {
   state: string;
 };
 
+/** Frete escolhido no checkout (null = retirada). */
 type ShippingData = {
   service_id: string;
   service_name: string;
@@ -38,6 +47,7 @@ type ShippingData = {
   delivery_time: string;
 } | null;
 
+/** Corpo da chamada: loja, um ou mais pedidos, itens, dados da cliente, endereço, frete, cupom e forma de pagamento. */
 type Body = {
   tenant_id: string;
   tenant_slug?: string;
@@ -58,15 +68,19 @@ type Body = {
   return_to?: string;
 };
 
+// ===== Seção: Utilitários =====
+/** Confere se o texto tem formato de UUID (id da loja). */
 function isUuid(v: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 }
 
+/** Converte texto ou número em número; se não der, devolve o valor reserva. */
 function toNumber(n: unknown, fallback = 0) {
   const v = typeof n === "string" ? Number(n) : typeof n === "number" ? n : NaN;
   return Number.isFinite(v) ? v : fallback;
 }
 
+/** Monta a anotação de frete que vai na observação do pedido (ex.: "[FRETE] Correios - PAC | R$ 20.00 | Prazo: ..."). */
 function buildFreightNote(shipping: ShippingData, shippingCost: number) {
   if (!shipping || !shipping.service_name) return "[FRETE] Retirada";
   const price = toNumber(shipping.price, shippingCost);
@@ -74,13 +88,16 @@ function buildFreightNote(shipping: ShippingData, shippingCost: number) {
   return `[FRETE] ${shipping.company_name || "Transportadora"} - ${shipping.service_name} | R$ ${price.toFixed(2)}${prazo}`;
 }
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
+  // Endereço do app para onde a cliente volta depois de pagar
   const requestOrigin = req.headers.get("origin") || req.headers.get("referer")?.replace(/\/[^/]*$/, "") || "";
   const appBaseUrl = (Deno.env.get("PUBLIC_APP_URL") || requestOrigin || "https://app.cartzy.com.br").trim().replace(/\/+$/, "");
 
   try {
+    // Validação básica do corpo
     const body = (await req.json()) as Body;
 
     if (!body?.tenant_id || !isUuid(body.tenant_id)) {
@@ -142,6 +159,7 @@ serve(async (req) => {
     );
 
     // 3) Persistir endereço + frete + descontos no(s) pedido(s)
+    // ATENÇÃO: os pedidos são atualizados só pelo id, sem conferir se são da loja informada nem se estão em aberto.
     const orderIds = (body.order_ids?.length ? body.order_ids : [body.order_id]).filter(Boolean);
     const freightNote = buildFreightNote(body.shippingData, body.shippingCost);
 
@@ -184,6 +202,7 @@ serve(async (req) => {
       pixPercent: pixDiscountPercent, frete: shippingValue, subtotalReserva: fallbackPayloadSubtotal,
     });
 
+    // Grava em cada pedido: endereço, total da parcela, cupom e anotações (frete só no primeiro, Pix, cupom, junção)
     for (let i = 0; i < orderCtxs.length; i++) {
       const ctx = orderCtxs[i];
       const parcela = parcelas[i];
@@ -242,6 +261,7 @@ serve(async (req) => {
       productItems.push({ description: "Frete", quantity: 1, price: cobranca.freteCentavos });
     }
 
+    // O order_nsu identifica esta cobrança no aviso de pagamento (o handle da loja é público, então leva parte aleatória)
     // 5) Gerar order_nsu único (defesa contra spoofing — handle é público)
     const orderNsu = `ozp-${body.tenant_id.slice(0, 8)}-${orderIds.join("-")}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -308,6 +328,7 @@ serve(async (req) => {
       productItems.reduce((s, it) => s + it.price * it.quantity, 0),
     );
 
+    // Cria o link na InfinitePay e trata respostas inválidas ou com erro (devolve status 200 com a mensagem)
     const infRes = await fetch("https://api.checkout.infinitepay.io/links", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
@@ -361,6 +382,7 @@ serve(async (req) => {
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
+  // Erro inesperado: responde 500 com a mensagem
   } catch (err) {
     console.error("[create-infinitepay-payment] Erro inesperado:", err);
     return new Response(JSON.stringify({ error: (err as Error).message }), {

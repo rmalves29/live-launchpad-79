@@ -1,12 +1,26 @@
+/**
+ * fe-list-groups — sincroniza os grupos de WhatsApp da loja com a tabela fe_groups (Fluxo de Envio / grupos VIP).
+ *
+ * Quem chama: tela de grupos do Fluxo de Envio (GroupsManager), tela do Sendflow (src/pages/sendflow) e a tela de
+ * conexão Z-API (ConexaoZAPI), sempre com o tenant_id da loja (e, às vezes, "só grupos em que sou admin").
+ * O que faz: lê as credenciais em integration_whatsapp, descobre o número conectado (para saber em quais grupos
+ * a loja é admin), lista todos os grupos no provedor (UazAPI ou Z-API), completa cada um com participantes, nome
+ * atual e link de convite (só admin consegue gerar o link), e grava tudo em fe_groups (upsert por loja + código do grupo).
+ * Regras: nunca apaga o link de convite já salvo quando a busca do link falha; o limite de participantes gravado é 1024;
+ * TODOS os grupos são gravados, com a marca is_admin para a tela filtrar.
+ * Devolve a lista atualizada de fe_groups e um resumo (encontrados, sincronizados, quantos como admin, aviso).
+ */
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+/** Roda a função em todos os itens com no máximo "concurrency" chamadas ao mesmo tempo; devolve os resultados na ordem. */
 async function parallelLimit<T, R>(
   items: T[],
   concurrency: number,
@@ -25,6 +39,7 @@ async function parallelLimit<T, R>(
   return results;
 }
 
+/** Deixa só os dígitos do telefone. */
 const normalizePhone = (value?: string | null) => value?.replace(/\D/g, "") || "";
 
 // Normalize any group JID variant (e.g. "12345-group", "12345@g.us", "12345") to canonical "<id>@g.us"
@@ -41,6 +56,7 @@ const canonicalGroupJid = (raw?: string | null): string => {
   return `${base}@g.us`;
 };
 
+// ATENÇÃO: o comentário abaixo fala em normalizar o 9º dígito, mas esta função só tira o 55 do começo (o 9º dígito é tratado em phonesMatch).
 // Extract core number (DDD + subscriber) stripping country code and normalizing 9th digit
 const coreNumber = (phone: string): string => {
   let n = phone.replace(/\D/g, "");
@@ -50,6 +66,7 @@ const coreNumber = (phone: string): string => {
   return n;
 };
 
+/** Compara dois telefones tolerando DDI 55, 9º dígito a mais/a menos e um número terminando com o outro. */
 const phonesMatch = (a: string, b: string): boolean => {
   if (!a || !b) return false;
   const na = a.replace(/\D/g, "");
@@ -73,6 +90,7 @@ const phonesMatch = (a: string, b: string): boolean => {
   return false;
 };
 
+/** Lê a quantidade de participantes de um objeto de grupo (o nome do campo muda conforme a API). */
 const parseCount = (source: any) => {
   const raw = source?.participantsCount ?? source?.participants_count ?? source?.participantsSize ?? source?.size;
   return raw != null && !isNaN(Number(raw)) ? Number(raw) : 0;
@@ -82,6 +100,7 @@ const parseCount = (source: any) => {
 // só chamamos isso para grupos onde o número conectado é admin.
 // Endpoint confirmado via OpenAPI spec (docs.uazapi.com/openapi-bundled.json):
 // POST /group/info com { groupjid, getInviteLink: true } retorna o campo invite_link.
+// ATENÇÃO: função não usada neste arquivo (o código chama direto a busca de informações do grupo).
 async function fetchUazapiInviteLink(
   uazUrl: string, uazH: Record<string, string>, groupJid: string,
 ): Promise<string | null> {
@@ -116,12 +135,14 @@ async function fetchUazapiGroupInfo(
   }
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Cliente com a chave de serviço; a checagem de quem chama vem logo abaixo
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
@@ -139,6 +160,7 @@ serve(async (req) => {
     const guard = await authorizeTenantCaller(req, supabase, tenant_id);
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
+    // Credenciais do WhatsApp da loja (decide o provedor: UazAPI ou Z-API)
     const { data: waConfig } = await supabase
       .from("integration_whatsapp")
       .select("zapi_instance_id, zapi_token, zapi_client_token, connected_phone, provider, uazapi_url, uazapi_token")
@@ -148,6 +170,7 @@ serve(async (req) => {
 
     const provider = (waConfig as any)?.provider || "zapi";
 
+    // ===== Seção: Sincronização pela UazAPI =====
     // ─────────── UAZAPI BRANCH ───────────
     if (provider === "uazapi") {
       const uazUrl = ((waConfig as any)?.uazapi_url || "").replace(/\/+$/, "");
@@ -182,6 +205,7 @@ serve(async (req) => {
         }
       }
 
+      // Lista os grupos na UazAPI
       try {
         const res = await fetch(`${uazUrl}/group/list`, { method: "GET", headers: uazH });
         const text = await res.text();
@@ -196,11 +220,13 @@ serve(async (req) => {
         console.log(`[fe-list-groups] uazapi parsed ${uazGroups.length} groups; connectedPhone=${connectedPhone || "n/a"}`);
 
         // Enrich each group with admin detection (parallel, concurrency 10)
+        // Para cada grupo (10 por vez): descobre se a loja é admin e, se for, busca nome, participantes e link de convite atuais
         const enriched = await parallelLimit(uazGroups, 10, async (g: any) => {
           const rawJid = g.JID || g.id || g.jid || g.remoteJid || g.groupJid;
           const groupJid = canonicalGroupJid(rawJid);
           if (!groupJid) return null;
 
+          // 1º teste de admin: dono do grupo é o número conectado, ou a API já diz que sou admin
           let groupName = g.Name || g.subject || g.name || groupJid;
           const ownerRaw = g.OwnerPN || g.owner || g.OwnerJID || "";
           const ownerPhone = normalizePhone(String(ownerRaw).split("@")[0]);
@@ -215,6 +241,7 @@ serve(async (req) => {
           let participants: any[] = Array.isArray(g.Participants) ? g.Participants : (Array.isArray(g.participants) ? g.participants : []);
           let participantCount = g.ParticipantCount || g.size || g.participantsCount || participants.length || 0;
 
+          // 2º teste: sem lista de participantes na listagem, busca as informações do grupo
           if (!isAdmin && connectedPhone && participants.length === 0) {
             try {
               const infoRes = await fetch(`${uazUrl}/group/info`, {
@@ -235,6 +262,7 @@ serve(async (req) => {
             }
           }
 
+          // 3º teste: procura o número conectado entre os participantes marcados como admin
           if (!isAdmin && connectedPhone && participants.length > 0) {
             isAdmin = participants.some((p: any) => {
               const phoneRaw = p.PhoneNumber || p.phone || (typeof p === "string" ? p : (p.id || p.jid || ""));
@@ -249,6 +277,7 @@ serve(async (req) => {
             });
           }
 
+          // Só admin consegue gerar o link de convite
           let inviteLink: string | null = null;
           if (isAdmin) {
             const info = await fetchUazapiGroupInfo(uazUrl, uazH, groupJid);
@@ -268,6 +297,7 @@ serve(async (req) => {
           };
         });
 
+        // Remove grupos repetidos (fica o que tiver mais participantes)
         const dedupMapUaz = new Map<string, any>();
         for (const g of enriched) {
           if (!g) continue;
@@ -288,6 +318,7 @@ serve(async (req) => {
           if (!g.invite_link) g.invite_link = existingUazLinks.get(g.group_jid) || null;
         }
 
+        // Grava em fe_groups de 50 em 50 (atualiza quem já existe pelo par loja + código do grupo)
         let added = 0;
         if (upsertPayload.length > 0) {
           for (let i = 0; i < upsertPayload.length; i += 50) {
@@ -298,6 +329,7 @@ serve(async (req) => {
           }
         }
 
+        // Devolve a lista atualizada de grupos da loja e o resumo
         const { data: groups } = await supabase
           .from("fe_groups")
           .select("*")
@@ -324,6 +356,7 @@ serve(async (req) => {
     }
     // ─────────── /UAZAPI BRANCH ───────────
 
+// ===== Seção: Sincronização pela Z-API =====
 
     if (!waConfig?.zapi_instance_id || !waConfig?.zapi_token) {
       return new Response(JSON.stringify({ error: "Z-API não configurada para este tenant" }), {
@@ -335,6 +368,7 @@ serve(async (req) => {
     const zapiHeaders: Record<string, string> = { "Content-Type": "application/json" };
     if (waConfig.zapi_client_token) zapiHeaders["Client-Token"] = waConfig.zapi_client_token;
 
+    // Descobre o número conectado (tenta 3 rotas da Z-API) e guarda em integration_whatsapp
     // --- Resolve connected phone ---
     let connectedPhone = normalizePhone(waConfig.connected_phone);
 
@@ -380,6 +414,7 @@ serve(async (req) => {
       }
     }
 
+    // Lista todos os grupos na Z-API, de 100 em 100
     // --- Fetch groups ---
     let allGroups: any[] = [];
     let page = 1;
@@ -403,6 +438,7 @@ serve(async (req) => {
 
     console.log(`[fe-list-groups] Fetched ${allGroups.length} groups from Z-API`);
 
+    // Último recurso para achar o número conectado: o super admin do primeiro grupo
     // --- Fallback: discover phone from first group's metadata if still unknown ---
     if (!connectedPhone && admin_only && allGroups.length > 0) {
       console.log("[fe-list-groups] Attempting phone discovery from group metadata...");
@@ -439,6 +475,7 @@ serve(async (req) => {
       console.warn("[fe-list-groups] admin_only requested but no connected phone found, syncing ALL groups");
     }
 
+    // Para cada grupo (15 por vez): participantes, se a loja é admin e link de convite
     // --- Enrich groups with metadata (parallel, concurrency 15) ---
     const enrichedGroups = await parallelLimit(allGroups, 15, async (group: any) => {
       const baseCount = parseCount(group);
@@ -468,6 +505,7 @@ serve(async (req) => {
             }
           }
 
+          // ATENÇÃO: o campo "_include" abaixo é calculado mas não é usado depois — todos os grupos são gravados.
           return {
             group_jid: canonicalGroupJid(group.phone),
             group_name: group.name || group.subject || group.phone,
@@ -497,6 +535,7 @@ serve(async (req) => {
     const adminCount = enrichedGroups.filter((g) => g._isAdmin).length;
     console.log(`[fe-list-groups] ${adminCount}/${allGroups.length} groups where connected phone is admin (connectedPhone=${connectedPhone || "n/a"})`);
 
+    // Links de convite já salvos, para não apagá-los
     // --- Preserve existing invite links ---
     const { data: existingGroups } = await supabase
       .from("fe_groups")
@@ -541,6 +580,7 @@ serve(async (req) => {
       }
     }
 
+    // Devolve a lista atualizada de grupos da loja e o resumo
     // --- Return updated list ---
     const { data: groups } = await supabase
       .from("fe_groups")

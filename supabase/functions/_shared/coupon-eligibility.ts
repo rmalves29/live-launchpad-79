@@ -4,14 +4,17 @@
 // o desconto do cupom só pode incidir sobre os pedidos cuja DATA DE CRIAÇÃO
 // esteja dentro do período de validade do cupom (starts_at / expires_at).
 //
+// ATENÇÃO: nenhuma edge function importa este arquivo hoje; só o teste tests/checkout-cupom.test.mjs usa a checagem de data.
 // deno-lint-ignore-file no-explicit-any
 
+/** Período de validade do cupom em milissegundos (início e fim; null = sem limite) e o tipo de desconto. */
 export type CouponWindow = {
   startsMs: number | null;
   expiresMs: number | null;
   discountType: string | null;
 };
 
+/** Busca o cupom da loja pelo código (em maiúsculas) e devolve o período de validade; null se não achar ou der erro. */
 export async function loadCouponWindow(
   sb: any,
   tenantId: string | null | undefined,

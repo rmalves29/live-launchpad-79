@@ -1,13 +1,22 @@
+/**
+ * "Juntar com pedido anterior" no checkout público (pages/pedidos/PublicCheckout.tsx).
+ * Se a loja permite juntar pedidos (order_merge_days > 0) e o cliente tem pedido PAGO nesse período,
+ * o checkout oferece a opção de frete MERGE_ORDER_SHIPPING_OPTION (frete grátis, sai junto com o pedido anterior).
+ * Banco (funções SECURITY DEFINER, porque o checkout é anônimo e as tabelas têm RLS):
+ * `get_tenant_order_merge_days` e `get_paid_orders_for_merge`.
+ */
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { normalizeForStorage } from '@/lib/phone-utils';
 
+/** Pedido pago que pode ser juntado (id, data e total). */
 export interface MergeableOrder {
   id: number;
   created_at: string;
   total_amount: number;
 }
 
+/** O que o hook devolve: se há pedido pago no período, quais são, quantos dias a loja permite e estado da busca. */
 export interface OrderMergeResult {
   hasPaidOrderWithinPeriod: boolean;
   mergeableOrders: MergeableOrder[];
@@ -33,6 +42,7 @@ export function useOrderMerge(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** Lê quantos dias a loja permite e busca os pedidos pagos do cliente nesse período. */
   const checkMergeableOrders = useCallback(async () => {
     if (!tenantId || !customerPhone) {
       setHasPaidOrderWithinPeriod(false);
@@ -70,6 +80,7 @@ export function useOrderMerge(
       limitDate.setDate(limitDate.getDate() - mergeDays);
       const limitDateISO = limitDate.toISOString();
 
+      // Telefone no mesmo formato em que é salvo no banco
       const normalizedPhone = normalizeForStorage(customerPhone);
 
       // Buscar pedidos PAGOS do cliente dentro do período via RPC (SECURITY DEFINER)
@@ -109,6 +120,7 @@ export function useOrderMerge(
     }
   }, [tenantId, customerPhone]);
 
+  // Refaz a verificação quando muda a loja ou o telefone
   useEffect(() => {
     checkMergeableOrders();
   }, [checkMergeableOrders]);

@@ -1,3 +1,13 @@
+/**
+ * Barra lateral (menu) das telas internas do Cartzy.
+ * - SidebarContent: o conteúdo do menu; usado aqui (computador) e dentro da gaveta do celular (AppShell).
+ * - AppSidebar: a barra fixa de 240px que aparece só no computador.
+ * Regras do menu:
+ * - Cada item pode ser ligado/desligado por empresa (lib/menu-items -> isMenuEnabled, em Configurações > Empresas).
+ * - Grupo "Super admin" só para profile.role = 'super_admin'; "API Oficial (Meta)" só para a loja de slug 'orderzap';
+ *   "Monitor de Erros" só para um e-mail fixo do dono.
+ * - Botão Sair: supabase.auth.signOut() e volta para /auth.
+ */
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -38,15 +48,21 @@ import { supabase } from '@/integrations/supabase/client';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 import { isMenuEnabled, type MenuKey } from '@/lib/menu-items';
 
+// ===== Seção: Tipos e links fixos =====
+/** Um link do menu (caminho, nome, ícone). */
 type NavItem = { path: string; label: string; icon?: any; external?: string };
+/** Uma entrada do grupo: link simples ou grupo que abre/fecha (ex.: WhatsApp). */
 type NavEntry =
   | { type: 'item'; item: NavItem }
   | { type: 'collapsible'; key: string; label: string; icon: any; items: NavItem[] };
+/** Um bloco do menu com título (Principal, Live, Grupo VIP...). */
 type NavGroup = { label: string; entries: NavEntry[] };
 
+// Links externos do grupo Super admin (painel do Supabase e projeto no Lovable)
 const SUPABASE_DASHBOARD_URL = 'https://supabase.com/dashboard/project/hxtbsieodbtzgcvvkeqx/reports/database';
 const LOVABLE_CLOUD_URL = 'https://lovable.dev/projects/154035f9-093b-4aed-ac82-a01434f3c19b';
 
+/** Conteúdo do menu. `onNavigate` é chamado ao clicar num link (o celular usa para fechar a gaveta). */
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const [, forceUpdate] = useState(0);
 
@@ -62,6 +78,8 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   // Cada item do menu pode ser ligado/desligado por empresa (Configurações > Empresas > Editar).
   const on = (k: MenuKey) => isMenuEnabled(tenant as any, k);
+  // ===== Seção: Montagem dos itens do menu =====
+  // Itens do grupo Live (cada um só entra se o menu estiver ligado para a empresa)
   const liveItems: NavItem[] = [
     ...(on('loja_live') ? [{ path: '/loja-da-live', label: 'Loja da Live', icon: Store }] : []),
     ...(on('live_instagram') ? [{ path: '/live', label: 'Lançar pedidos Instagram', icon: Radio }] : []),
@@ -72,15 +90,18 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   ];
   const showLiveMenu = liveItems.length > 0;
   const pedidoManual: NavItem[] = on('pedido_manual') ? [{ path: '/pedidos-manual', label: 'Pedido Manual', icon: PlusCircle }] : [];
+  // Atalho: devolve o item só se o menu `k` estiver ligado
   const it = (k: MenuKey, item: NavItem): NavEntry[] => (on(k) ? [{ type: 'item', item }] : []);
   const isSuperAdmin = profile?.role === 'super_admin';
   const isRafael = user?.email === 'rafael@maniadmulher.com';
 
+  /** Diz se o caminho é a página aberta (ou uma subpágina dela). "/pedidos" precisa ser exato. */
   const isActive = (path: string) => {
     if (path === '/pedidos') return location.pathname === '/pedidos';
     return location.pathname === path || location.pathname.startsWith(path + '/');
   };
 
+  // Grupos e itens do menu, na ordem em que aparecem
   const allGroups: NavGroup[] = [
     {
       label: 'Principal',
@@ -150,6 +171,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       ],
     },
   ];
+  // Grupos sem nenhum item ligado não aparecem
   const groups = allGroups.filter((g) => g.entries.length > 0);
 
   // Open state for collapsible groups - default open if any child active
@@ -165,12 +187,15 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(initialOpen);
   const toggle = (k: string) => setOpenGroups((s) => ({ ...s, [k]: !s[k] }));
 
+  // ===== Seção: Ações e desenho dos itens =====
+  /** Sai da conta e vai para a tela de login. */
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     onNavigate?.();
     navigate('/auth');
   };
 
+  /** Desenha um link do menu (com recuo quando está dentro de um grupo que abre/fecha). */
   const renderItem = (item: NavItem, indent = false) => {
     const active = isActive(item.path);
     const Icon = item.icon;
@@ -193,6 +218,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     );
   };
 
+  /** Desenha um grupo que abre/fecha (botão com seta + filhos). */
   const renderCollapsible = (
     key: string,
     label: string,
@@ -219,6 +245,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     );
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="flex flex-col h-full bg-white">
       {/* Brand */}
@@ -271,6 +298,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           </div>
         ))}
 
+        {/* Grupo Super admin: links externos e páginas de administração */}
         {isSuperAdmin && (
           <div className="mb-2">
             <div className="text-[11px] font-bold text-[#9ca3af] uppercase tracking-wider px-3 pt-3 pb-1">

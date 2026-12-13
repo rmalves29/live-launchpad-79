@@ -1,12 +1,21 @@
+/**
+ * public-checkout-orders — lista os pedidos de uma cliente na loja, com os itens, para o checkout público.
+ * Quem chama: o checkout público (/t/:slug/checkout), com { tenant_slug, lookup_type: phone|instagram|tiktok,
+ * customer_phone ou handle }. Busca pelo @ acha a cliente e usa o telefone dela, sem devolver o telefone (vem mascarado).
+ * Tabelas: tenants (loja ativa pelo slug), customers, orders, cart_items, products. Limite: 120 chamadas por minuto (rate-limit).
+ * O rastreio só aparece depois que a postagem foi confirmada. Sempre responde 200.
+ */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+/** Resposta JSON sempre com status 200. */
 function jsonResp(body: unknown) {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -14,6 +23,7 @@ function jsonResp(body: unknown) {
   });
 }
 
+/** Telefone só com dígitos, sem zeros na frente e sem o DDI 55 quando o número for longo. */
 function normalizePhone(phone: string) {
   let clean = String(phone || "").replace(/\D/g, "");
   // remove zeros à esquerda (ex.: "031..." -> "31...")
@@ -22,21 +32,26 @@ function normalizePhone(phone: string) {
   return clean;
 }
 
+/** Formas de busca aceitas: telefone, Instagram ou TikTok. */
 type LookupType = "phone" | "instagram" | "tiktok";
 
+/** Limpa o @ (tira o arroba do começo e os espaços). */
 function cleanHandle(value: unknown) {
   return String(value ?? "").trim().replace(/^@+/, "").replace(/\s+/g, "");
 }
 
+/** Protege os caracteres especiais da busca "parecido com" (barra, % e _). */
 function escapeLike(value: string) {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+/** Mostra só os 4 últimos dígitos do telefone. */
 function maskPhone(phone: string) {
   const digits = String(phone || "").replace(/\D/g, "");
   return digits.length >= 4 ? `•••••••${digits.slice(-4)}` : "•••••••";
 }
 
+// ===== Seção: Entrada e validação =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -67,6 +82,7 @@ Deno.serve(async (req) => {
     const rlBlocked = await enforceRateLimit(req, supabase, "public-checkout-orders", 120, 60);
     if (rlBlocked) return rlBlocked;
 
+    // Loja ativa pelo slug (se não existir, devolve lista vazia)
     const { data: tenant, error: tenantError } = await supabase
       .from("tenants")
       .select("id")
@@ -104,6 +120,8 @@ Deno.serve(async (req) => {
       normalizedPhone = phones[0];
     }
 
+    // ===== Seção: Pedidos, itens e produtos =====
+    // Pedidos da loja com o telefone em qualquer formato (com/sem 55, com 0, ou terminando no número)
     const { data: orders, error: ordersError } = await supabase
       .from("orders")
       .select("id, tenant_id, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, is_cancelled, order_status, payment_method, payment_link, cart_id, coupon_code, coupon_discount, gift_name, created_at, melhor_envio_tracking_code, tracking_posted")
@@ -112,6 +130,7 @@ Deno.serve(async (req) => {
 
     if (ordersError) throw ordersError;
 
+    // Itens dos carrinhos desses pedidos
     const cartIds = (orders || []).map((order: any) => order.cart_id).filter(Boolean);
     const { data: cartItems, error: itemsError } = cartIds.length > 0
       ? await supabase
@@ -123,6 +142,7 @@ Deno.serve(async (req) => {
 
     if (itemsError) throw itemsError;
 
+    // Dados atuais dos produtos (nome, código, foto, cor, tamanho, categoria)
     const productIds = Array.from(new Set((cartItems || []).map((item: any) => item.product_id).filter(Boolean)));
     const { data: products, error: productsError } = productIds.length > 0
       ? await supabase
@@ -134,6 +154,7 @@ Deno.serve(async (req) => {
 
     if (productsError) throw productsError;
 
+    // Junta os itens por carrinho, preferindo os dados atuais do produto
     const productsById = new Map((products || []).map((product: any) => [product.id, product]));
     const itemsByCartId = new Map<number, any[]>();
 
@@ -155,6 +176,7 @@ Deno.serve(async (req) => {
       itemsByCartId.set(item.cart_id, list);
     }
 
+    // ===== Seção: Resposta =====
     const ordersWithItems = (orders || []).map((order: any) => ({
       ...order,
       // Só expõe o código de rastreio para a cliente quando a postagem foi confirmada

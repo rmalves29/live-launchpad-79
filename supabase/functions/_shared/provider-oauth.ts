@@ -3,12 +3,17 @@
 // as edge functions provider-oauth, provider-oauth-callback e provider-oauth-refresh só chamam isto.
 // O aplicativo do Cartzy em cada serviço é um só (segredos MP_OAUTH_CLIENT_ID/SECRET e ME_CLIENT_ID/SECRET);
 // o token de cada loja é gravado no mesmo campo que o token colado à mão já usava, então cobrança e frete não mudam.
+// Também usado por bling-oauth.
+
+/** Serviços com conexão por OAuth e a lista deles. */
 
 export type OAuthProvider = "mercado_pago" | "melhor_envio";
 export const OAUTH_PROVIDERS: OAuthProvider[] = ["mercado_pago", "melhor_envio"];
 
+/** Credenciais do aplicativo do Cartzy no serviço (id e segredo). */
 export type OAuthApp = { clientId: string; clientSecret: string };
 
+/** Nome amigável de cada serviço (para mensagens na tela). */
 export const PROVIDER_LABEL: Record<OAuthProvider, string> = {
   mercado_pago: "Mercado Pago",
   melhor_envio: "Melhor Envio",
@@ -21,6 +26,7 @@ export const ME_SCOPES = [
   "users-read", "companies-read",
 ];
 
+/** Endereços de autorização (tela do serviço) e de troca/renovação de token. */
 const AUTH_URL: Record<OAuthProvider, string> = {
   mercado_pago: "https://auth.mercadopago.com/authorization",
   melhor_envio: "https://melhorenvio.com.br/oauth/authorize",
@@ -45,6 +51,7 @@ export function meUserAgent(env: (k: string) => string | undefined): string {
   return `Cartzy (${email || "app.cartzy.com.br"})`;
 }
 
+/** Confere se o valor é um dos serviços aceitos (mercado_pago ou melhor_envio). */
 export function isProvider(v: unknown): v is OAuthProvider {
   return v === "mercado_pago" || v === "melhor_envio";
 }
@@ -66,6 +73,7 @@ export function callbackUrl(supabaseUrl: string): string {
   return `${String(supabaseUrl).replace(/\/+$/, "")}/functions/v1/provider-oauth-callback`;
 }
 
+/** Converte bytes em base64 seguro para URL (sem +, / e =). */
 const b64url = (bytes: Uint8Array) => {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
@@ -85,6 +93,10 @@ export async function pkceChallenge(verifier: string): Promise<string> {
   return b64url(new Uint8Array(digest));
 }
 
+/**
+ * Monta o link da tela de autorização do serviço. Mercado Pago leva o identificador da plataforma e o desafio PKCE;
+ * Melhor Envio leva a lista de permissões (escopos).
+ */
 export function authorizationUrl(provider: OAuthProvider, opts: { clientId: string; redirectUri: string; state: string; codeChallenge?: string }): string {
   const q = new URLSearchParams();
   q.set("client_id", opts.clientId);
@@ -103,6 +115,7 @@ export function authorizationUrl(provider: OAuthProvider, opts: { clientId: stri
   return `${AUTH_URL[provider]}?${q.toString()}`;
 }
 
+/** Pedido HTTP pronto (endereço, cabeçalhos e corpo JSON) para trocar ou renovar o token. */
 export type TokenRequest = { url: string; headers: Record<string, string>; body: string };
 
 /** Pedido que troca o código da volta pelo token (ou renova com o refresh_token). */
@@ -125,6 +138,7 @@ export function tokenRequest(
   return { url: TOKEN_URL[provider], headers, body: JSON.stringify(body) };
 }
 
+/** Resultado da leitura do token: sucesso com os dados, ou erro dizendo se o acesso foi revogado/expirou (invalidGrant). */
 export type TokenResult =
   | { ok: true; accessToken: string; refreshToken: string | null; expiresAt: string; publicKey: string | null; accountId: string | null; scope: string | null }
   | { ok: false; error: string; invalidGrant: boolean };
@@ -133,11 +147,13 @@ export type TokenResult =
 export function parseTokenResponse(provider: OAuthProvider, status: number, raw: string, now = Date.now()): TokenResult {
   let data: any = null;
   try { data = JSON.parse(raw); } catch { data = null; }
+  // Texto do erro e se é "acesso inválido" (precisa reconectar)
   const errText = String(data?.error_description || data?.message || data?.error || "").slice(0, 200);
   const invalidGrant = /invalid_grant|invalid_token|expired|revoked/i.test(`${data?.error || ""} ${errText}`);
   if (status < 200 || status >= 300 || !data?.access_token) {
     return { ok: false, error: errText || `O ${PROVIDER_LABEL[provider]} recusou (HTTP ${status})`, invalidGrant };
   }
+  // Validade: a informada pelo serviço ou a padrão de cada um
   const ttl = Number(data.expires_in) > 0 ? Number(data.expires_in) : DEFAULT_TTL_S[provider];
   return {
     ok: true,

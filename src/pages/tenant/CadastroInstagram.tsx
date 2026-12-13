@@ -1,3 +1,10 @@
+/**
+ * Página pública de cadastro pelo Instagram (rota /t/:slug/cadastro-instagram).
+ * A cliente informa o @ do Instagram + telefone (WhatsApp) e opcionalmente o nome; com isso os
+ * comentários dela nas Lives do Instagram passam a ser reconhecidos como pedidos automaticamente.
+ * Usa: visão pública "tenants_public" (dados da loja pelo slug) e a função do banco "public_register_instagram".
+ * Não exige login. A marca da loja (logo/cor) também vira a prévia do link compartilhado.
+ */
 import { useState, useEffect, useLayoutEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,6 +17,7 @@ import { toast } from 'sonner';
 import { Toaster as Sonner } from '@/components/ui/sonner';
 import { applyTenantShareMetadata } from '@/lib/tenant-share-metadata';
 
+/** Dados públicos da loja que a página precisa para mostrar logo/nome. */
 interface Tenant {
   id: string;
   name: string;
@@ -18,6 +26,7 @@ interface Tenant {
   primary_color: string | null;
 }
 
+/** Componente da página: carrega a loja pelo slug da URL e mostra o formulário de cadastro. */
 export default function CadastroInstagram() {
   const { slug } = useParams<{ slug: string }>();
   const [tenant, setTenant] = useState<Tenant | null>(null);
@@ -34,6 +43,8 @@ export default function CadastroInstagram() {
   const currentTenant = tenant?.slug === (slug || '').trim().toLowerCase() ? tenant : null;
   useLayoutEffect(() => applyTenantShareMetadata(document, currentTenant), [currentTenant]);
 
+  // ===== Seção: Carregar a loja pelo slug da URL =====
+  // Busca a loja ativa; "cancelled" evita gravar resultado de um slug antigo se a URL mudar no meio.
   useEffect(() => {
     let cancelled = false;
     const loadTenant = async () => {
@@ -43,6 +54,8 @@ export default function CadastroInstagram() {
       let normalizedSlug = '';
       try { normalizedSlug = decodeURIComponent(slug || '').trim().toLowerCase(); } catch {}
 
+      // ATENÇÃO: vários textos desta tela (ex.: "Loja não especificada", "válido", "serão") estão gravados com o caractere
+      // de letra quebrada no lugar do "ã"/"á"; a cliente vê o símbolo estranho na tela.
       if (!normalizedSlug) {
         setTenantError('Loja n�o especificada');
         setLoadingTenant(false);
@@ -81,9 +94,12 @@ export default function CadastroInstagram() {
     return () => { cancelled = true; };
   }, [slug]);
 
+  // ===== Seção: Envio do cadastro =====
+  /** Valida @ e telefone, chama a função do banco que vincula Instagram ao telefone e mostra o resultado. */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // Limpa o @ e deixa só os dígitos do telefone antes de validar.
     const cleanInstagram = instagram.replace(/^@/, '').trim();
     const cleanPhone = phone.replace(/\D/g, '').trim();
 
@@ -97,6 +113,7 @@ export default function CadastroInstagram() {
     }
 
     setSubmitting(true);
+    // Grava (ou atualiza) o vínculo @ -> telefone desta loja no banco.
     try {
       const { data, error } = await supabase.rpc('public_register_instagram' as any, {
         p_tenant_slug: decodeURIComponent(slug || '').trim().toLowerCase(),
@@ -127,6 +144,8 @@ export default function CadastroInstagram() {
     }
   };
 
+  // ===== Seção: Tela =====
+  // Enquanto carrega a loja, mostra só o carregando.
   if (loadingTenant) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-background">
@@ -135,6 +154,7 @@ export default function CadastroInstagram() {
     );
   }
 
+  // Loja não achada ou inativa: mostra a mensagem de erro.
   if (tenantError || !tenant) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-background">
@@ -147,6 +167,7 @@ export default function CadastroInstagram() {
     <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
       <Sonner />
       <div className="w-full max-w-md space-y-6">
+        {/* Logo da loja; se não tiver logo, mostra o nome */}
         {tenant.logo_url && (
           <div className="flex justify-center">
             <img
@@ -161,6 +182,7 @@ export default function CadastroInstagram() {
           <h1 className="text-2xl font-bold text-center text-foreground">{tenant.name}</h1>
         )}
 
+        {/* Depois de cadastrar mostra a confirmação; antes, o formulário */}
         {success ? (
           <Card>
             <CardContent className="pt-6 text-center space-y-4">
@@ -191,6 +213,7 @@ export default function CadastroInstagram() {
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSubmit} className="space-y-4">
+                {/* Campo @ do Instagram */}
                 <div className="space-y-2">
                   <Label htmlFor="instagram">@ do Instagram *</Label>
                   <Input
@@ -202,6 +225,7 @@ export default function CadastroInstagram() {
                   />
                 </div>
 
+                {/* Campo telefone (WhatsApp) */}
                 <div className="space-y-2">
                   <Label htmlFor="phone">Telefone (WhatsApp) *</Label>
                   <Input
@@ -213,6 +237,7 @@ export default function CadastroInstagram() {
                   />
                 </div>
 
+                {/* Campo nome (opcional) */}
                 <div className="space-y-2">
                   <Label htmlFor="name">Nome (opcional)</Label>
                   <Input

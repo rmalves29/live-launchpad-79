@@ -1,3 +1,13 @@
+/**
+ * InfinitePayIntegration — cartão "Integração de Pagamento - InfinitePay" (Integrações > InfinitePay).
+ * Usado por: TenantIntegrationsPage.tsx.
+ * O que faz: guarda na tabela `integration_infinitepay` o handle (InfiniteTag) da loja, o desconto PIX (%) e quais
+ * métodos aceitar (PIX / cartão); liga/desliga a integração. O link de pagamento é gerado depois pela Edge Function
+ * `create-infinitepay-payment` (o desconto PIX é aplicado antes de gerar o link) e a confirmação chega por `infinitepay-webhook`.
+ * Regra: só um gateway de pagamento fica ativo por loja — ao ativar este, um gatilho do banco
+ * (deactivate_other_payment_integrations) desliga Mercado Pago e Pagar.me. Aqui a tela só avisa.
+ * ATENÇÃO: os textos da tela ainda citam "App Max", que já foi removido do sistema (migração remove_appmax).
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -10,10 +20,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, AlertCircle, Zap, DollarSign, Info } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface InfinitePayIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela `integration_infinitepay`. */
 interface IntegrationData {
   id: string;
   tenant_id: string;
@@ -27,6 +39,8 @@ interface IntegrationData {
   updated_at: string;
 }
 
+// ===== Seção: Componente, estado e carregamento =====
+/** Cartão do InfinitePay: modo "ver" (já configurado) ou formulário de edição. */
 export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrationProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -39,6 +53,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
   });
   const [isEditing, setIsEditing] = useState(false);
 
+  // Lê a integração InfinitePay da loja.
   const { data: integration, isLoading } = useQuery({
     queryKey: ['infinitepay-integration', tenantId],
     queryFn: async () => {
@@ -53,6 +68,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
     enabled: !!tenantId,
   });
 
+  // Usado só para mostrar o aviso de que as outras serão desligadas.
   // Verificar se há outra integração de pagamento ativa (alerta de exclusividade)
   const { data: otherActive } = useQuery({
     queryKey: ['infinitepay-other-active', tenantId],
@@ -66,6 +82,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
     enabled: !!tenantId,
   });
 
+  // Quando a integração chega, preenche o formulário (PIX e cartão ficam ligados se não estiverem explicitamente false).
   useEffect(() => {
     if (integration) {
       setFormData({
@@ -78,6 +95,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
     }
   }, [integration]);
 
+  /** Recarrega esta tela e os selos/checklists de status de pagamento usados em outras telas. */
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['infinitepay-integration', tenantId] });
     queryClient.invalidateQueries({ queryKey: ['infinitepay-status', tenantId] });
@@ -87,6 +105,8 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
     queryClient.invalidateQueries({ queryKey: ['infinitepay-other-active', tenantId] });
   };
 
+  // ===== Seção: Salvar e ligar/desligar =====
+  // Valida (pelo menos um método; handle limpo não vazio) e grava: update se já existe, insert se é a primeira vez.
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!formData.enable_pix && !formData.enable_credit_card) {
@@ -136,6 +156,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
     },
   });
 
+  // Liga/desliga a integração (coluna is_active).
   const toggleMutation = useMutation({
     mutationFn: async (active: boolean) => {
       if (!integration) return;
@@ -154,6 +175,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
     },
   });
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -192,6 +214,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Aviso: ativar o InfinitePay desliga os outros gateways */}
         {otherActive && !integration?.is_active && (
           <Alert>
             <Info className="h-4 w-4" />
@@ -210,6 +233,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
               </AlertDescription>
             </Alert>
 
+            {/* Dados salvos: handle, link do checkout e desconto PIX */}
             <div className="grid gap-2 text-sm">
               <div>
                 <span className="font-medium">Handle (InfiniteTag):</span>{' '}
@@ -253,6 +277,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
             }}
             className="space-y-4"
           >
+            {/* Campo do handle (InfiniteTag) */}
             <div className="space-y-2">
               <Label htmlFor="handle">Handle / InfiniteTag *</Label>
               <div className="flex items-center gap-2">
@@ -277,6 +302,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
               </p>
             </div>
 
+            {/* Desconto PIX */}
             <div className="border rounded-lg p-4 space-y-4 bg-muted/30">
               <h4 className="font-medium flex items-center gap-2">
                 <DollarSign className="h-4 w-4" />
@@ -303,6 +329,7 @@ export default function InfinitePayIntegration({ tenantId }: InfinitePayIntegrat
               </div>
             </div>
 
+            {/* Métodos aceitos: PIX e cartão */}
             <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
               <h4 className="font-medium flex items-center gap-2">
                 <Zap className="h-4 w-4" />

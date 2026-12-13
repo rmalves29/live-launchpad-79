@@ -1,3 +1,5 @@
+// Testes (Deno) das regras de _shared/tenant-onboarding.ts: instância autorizada, senha, resposta OK/NÃO,
+// comparação de telefone, acessos por módulo e gravação do escopo de acesso do login admin.
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { isOrderZapInstance, isValidSuffix, moduleAccess, onboardingPassword, upsertTenantAdmin, parseApprovalReply, randomSuffix, samePhone } from "./tenant-onboarding.ts";
 
@@ -41,6 +43,7 @@ Deno.test("acessos por live/bazar", () => {
   assertEquals(moduleAccess(true, true).access_scope, null);
 });
 
+/** Banco falso para os testes: não acha usuário, cria "u1" e guarda o que seria gravado em profiles. */
 function fakeSb(saved: Record<string, unknown>[]) {
   const chain: any = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: null }), update: () => chain, then: (r: any) => r({ error: null }) };
   return {

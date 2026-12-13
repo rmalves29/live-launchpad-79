@@ -6,8 +6,20 @@
 // MODO OBSERVAÇÃO: enquanto `enforce` for false, tudo é aceito e só registrado em internal_call_audit.
 // deno-lint-ignore-file no-explicit-any
 
+/**
+ * internal-auth.ts — Descobre e registra QUEM está chamando uma Edge Function pública.
+ * Quem usa: várias funções de envio e etiquetas (zapi-send-*, fe-send-message, *-labels, push-send-campaign,
+ *   cobranca-process, orders-auto-cancel, webhook-retry, ai-agent etc.).
+ * Banco: RPC internal_key_check (confere a chave interna) e tabela internal_call_audit (registro de cada chamada).
+ */
+
+/** Tipo de quem chamou: outra função do sistema, gatilho do banco com chave, ou ninguém identificado. */
 export type InternalCaller = "service_role" | "internal_key" | "sem_chave";
 
+/**
+ * Classifica quem chamou olhando os cabeçalhos: chave de serviço no Authorization, ou chave interna
+ * conferida no banco. Qualquer outra coisa vira "sem_chave".
+ */
 export async function classifyInternalCaller(req: Request, supabase: any, keyName: string, serviceKey: string | undefined): Promise<InternalCaller> {
   const auth = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (serviceKey && auth && auth === serviceKey) return "service_role";
@@ -21,6 +33,7 @@ export async function classifyInternalCaller(req: Request, supabase: any, keyNam
   return "sem_chave";
 }
 
+/** Lê a variável de ambiente que liga a trava: só "true" (sem diferenciar maiúsculas) liga. */
 export function isEnforced(envValue: string | undefined | null): boolean {
   return String(envValue || "").trim().toLowerCase() === "true";
 }
@@ -62,7 +75,12 @@ export function describeCaller(req: Request, serviceKey?: string): { caller: str
   return { caller: "nenhuma", userId: null };
 }
 
+/** Cliente Supabase reaproveitado entre chamadas para gravar o registro (criado só na primeira vez). */
 let auditClient: any = null;
+/**
+ * Registra em segundo plano quem chamou a função (nunca bloqueia nem dá erro).
+ * Usa a chave de serviço do ambiente; se faltar, não registra.
+ */
 export function observeCaller(req: Request, fn: string): void {
   try {
     const url = Deno.env.get("SUPABASE_URL");

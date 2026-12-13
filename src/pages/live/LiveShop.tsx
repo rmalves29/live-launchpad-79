@@ -1,3 +1,14 @@
+/**
+ * Loja da Live — vitrine pública da live (página da cliente, rotas /live/:slug e /live/:slug/a/:ref de afiliada).
+ * Mostra os produtos da live, ofertas relâmpago, cupons, kits, roleta, selos e prova social; tem carrinho,
+ * identificação pelo celular, cadastro de entrega, cotação de frete e a tela de finalizar pedido.
+ * Fala com o servidor pela Edge Function `live-shop` (via liveApi: catalog, catalog_version, reserve, cart_sync, cart_state,
+ * customer_lookup, customer_save, coupon_check, merge_check, create_order, cancel_order, roulette_watch...)
+ * e abre o pagamento pela função `create-payment` (gateway da própria loja).
+ * Regra: os valores mostrados aqui são prévia; o servidor sempre recalcula preço, cupom, promoção, Pix e frete.
+ * As contas de total usam os mesmos arquivos do servidor (_shared/order-totals.ts e _shared/regras-pedido.ts).
+ * Layout fixo: qualquer mudança visual passa pela comparação em tests/visual.
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
@@ -22,7 +33,9 @@ import PrizeLookup from './PrizeLookup';
 import FinalizarPedido, { type LinhaResumo } from './FinalizarPedido';
 import { spinBase, spinsFor } from '@/lib/live-roulette';
 
+/** Telas da vitrine: produtos, carrinho, finalizar pedido e pedido concluído. */
 type Screen = 'shop' | 'cart' | 'checkout' | 'done';
+/** Janela aberta por cima: escolher variação, informar celular, cadastro de entrega ou nota do pedido. */
 type Modal =
   | null
   | { type: 'variant'; product: LiveProduct; mode: 'cart' | 'buy'; variantId: number | null; qty: number; color?: string | null; size?: string | null }
@@ -30,6 +43,7 @@ type Modal =
   | { type: 'signup' }
   | { type: 'note' };
 
+/** Cliente vazio (ponto de partida do formulário de cadastro). */
 const EMPTY_CUSTOMER: LiveCustomer = {
   name: '', phone: '', cpf: '', email: '', cep: '', street: '', number: '', complement: '', neighborhood: '', city: '', state: '',
 };
@@ -39,8 +53,11 @@ const MERGE_SHIP_OPTION: ShippingOption = {
   id: 'merge_order', name: 'Juntar com pedido anterior', company: 'Frete Grátis', price: 0, delivery_time: 'Mesmo envio do pedido anterior',
 };
 
+// ===== Seção: Ajudantes fora do componente (tempo, armazenamento no aparelho, cache, ícones) =====
+/** Segundos → "mm:ss" (contagem da reserva). */
 const mmss = (s: number) => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
 
+/** Lê um valor salvo no aparelho (localStorage); se não tiver ou der erro, devolve o padrão. */
 function readLS<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -49,6 +66,7 @@ function readLS<T>(key: string, fallback: T): T {
     return fallback;
   }
 }
+/** Salva um valor no aparelho (null apaga). */
 function writeLS(key: string, value: unknown) {
   try {
     if (value === null) localStorage.removeItem(key);
@@ -60,6 +78,7 @@ function writeLS(key: string, value: unknown) {
 
 // Cache curto da vitrine no aparelho (10 min): abre instantâneo na segunda visita; o servidor sempre revalida o estoque.
 const CATALOG_TTL_MS = 10 * 60 * 1000;
+/** Lê a vitrine guardada na sessão (se ainda dentro dos 10 min e a loja não tiver passado da hora de fechar). */
 function readCatalogCache(slug: string): { meta: LiveCatalogMeta; items: LiveProduct[]; total: number } | null {
   try {
     const raw = sessionStorage.getItem(`live_catalog_${slug}`);
@@ -74,6 +93,7 @@ function readCatalogCache(slug: string): { meta: LiveCatalogMeta; items: LivePro
     return null;
   }
 }
+/** Guarda a primeira página da vitrine na sessão, com a hora. */
 function writeCatalogCache(slug: string, data: { meta: LiveCatalogMeta; items: LiveProduct[]; total: number }) {
   try {
     sessionStorage.setItem(`live_catalog_${slug}`, JSON.stringify({ ...data, ts: Date.now() }));
@@ -82,6 +102,7 @@ function writeCatalogCache(slug: string, data: { meta: LiveCatalogMeta; items: L
   }
 }
 
+/** "Esqueleto" cinza mostrado enquanto a vitrine carrega. */
 const ShopSkeleton = () => (
   <div className="panel" style={{ marginTop: 0, borderRadius: 0 }} aria-busy="true" aria-label="Carregando a vitrine">
     <div className="phead">
@@ -107,12 +128,14 @@ const ShopSkeleton = () => (
   </div>
 );
 
+/** Lupa desenhada sobre a foto (indica que dá para ampliar). */
 const ZoomGlyph = () => (
   <span className="zi" aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5M11 8.5v5M8.5 11h5" /></svg>
   </span>
 );
 
+/** Ícone de carrinho (com "+" quando plus = true). */
 const CartIcon = ({ plus = false }: { plus?: boolean }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <circle cx="9" cy="20" r="1.4" /><circle cx="18" cy="20" r="1.4" />
@@ -120,14 +143,17 @@ const CartIcon = ({ plus = false }: { plus?: boolean }) => (
     {plus && <path d="M13 5v5M10.5 7.5h5" />}
   </svg>
 );
+/** Ícone de seta "voltar". */
 const BackIcon = () => (
   <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M15 5l-7 7 7 7" />
   </svg>
 );
 
+/** Componente principal da vitrine da live (todas as telas e janelas ficam aqui dentro). */
 export default function LiveShop() {
   const { slug: slugParam, ref: refParam } = useParams<{ slug: string; ref?: string }>();
+  // Slug da loja vindo da URL, limpo (sem caracteres invisíveis, minúsculo).
   const slug = useMemo(() => decodeURIComponent(slugParam || '').replace(/[​-‍﻿]/g, '').trim().toLowerCase(), [slugParam]);
 
   // Afiliada: o link /live/a/CODIGO mostra a vitrine dela. O aparelho lembra dela por 7 dias, só para atribuir a venda.
@@ -141,6 +167,8 @@ export default function LiveShop() {
   }, [slug, viewRef]);
   setLiveRefs({ view: viewRef, attr: attrRef });
 
+  // ===== Seção: Estado da tela =====
+  // Vitrine: dados da loja (meta), produtos, paginação, erro e busca.
   const [meta, setMeta] = useState<LiveCatalogMeta | null>(null);
   const [products, setProducts] = useState<LiveProduct[]>([]);
   const [total, setTotal] = useState(0);
@@ -166,18 +194,21 @@ export default function LiveShop() {
   const [busy, setBusy] = useState(false);
   const leavingRef = useRef(false);
 
+  // Cliente identificada e formulário de cadastro.
   const [customer, setCustomer] = useState<LiveCustomer | null>(null);
   const [recognizedBy, setRecognizedBy] = useState<'device' | 'ip' | null>(null);
   const [phoneInput, setPhoneInput] = useState('');
   const [form, setForm] = useState<LiveCustomer>(EMPTY_CUSTOMER);
   const [formError, setFormError] = useState('');
 
+  // Cupom e nota do pedido.
   const [couponInput, setCouponInput] = useState('');
   const [couponCode, setCouponCode] = useState<string | null>(null);
   const [couponMsg, setCouponMsg] = useState('');
   const [note, setNote] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
 
+  // Frete e forma de pagamento.
   const [shipOptions, setShipOptions] = useState<ShippingOption[]>([]);
   const [shipId, setShipId] = useState<string>('');
   const [shipLoading, setShipLoading] = useState(false);
@@ -188,6 +219,7 @@ export default function LiveShop() {
   const [pickupPay, setPickupPay] = useState(false);
   const [donePickup, setDonePickup] = useState(false);
 
+  // Reserva das peças (fim da reserva), relógio da tela (tick, a cada 1 s) e referências internas.
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [tick, setTick] = useState(() => Date.now());
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -200,6 +232,7 @@ export default function LiveShop() {
   const hydratedFor = useRef<string | null>(null);
   const syncRef = useRef<{ running: Promise<boolean> | null; queued: CartLine[] | null; confirmed: CartLine[] }>({ running: null, queued: null, confirmed: [] });
 
+  /** Id desta sessão de compra no aparelho (usado na reserva e no pedido aberto). Criado uma vez e guardado. */
   const sessionId = useMemo(() => {
     let id = readLS<string | null>(`live_session_${slug}`, null);
     if (!id) {
@@ -213,12 +246,14 @@ export default function LiveShop() {
   // linha em que ele e declarado derruba a pagina inteira (tela branca).
   const openOrder = meta?.settings.open_order === true;
 
+  /** Mostra um aviso curto embaixo da tela por 2,2 s. */
   const toast = useCallback((m: string) => {
     setToastMsg(m);
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToastMsg(null), 2200);
   }, []);
 
+  // Efeitos simples: salva o carrinho no aparelho, relógio de 1 s e título da aba.
   useEffect(() => { writeLS(`live_cart_${slug}`, cart); }, [cart, slug]);
   useEffect(() => {
     const t = setInterval(() => setTick(Date.now()), 1000);
@@ -241,6 +276,10 @@ export default function LiveShop() {
   // ------------------------------------------------ carga inicial
   const versionRef = useRef<string | null>(null);
   const clockOffset = useRef(0);
+  /**
+   * Busca produtos na API da live (40 por vez). offset = de onde continuar; q = busca; append = juntar na lista atual.
+   * Na primeira abertura mostra o cache da sessão e atualiza em seguida. Também guarda os dados da loja (meta).
+   */
   const loadCatalog = useCallback(async (opts: { offset?: number; q?: string; append?: boolean } = {}) => {
     const offset = opts.offset ?? 0;
     try {
@@ -271,6 +310,7 @@ export default function LiveShop() {
       if (offset === 0 && !opts.q && res.tenant) {
         writeCatalogCache(cacheId, { meta: { tenant: res.tenant, coupons: res.coupons || [], gifts: res.gifts || [], shipping_hints: res.shipping_hints || [], payment: res.payment, settings: res.settings, affiliate: res.affiliate || null, features: res.features || {}, roulette_extra: res.roulette_extra || {}, qty_tier_ids: res.qty_tier_ids || [], upsell_item: res.upsell_item || null, showing: res.showing || null, badges: res.badges || {}, kits: res.kits || [], live_promos: res.live_promos || undefined }, items: res.items, total: res.total || 0 });
       }
+      // Junta a página nova com a lista atual (ou troca a lista inteira, se não for "append").
       setProducts((prev) => {
         if (!opts.append) return res.items;
         const map = new Map(prev.map((p) => [p.key, p]));
@@ -302,6 +342,7 @@ export default function LiveShop() {
     }
   }, [slug]);
 
+  // Carga inicial da vitrine.
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -438,6 +479,7 @@ export default function LiveShop() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openOrder, customer?.phone]);
 
+  // ===== Seção: Cupom em destaque, roleta pós-pagamento e "Não sou eu" =====
   // Cupom da live em destaque: só aparece se o código estiver entre os cupons ativos da live (vindos do servidor).
   const featuredCfg = meta?.features?.cupom_destaque;
   const featured = featuredCfg?.enabled ? meta?.coupons.find((c) => c.code === featuredCfg.code) || null : null;
@@ -452,6 +494,7 @@ export default function LiveShop() {
   useEffect(() => {
     if (copyUntil && copyLeft <= 0) { setCopyUntil(null); writeLS(copyKey, null); }
   }, [copyUntil, copyLeft, copyKey]);
+  /** Copia o cupom em destaque, já preenche o campo de cupom e começa a contagem de 5 min. */
   async function copyFeatured(code: string) {
     try { await navigator.clipboard.writeText(code); } catch { /* sem acesso à área de transferência: o código já fica no campo do cupom */ }
     setCouponInput(code);
@@ -467,6 +510,7 @@ export default function LiveShop() {
     writeLS(`live_paid_watch_${slug}`, { order_id: Number(orderId), phone, at: Date.now() });
   }
 
+  /** "Não sou eu": esquece a cliente reconhecida neste aparelho e pede o celular de novo (no checkout) ou na compra. */
   function notMe() {
     try { sessionStorage.setItem(`live_norecognize_${slug}`, '1'); } catch { /* ignora */ }
     writeLS(`live_phone_${slug}`, null);
@@ -521,6 +565,7 @@ export default function LiveShop() {
   // Oferta "só aparece uma vez" antes de abrir o carrinho (marcada por aparelho)
   const upsellKey = upsellItem ? `live_upsell_${slug}_${upsellItem.id}` : '';
   const [upsellOpen, setUpsellOpen] = useState(false);
+  /** Abre o carrinho; antes, mostra uma única vez a oferta de upsell (se ligada e o produto ainda não estiver no carrinho). */
   function goCart() {
     const inCart = cart.some((l) => upsellIds.has(l.product_id));
     if (upsellItem && cart.length > 0 && !inCart && !readLS<string | null>(upsellKey, null)) {
@@ -530,6 +575,7 @@ export default function LiveShop() {
     }
     setScreen('cart');
   }
+  /** "Quero" na oferta de upsell: adiciona 1 unidade (ou abre a escolha de variação) e vai para o carrinho. */
   function acceptUpsell() {
     setUpsellOpen(false);
     if (!upsellItem) return;
@@ -537,6 +583,7 @@ export default function LiveShop() {
     if (openOrder) { withCustomer(() => { addLine(upsellItem, null, 1).then((ok) => ok && setScreen('cart')); }); return; }
     addLine(upsellItem, null, 1).then((ok) => ok && setScreen('cart'));
   }
+  // Próxima faixa de preço por quantidade e a primeira faixa (para a etiqueta "Leve X por").
   const qtyNext = qtdOn && qtyCalc ? nextQtyTier(qtd!.tiers, qtyCalc.eligibleQty) : null;
   const qtyMinTier = qtdOn ? qtd!.tiers[0] : null;
   // Frete grátis por quantidade de itens (modalidade escolhida pela loja)
@@ -546,6 +593,7 @@ export default function LiveShop() {
   const subtotal = cartSubtotal(lines);
   // preço "de" vem de antes da faixa: no preço fixo por peça uma peça pode subir, e isso não pode virar economia
   const original = cartOriginal(kitLines);
+  // ----- Cupom: o digitado (se válido) ou o automático de maior desconto.
   const coupon: LiveCoupon | undefined = meta?.coupons.find((c) => c.code === couponCode);
   const couponCalc = couponCode ? previewCoupon(coupon, lines) : { ok: false, discount: 0 };
   // Cupom digitado vale primeiro; se não houver, entra sozinho o cupom "automático" de maior desconto.
@@ -603,6 +651,7 @@ export default function LiveShop() {
     return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rouletteOn, !!meta, slug]);
+  // Giros previstos para o carrinho atual e o valor que conta para a roleta (descontando cupom e promoção).
   const spinLines = lines.map((l) => ({ price: l.price, qty: l.qty, extraSpins: meta?.roulette_extra?.[String(l.product_id)] || 0 }));
   const spins = rouletteOn ? spinsFor(roulette, spinLines, couponOff + promoOff) : 0;
   const spinBaseValue = rouletteOn ? spinBase(spinLines, couponOff + promoOff) : 0;
@@ -614,15 +663,19 @@ export default function LiveShop() {
     if (rouletteOn && prevSpins.current != null && spins > prevSpins.current) toast(`${spins} ${spins > 1 ? 'rodadas garantidas' : 'rodada garantida'} na roleta!`);
     prevSpins.current = spins;
   }, [spins, rouletteOn, toast, meta]);
+  // ===== Seção: Presente, frete grátis, frete escolhido e cartão =====
+  /** Presente ganho: o de maior valor mínimo que o subtotal já alcança. */
   const gift = useMemo(() => {
     const eligible = (meta?.gifts || []).filter((g) => subtotal >= g.minimum_purchase_amount);
     return eligible.sort((a, b) => b.minimum_purchase_amount - a.minimum_purchase_amount)[0] || null;
   }, [meta, subtotal]);
+  /** Menor valor para frete grátis (das regras de frete da loja ou da afiliada). */
   const freeMin = useMemo(() => {
     const mins = (meta?.shipping_hints || []).filter((h) => h.free_min != null).map((h) => h.free_min as number);
     if (meta?.affiliate?.free_ship_min != null) mins.push(meta.affiliate.free_ship_min);
     return mins.length ? Math.min(...mins) : null;
   }, [meta]);
+  // Opções de frete (com "Juntar com pedido anterior" quando a cliente pode) e se o frete escolhido é retirada.
   const allShipOptions = mergeOk ? [MERGE_SHIP_OPTION, ...shipOptions] : shipOptions;
   const selectedShip = allShipOptions.find((o) => o.id === shipId) || null;
   const shipIsPickup = !!selectedShip && (selectedShip.company === 'Retirada' || /retir/.test(String(selectedShip.name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')));
@@ -632,6 +685,7 @@ export default function LiveShop() {
     if (pickupPay && !pickupAvailable) setPickupPay(false);
   }, [pickupPay, pickupAvailable]);
   const shipPrice = selectedShip ? selectedShip.price : 0;
+  /** Texto das parcelas do cartão (sem juros, com juros e parcela mínima). */
   const cardInfoText = useMemo(() => {
     const ci = meta?.payment.card_installments;
     if (!ci || ci.max <= 1) return 'Pagamento no cartão de crédito';
@@ -641,6 +695,7 @@ export default function LiveShop() {
     const min = ci.min_value > 0 ? ` · parcela mínima R$ ${ci.min_value.toFixed(2).replace('.', ',')}` : '';
     return base + withInterest + min;
   }, [meta]);
+  // ===== Seção: Totais =====
   // P-09 (decisão do Rafael, 19/11): o desconto Pix é sobre o subtotal cheio dos produtos, igual ao servidor
   // (_shared/pix-discount.ts); o cupom é abatido à parte. Assim a tela mostra exatamente o que será cobrado.
   // Etapa 4.3: a conta do total é a mesma da cobrança (_shared/order-totals.ts).
@@ -653,6 +708,7 @@ export default function LiveShop() {
   const reserveLeft = expiresAt ? Math.max(0, Math.round((expiresAt - tick) / 1000)) : null;
 
   // ------------------------------------------------ carrinho
+  /** Cria uma linha de carrinho a partir de um produto (ou variação) e da quantidade. */
   const makeLine = (p: LiveProduct, v: LiveVariant | null, qty: number): CartLine => ({
     product_id: v ? v.id : p.id, qty, code: p.code, name: p.name, label: v ? v.label : '',
     image_url: v?.image_url || p.image_url, price: v ? v.price : p.price, was: v ? v.was : p.was, stock: v ? v.stock : p.stock,
@@ -733,6 +789,7 @@ export default function LiveShop() {
     setTimeout(next, 0);
   }
 
+  /** Reserva a peça no servidor (só no modo "reservar no carrinho"); devolve false se não tiver estoque. */
   async function syncReserve(productId: number, qty: number): Promise<boolean> {
     if (openOrder) return true; // o próprio pedido aberto segura a peça
     if (meta?.settings.reserve_mode !== 'cart') return true;
@@ -747,6 +804,7 @@ export default function LiveShop() {
     }
   }
 
+  /** Adiciona peças ao carrinho conferindo o estoque. Com pedido aberto, manda o carrinho para o servidor; senão, reserva. */
   async function addLine(p: LiveProduct, v: LiveVariant | null, qty: number) {
     const id = v ? v.id : p.id;
     const stock = v ? v.stock : p.stock;
@@ -800,6 +858,7 @@ export default function LiveShop() {
     return true;
   }
 
+  /** Muda a quantidade de uma linha do carrinho (0 = remove), respeitando estoque e reserva. */
   async function changeQty(productId: number, qty: number) {
     const line = cart.find((l) => l.product_id === productId);
     if (!line) return;
@@ -815,6 +874,7 @@ export default function LiveShop() {
     setCart((prev) => (qty <= 0 ? prev.filter((l) => l.product_id !== productId) : prev.map((l) => (l.product_id === productId ? { ...l, qty } : l))));
   }
 
+  /** Clique em "carrinho" ou "Comprar" num produto: abre a escolha de variação, ou adiciona/compra direto. */
   function onAdd(p: LiveProduct, mode: 'cart' | 'buy') {
     if (p.variants.length > 0) {
       setModal({ type: 'variant', product: p, mode, variantId: null, qty: 1 });
@@ -831,6 +891,7 @@ export default function LiveShop() {
     }
   }
 
+  /** Confirma a variação escolhida na janela: adiciona ao carrinho ou vai direto para o pagamento ("Comprar agora"). */
   async function confirmVariant() {
     if (!modal || modal.type !== 'variant') return;
     const v = modal.product.variants.find((x) => x.id === modal.variantId);
@@ -850,6 +911,7 @@ export default function LiveShop() {
   }
 
   // ------------------------------------------------ identificação
+  /** Vai para "Finalizar pedido" (directLines = compra direta de um item, sem mexer no carrinho). Pede o celular se precisar. */
   function startCheckout(directLines: CartLine[] | null) {
     setDirect(directLines);
     // customerRef (e não o estado `customer`): esta função pode rodar logo depois do cadastro, a partir de uma ação guardada
@@ -860,11 +922,13 @@ export default function LiveShop() {
     setModal({ type: 'phone' });
   }
 
+  /** Troca para a tela de finalizar e sobe a página para o topo. */
   function goCheckout() {
     setScreen('checkout');
     window.scrollTo(0, 0);
   }
 
+  /** Procura a cliente pelo celular: se o cadastro estiver completo segue; senão abre o formulário de entrega. */
   async function submitPhone() {
     const phone = normalizeLocalPhone(phoneInput);
     if (phone.length < 10) { toast('Informe o celular com DDD'); return; }
@@ -892,6 +956,7 @@ export default function LiveShop() {
     }
   }
 
+  /** Com o CEP completo: começa a cotar o frete e preenche rua/bairro/cidade/UF pelo ViaCEP. */
   async function fillCep(cepValue: string) {
     const cep = onlyDigits(cepValue);
     if (cep.length !== 8) return;
@@ -909,6 +974,7 @@ export default function LiveShop() {
     } catch { /* o cliente digita manualmente */ }
   }
 
+  /** Valida e salva o cadastro de entrega da cliente no servidor (customer_save) e continua de onde parou. */
   async function submitSignup() {
     setFormError('');
     if (form.name.trim().length < 2) { setFormError('Digite seu nome completo.'); return; }
@@ -941,6 +1007,7 @@ export default function LiveShop() {
   }
 
   // ------------------------------------------------ cupom e frete
+  /** Valida o cupom digitado no servidor (coupon_check) e aplica se for válido. */
   async function applyCoupon() {
     const code = couponInput.trim().toUpperCase();
     if (!code) { setCouponMsg('Digite o código do cupom.'); return; }
@@ -967,6 +1034,7 @@ export default function LiveShop() {
 
   const cepForShipping = customer?.cep || '';
   const phoneForMerge = customer?.phone || '';
+  // No checkout: pergunta ao servidor se a cliente tem pedido pago recente (libera "Juntar com pedido anterior").
   useEffect(() => {
     setMergeOk(false);
     if (screen !== 'checkout' || !meta || !phoneForMerge) return;
@@ -976,6 +1044,7 @@ export default function LiveShop() {
       .catch(() => undefined);
     return () => { alive = false; };
   }, [screen, meta?.tenant.id, phoneForMerge, slug]);
+  // No checkout: cota o frete para o CEP da cliente e pré-seleciona a opção mais barata.
   useEffect(() => {
     if (screen !== 'checkout' || !meta || !cepForShipping || lines.length === 0) {
       // sem o que cotar (ex.: o carrinho esvaziou no meio da consulta): não deixa "Calculando frete…" preso
@@ -1027,17 +1096,23 @@ export default function LiveShop() {
   }, [screen, meta?.tenant.id, cepForShipping, JSON.stringify(cart.map((l) => [l.product_id, l.qty]))]);
 
   // ------------------------------------------------ pedido e pagamento
+  /**
+   * Toque em "Pagar com Pix / cartão / na retirada": cria o pedido no servidor (create_order) e abre o pagamento
+   * pela função create-payment (gateway da própria loja). Se o pagamento não abrir, desfaz o pedido (fora do pedido aberto).
+   */
   async function placeOrder(method: 'pix' | 'card' | 'pay_on_pickup' = pay) {
     if (!meta || !customer) return;
     if (method !== 'pay_on_pickup') setPay(method);
     setDonePickup(false);
     // o desconto Pix depende da forma escolhida agora (o estado `pay` só atualiza no próximo render)
     const pixOff = method === 'pix' ? pixDiscountPerOrder([subtotal], meta.payment.pix_discount_percent || 0)[0] : 0;
+    // Precisa de frete escolhido e CPF válido.
     if (!selectedShip) { toast('Escolha uma opção de frete'); return; }
     if (!validCpf(customer.cpf)) { setForm({ ...EMPTY_CUSTOMER, ...customer }); setFormError('Confirme seu CPF para continuar.'); setModal({ type: 'signup' }); return; }
     setBusy(true);
     const phone = normalizeLocalPhone(customer.phone);
     try {
+      // Cria (ou substitui) o pedido no servidor; se faltou estoque, corrige o carrinho e recarrega a vitrine.
       const prevOrder = openOrder ? null : readLS<number | null>(`live_order_${slug}`, null);
       const order: any = await liveApi('create_order', slug, {
         phone, session_id: sessionId, items: lines.map((l) => ({ product_id: l.product_id, qty: l.qty })),
@@ -1057,6 +1132,7 @@ export default function LiveShop() {
       }
       writeLS(`live_order_${slug}`, order.order_id);
 
+      // Abre o pagamento (create-payment) com cliente, endereço, frete e totais.
       const shippingData = {
         service_id: selectedShip.raw_id ?? selectedShip.id, service_name: selectedShip.name, company_name: selectedShip.company,
         provider: selectedShip.provider ?? null,
@@ -1091,6 +1167,7 @@ export default function LiveShop() {
       if (payErr) { await fail('Não foi possível iniciar o pagamento. Tente novamente.'); return; }
       if (data?.success === false && data?.error) { await fail(String(data.error)); return; }
 
+      // Resultado: pagar na retirada, link do gateway (sai da página) ou pedido grátis.
       if (data?.pay_on_pickup) {
         // Pedido confirmado sem link de pagamento: o pagamento é concluído na loja
         leavingRef.current = true;
@@ -1124,11 +1201,14 @@ export default function LiveShop() {
   }
 
   // ------------------------------------------------ vistas
+  // Cor da loja aplicada no CSS (--accent).
   const accent = meta?.tenant.primary_color && /^#[0-9a-f]{6}$/i.test(meta.tenant.primary_color) ? meta.tenant.primary_color : null;
   const rootStyle = accent ? ({ '--accent': accent, '--accent-soft': `color-mix(in srgb, ${accent} 12%, white)` } as React.CSSProperties) : undefined;
 
+  /** Percentual de desconto entre o preço atual e o "de". */
   const pct = (price: number, was: number | null) => (was ? Math.round((1 - price / was) * 100) : 0);
 
+  /** Tela da vitrine: cabeçalho, saudação, cupons/fretes/presentes, busca, roleta, kits, "mostrando agora", ofertas e lista. */
   const shopView = () => (
     <div className="panel" style={{ marginTop: 0, borderRadius: 0 }}>
       <div className="phead">
@@ -1156,6 +1236,7 @@ export default function LiveShop() {
         </div>
       </div>
 
+      {/* Saudação da cliente reconhecida + "Não sou eu" */}
       {customer && (
         <div className="bene ship" style={{ margin: '10px 16px 0', justifyContent: 'space-between' }}>
           <span>Olá, <b>{customer.name.split(' ')[0]}</b>! Já temos seus dados.</span>
@@ -1163,6 +1244,7 @@ export default function LiveShop() {
         </div>
       )}
 
+      {/* Cupom em destaque com botão Copiar e contagem */}
       {featured && (() => {
         const d = describeCoupon(featured);
         return (
@@ -1187,6 +1269,7 @@ export default function LiveShop() {
         );
       })()}
 
+      {/* Faixa de benefícios: frete grátis, frete fixo, cupons e presentes */}
       {meta && (meta.coupons.some((c) => c.code !== featured?.code) || meta.shipping_hints.length > 0 || meta.gifts.length > 0 || meta.affiliate?.free_ship_min != null) && (() => {
         const freeShip = meta.shipping_hints.filter((h) => h.free_min != null).slice(0, 1);
         const fixedShip = meta.shipping_hints.filter((h) => h.free_min == null && !h.pickup && h.price > 0).slice(0, 1);
@@ -1245,6 +1328,7 @@ export default function LiveShop() {
         );
       })()}
 
+      {/* Busca (aparece com mais de 12 peças) */}
       {total > 12 || query ? (
         <div style={{ padding: '4px 16px 8px' }}>
           <input
@@ -1254,6 +1338,7 @@ export default function LiveShop() {
         </div>
       ) : null}
 
+      {/* Trilha da roleta e cartões "Monte seu kit" */}
       {rouletteOn && roulette && <RouletteTrail cfg={roulette} base={spinBaseValue} spins={spins} />}
 
       {!query && kits.map((k) => (
@@ -1263,6 +1348,7 @@ export default function LiveShop() {
         </div>
       ))}
 
+      {/* "Mostrando agora na live" */}
       {!query && meta?.features?.mostrando_agora?.enabled && meta.showing?.item && (() => {
         const f = meta.showing.item;
         const off = pct(f.price, f.was);
@@ -1290,6 +1376,7 @@ export default function LiveShop() {
         );
       })()}
 
+      {/* Ofertas relâmpago com contagem */}
       {!query && flashes.map((flash) => {
         const flashLeft = Math.floor((Date.parse(flash.ends_at) - (tick + clockOffset.current)) / 1000);
         if (flashLeft <= 0) return null;
@@ -1326,6 +1413,7 @@ export default function LiveShop() {
         );
       })}
 
+      {/* Lista de produtos */}
       <div className="list">
         {products.map((p, i) => {
           const off = pct(p.price, p.was);
@@ -1369,6 +1457,7 @@ export default function LiveShop() {
                   </div>
                 </div>
               </div>
+              {/* Tamanhos e cores disponíveis do produto */}
               {(() => {
                 // Só as variações que o produto tem (com estoque): tamanho e/ou cor; sem nenhuma, não mostra nada.
                 const uniq = (xs: Array<string | null | undefined>) => Array.from(new Set(xs.map((x) => String(x || '').trim()).filter(Boolean)));
@@ -1393,12 +1482,14 @@ export default function LiveShop() {
         )}
       </div>
 
+      {/* Marcador da rolagem infinita (carrega mais peças ao aparecer) */}
       {hasMore && (
         <div ref={moreRef} className="center note" style={{ padding: '18px 16px' }}>Carregando mais peças…</div>
       )}
     </div>
   );
 
+  /** Linha de um item no carrinho/resumo (editable = mostra os botões − e +). */
   const lineRow = (l: CartLine, editable: boolean) => {
     const off = pct(l.price, l.was);
     return (
@@ -1426,6 +1517,7 @@ export default function LiveShop() {
     );
   };
 
+  /** Linha do presente ganho (R$ 0,00). */
   const giftRow = gift ? (
     <div className="gift-row">
       {gift.image_url
@@ -1438,6 +1530,7 @@ export default function LiveShop() {
     </div>
   ) : null;
 
+  /** Bloco do cupom: mostra o cupom aplicado ou o campo para digitar. */
   const couponBlock = () => {
     if (couponOff > 0 && effectiveCode) {
       return (
@@ -1459,6 +1552,7 @@ export default function LiveShop() {
     );
   };
 
+  /** Tela do carrinho: avisos (reserva, frete grátis, presente, kits, faixas), itens, cupom e rodapé com total. */
   const cartView = () => (
     <>
       <div className="hdr">
@@ -1477,6 +1571,7 @@ export default function LiveShop() {
         ) : (
           <div className="sec">
             <div className="store">{meta?.tenant.name}</div>
+            {/* Avisos de benefícios e do que falta para ganhar */}
             {reserveLeft !== null && reserveLeft > 0 && meta?.settings.reserve_mode === 'cart' && (
               <div className="bene gift" style={{ marginTop: 10 }}>⏱ Peças reservadas por {mmss(reserveLeft)}</div>
             )}
@@ -1505,6 +1600,7 @@ export default function LiveShop() {
           </div>
         )}
       </div>
+      {/* Rodapé: economia, total e "Finalizar compra" */}
       {cart.length > 0 && (
         <div className="foot"><div className="in">
           {(original - subtotal + couponOff + promoOff) > 0 && <div className="save">Você está economizando {brl(original - subtotal + couponOff + promoOff)}</div>}
@@ -1517,6 +1613,7 @@ export default function LiveShop() {
     </>
   );
 
+  /** Tela de finalizar pedido: monta as linhas do resumo e entrega tudo para o componente FinalizarPedido. */
   const checkoutView = () => {
     if (!customer) return null;
     const linhasResumo: LinhaResumo[] = [];
@@ -1559,10 +1656,12 @@ export default function LiveShop() {
     );
   };
 
+  /** Tela de pedido concluído (mensagem diferente para "pagar na retirada"). */
   const doneView = () => (
     <div className="center" style={{ padding: '0 16px' }}>
       <div className="ok-badge">✓</div>
       <h2 style={{ fontSize: 24 }}>Pedido confirmado!</h2>
+      {/* ATENÇÃO: no "pagar na retirada" aparece o selo "✓ Pago", mas o pagamento ainda vai ser feito na loja. */}
       {donePickup && (
         <div style={{ margin: '10px 0 0' }}>
           <span style={{ display: 'inline-block', padding: '4px 12px', borderRadius: 999, background: '#fef9c3', color: '#dc2626', border: '2px solid #eab308', fontWeight: 700 }}>✓ Pago</span>
@@ -1574,6 +1673,7 @@ export default function LiveShop() {
     </div>
   );
 
+  /** Campo de formulário simples (rótulo + caixa de texto). */
   const field = (id: string, label: string, value: string, onChange: (v: string) => void, extra: Record<string, unknown> = {}) => (
     <div className="field">
       <label htmlFor={id}>{label}</label>
@@ -1581,9 +1681,12 @@ export default function LiveShop() {
     </div>
   );
 
+  // ===== Seção: Janelas (variação, celular, cadastro, nota) =====
+  /** Desenha a janela aberta no momento (modal). Fechar a de celular/cadastro cancela a ação que estava esperando. */
   const sheets = () => {
     if (!modal) return null;
     const close = () => { if (modal.type === 'phone' || modal.type === 'signup') pendingAction.current = null; setModal(null); };
+    // Janela de variação: escolha por cor/tamanho (quando a variação tem) ou por lista de opções; depois a quantidade.
     if (modal.type === 'variant') {
       const p = modal.product;
       const vs = p.variants;
@@ -1606,6 +1709,7 @@ export default function LiveShop() {
       const headImg = v?.image_url || (selColor ? colorImg(selColor) : null) || p.image_url;
       const maxQty = Math.min(9, Math.max(1, v?.stock ?? 9));
 
+      /** Marca cor/tamanho e acha a variação correspondente (limpa o tamanho se não existir na nova cor). */
       const pick = (color: string | null, size: string | null) => {
         const c = needC ? color : null;
         let s2 = needS ? size : null;
@@ -1640,6 +1744,7 @@ export default function LiveShop() {
               <button className="x" onClick={close} aria-label="Fechar" type="button">×</button>
             </div>
 
+            {/* Botões de cor e tamanho, ou lista de opções */}
             {grouped ? (
               <>
                 {needC && (
@@ -1679,6 +1784,7 @@ export default function LiveShop() {
               </>
             )}
 
+            {/* Quantidade e botão de confirmar */}
             <div className="qrow" style={{ marginTop: 16 }}>
               <span>Quantidade</span>
               <div className="qty">
@@ -1694,6 +1800,7 @@ export default function LiveShop() {
         </>
       );
     }
+    // Janela "Qual é o seu celular?".
     if (modal.type === 'phone') {
       return (
         <>
@@ -1712,6 +1819,7 @@ export default function LiveShop() {
         </>
       );
     }
+    // Janela "Seus dados de entrega" (cadastro).
     if (modal.type === 'signup') {
       const set = (k: keyof LiveCustomer) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
       return (
@@ -1745,6 +1853,7 @@ export default function LiveShop() {
         </>
       );
     }
+    // Janela "Nota para a loja".
     return (
       <>
         <div className="scrim" onClick={close} />
@@ -1757,6 +1866,7 @@ export default function LiveShop() {
     );
   };
 
+  // ===== Seção: Tela final (escolhe a tela atual + janelas e pop-ups por cima) =====
   return (
     <div className="ls-root" style={rootStyle}>
       <div className="wrap" style={{ minHeight: '100vh', paddingBottom: cartCount > 0 && screen === 'shop' ? `calc(${barOn ? 136 : 110}px + env(safe-area-inset-bottom, 0px))` : undefined }}>
@@ -1769,6 +1879,7 @@ export default function LiveShop() {
           : screen === 'checkout' ? checkoutView()
           : doneView()}
       </div>
+      {/* Janelas e pop-ups: pré-cadastro, consulta de prêmio, roleta, prova social, kit, upsell, foto ampliada, barra do carrinho e aviso */}
       {sheets()}
       {meta?.features?.precadastro && !leadDone && !loading && !error && (
         <LeadGate

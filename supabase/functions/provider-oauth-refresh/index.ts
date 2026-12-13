@@ -1,18 +1,27 @@
 // Renovação diária do acesso conectado pelo botão (Mercado Pago ~180 dias, Melhor Envio 30 dias).
 // Renova com folga antes de vencer. Se o serviço recusar a renovação, marca "reconectar" e registra; não desliga
 // a integração (o token atual segue valendo até vencer) — a tela da integração pede para conectar de novo.
+// Quem chama: o agendamento diário (pg_cron). Tabelas: integration_mp, shipping_integrations (provider melhor_envio), audit_logs.
+// Só renova conexões feitas pelo botão (connected_via = oauth) com refresh_token e que vencem dentro da folga do serviço.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { meUserAgent, RENEW_BEFORE_MS, oauthApp, parseTokenResponse, tokenRequest, type OAuthProvider } from "../_shared/provider-oauth.ts";
 
+/** Lê uma variável de ambiente. */
 const env = (k: string) => Deno.env.get(k);
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
 
+/** Onde fica a conexão de cada serviço: tabela, coluna da data de vencimento e filtro extra. */
 const TABLES: Record<OAuthProvider, { table: string; expires: string; filter: (q: any) => any }> = {
   mercado_pago: { table: "integration_mp", expires: "token_expires_at", filter: (q) => q },
   melhor_envio: { table: "shipping_integrations", expires: "expires_at", filter: (q) => q.eq("provider", "melhor_envio") },
 };
 
+/**
+ * Renova os tokens de um serviço (até 200 conexões por rodada). Sucesso grava o token novo; falha registra o erro
+ * e marca "reconectar" quando o serviço diz que a autorização não vale mais. Devolve a contagem de renovadas/falhas.
+ */
 async function renew(supabase: any, provider: OAuthProvider) {
   const app = oauthApp(provider, env);
   const out = { provider, renewed: 0, failed: 0, skipped: !app };
@@ -53,6 +62,7 @@ async function renew(supabase: any, provider: OAuthProvider) {
   return out;
 }
 
+// ===== Seção: Entrada da função (agendada) =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {

@@ -1,3 +1,12 @@
+/**
+ * CouponsManager — cadastro de cupons de desconto da loja.
+ * Lista, cria, edita e exclui registros da tabela `coupons`, separados por canal:
+ *   channel="bazar" (pedidos/checkout comum) ou channel="live" (Loja da Live).
+ * Tipos de cupom: porcentagem, valor fixo ou progressivo (faixas por valor do pedido ou, na live, por quantidade).
+ * Opções extras: data de início/fim (fuso de Brasília), limite de uso, mínimo de valor ou de peças,
+ * valer em produto já em promoção e, só na live, aplicar automaticamente e texto da faixa na vitrine.
+ * Quem aplica o desconto de verdade é o servidor (regras de pedido); esta tela só grava a configuração.
+ */
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenantContext } from '@/contexts/TenantContext';
@@ -14,6 +23,7 @@ import { formatCurrency } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { formatBrasiliaDate } from '@/lib/date-utils';
 
+/** Um cupom como está na tabela `coupons`. */
 interface Coupon {
   id: number;
   code: string;
@@ -42,12 +52,19 @@ type Tier = {
   max_qty?: number | null;
 };
 
+// Base das faixas do progressivo: por valor (R$) ou por quantidade de produtos.
 type ProgressiveBasis = 'value' | 'quantity';
+// Faixas iniciais padrão ao criar um cupom progressivo.
 const DEFAULT_VALUE_TIER: Tier = { min_value: 0, max_value: 100, discount: 5 };
 const DEFAULT_QTY_TIER: Tier = { min_value: 0, max_value: null, min_qty: 2, max_qty: null, discount: 5 };
 
+// Condição mínima do cupom comum: nenhuma, valor mínimo ou quantidade mínima de peças.
 type MinConditionType = 'none' | 'amount' | 'quantity';
 
+/**
+ * Componente da tela de cupons. Recebe o canal ('bazar' padrão ou 'live').
+ * Usa a empresa atual (tenant) para filtrar e gravar os cupons.
+ */
 export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'live' } = {}) => {
   const { tenant } = useTenantContext();
   const tenantId = tenant?.id;
@@ -55,9 +72,11 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
   const [isAddingCoupon, setIsAddingCoupon] = useState(false);
   const [editingCoupon, setEditingCoupon] = useState<Coupon | null>(null);
   const [loading, setLoading] = useState(false);
+  // false quando o banco antigo não tem a coluna tenant_id em `coupons` (mostra aviso vermelho).
   const [hasTenantColumn, setHasTenantColumn] = useState(true);
   const { toast } = useToast();
 
+  // Estado do formulário (criar/editar). Datas ficam como "AAAA-MM-DD"; números de texto ficam como string.
   const [newCoupon, setNewCoupon] = useState({
     code: '',
     discount_type: 'percentage' as 'percentage' | 'fixed' | 'progressive',
@@ -76,12 +95,15 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     progressive_tiers: [DEFAULT_VALUE_TIER] as Tier[]
   });
 
+  // Carrega os cupons quando a empresa atual é conhecida.
   useEffect(() => {
     if (tenantId) {
       loadCoupons();
     }
   }, [tenantId]);
 
+  // ===== Seção: Carregar cupons =====
+  /** Busca os cupons do canal atual, do mais novo para o mais antigo. */
   const loadCoupons = async () => {
     if (!tenantId) return;
     
@@ -93,6 +115,8 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
         .eq('channel', channel)
         .order('created_at', { ascending: false });
 
+      // Se o erro fala de tenant_id, a coluna não existe: busca sem o filtro da empresa (modo legado).
+      // ATENÇÃO: nesse modo legado (supabaseTenant.raw) a busca não filtra por empresa e pode listar cupons de outras lojas.
       if (error) {
         if (error.message?.includes('tenant_id')) {
           setHasTenantColumn(false);
@@ -128,6 +152,8 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     }
   };
 
+  // ===== Seção: Salvar cupom (criar ou editar) =====
+  /** Valida o formulário e grava o cupom (update se estiver editando, insert se for novo). */
   const saveCoupon = async () => {
     if (!tenantId) {
       toast({
@@ -138,6 +164,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
       return;
     }
 
+    // Validações: código obrigatório; progressivo precisa de faixas válidas; os demais precisam de valor.
     if (!newCoupon.code) {
       toast({
         variant: "destructive",
@@ -156,6 +183,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
         });
         return;
       }
+      // Faixas por quantidade: início >= 1, fim >= início, desconto de 1% a 100% e sem sobreposição.
       if (newCoupon.progressive_basis === 'quantity') {
         const t = newCoupon.progressive_tiers;
         const bad = t.find((x) => !(Number(x.min_qty) >= 1) || (x.max_qty != null && Number(x.max_qty) < Number(x.min_qty)) || !(Number(x.discount) > 0 && Number(x.discount) <= 100));
@@ -200,6 +228,8 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
           ? parseInt(newCoupon.min_items_quantity, 10)
           : null;
 
+      // Monta o registro do banco. Código sempre em maiúsculas; no progressivo o valor fica 0 e vale progressive_tiers.
+      // auto_apply e description só existem para cupons da live.
       const couponData: any = {
         code: newCoupon.code.toUpperCase(),
         discount_type: newCoupon.discount_type,
@@ -256,6 +286,8 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     }
   };
 
+  // ===== Seção: Excluir, limpar e editar =====
+  /** Exclui o cupom pelo id (sem pedir confirmação) e recarrega a lista. */
   const deleteCoupon = async (id: number) => {
     try {
       const { error } = await supabaseTenant
@@ -280,6 +312,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     }
   };
 
+  /** Limpa o formulário e fecha a área de criação/edição. */
   const resetForm = () => {
     setNewCoupon({
       code: '',
@@ -302,6 +335,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     setEditingCoupon(null);
   };
 
+  /** Abre o formulário preenchido com os dados do cupom escolhido. */
   const startEditing = (coupon: Coupon) => {
     setEditingCoupon(coupon);
     // Extrai YYYY-MM-DD preservando o dia em Brasília (-03:00)
@@ -314,6 +348,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
       // a parte de data já é o dia correto em Brasília.
       return m[1];
     };
+    // Descobre qual condição mínima estava salva (valor ou quantidade).
     const minType: MinConditionType =
       coupon.min_purchase_amount != null && Number(coupon.min_purchase_amount) > 0
         ? 'amount'
@@ -340,12 +375,14 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     setIsAddingCoupon(true);
   };
 
+  // ===== Seção: Faixas do desconto progressivo =====
   // troca a base das faixas (valor <-> quantidade): recomeça com uma faixa padrão da nova base
   const changeBasis = (basis: ProgressiveBasis) => {
     if (basis === newCoupon.progressive_basis) return;
     setNewCoupon({ ...newCoupon, progressive_basis: basis, progressive_tiers: [basis === 'quantity' ? DEFAULT_QTY_TIER : DEFAULT_VALUE_TIER] });
   };
 
+  /** Adiciona uma nova faixa depois da última (por quantidade ou por valor). */
   const addTier = () => {
     const lastTier = newCoupon.progressive_tiers[newCoupon.progressive_tiers.length - 1];
     if (newCoupon.progressive_basis === 'quantity') {
@@ -359,6 +396,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
       });
       return;
     }
+    // Faixa por valor: a nova começa onde a última termina e vai até +R$ 100, com 5%.
     const newMinValue = lastTier.max_value || 0;
     setNewCoupon({
       ...newCoupon,
@@ -369,6 +407,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     });
   };
 
+  /** Remove a faixa (sempre deixa pelo menos uma). */
   const removeTier = (index: number) => {
     if (newCoupon.progressive_tiers.length > 1) {
       const newTiers = newCoupon.progressive_tiers.filter((_, i) => i !== index);
@@ -376,12 +415,14 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     }
   };
 
+  /** Muda um campo (início, fim ou desconto) de uma faixa. */
   const updateTier = (index: number, field: 'min_value' | 'max_value' | 'discount' | 'min_qty' | 'max_qty', value: number | null) => {
     const newTiers = [...newCoupon.progressive_tiers];
     newTiers[index] = { ...newTiers[index], [field]: value };
     setNewCoupon({ ...newCoupon, progressive_tiers: newTiers });
   };
 
+  // Sem empresa selecionada: só mostra o aviso.
   if (!tenantId) {
     return (
       <Card>
@@ -397,6 +438,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
     );
   }
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -409,6 +451,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Aviso: banco sem coluna tenant_id em coupons */}
         {!hasTenantColumn && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -418,6 +461,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
           </Alert>
         )}
 
+        {/* Formulário de criar/editar cupom */}
         {isAddingCoupon && (
           <Card className="p-4 border-2 border-dashed">
             <div className="grid grid-cols-2 gap-4">
@@ -541,6 +585,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
                 </>
               )}
 
+              {/* Limite de uso e chaves liga/desliga */}
               <div>
                 <Label htmlFor="usage_limit">Limite de Uso (opcional)</Label>
                 <Input
@@ -570,6 +615,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
                 <Label htmlFor="apply_to_promotional">Vale também em produtos já em promoção (Loja da Live)</Label>
               </div>
 
+              {/* Opções exclusivas da Loja da Live */}
               {channel === 'live' && (
                 <>
                   <div className="flex items-center space-x-2">
@@ -595,6 +641,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
               )}
             </div>
 
+            {/* Faixas do desconto progressivo */}
             {newCoupon.discount_type === 'progressive' && (
               <div className="mt-4 space-y-3">
                 <div className="flex items-center justify-between">
@@ -699,10 +746,12 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
               </div>
             )}
 
+            {/* Aviso: frete nunca é descontado */}
             <p className="text-xs text-muted-foreground mt-3">
               O desconto incide somente sobre o valor dos produtos. O frete nunca é descontado.
             </p>
 
+            {/* Botões cancelar e salvar */}
             <div className="flex justify-end space-x-2 mt-4">
               <Button variant="outline" onClick={resetForm}>
                 Cancelar
@@ -714,6 +763,7 @@ export const CouponsManager = ({ channel = 'bazar' }: { channel?: 'bazar' | 'liv
           </Card>
         )}
 
+        {/* Lista de cupons cadastrados */}
         <div className="space-y-2">
           {loading ? (
             <p>Carregando cupons...</p>

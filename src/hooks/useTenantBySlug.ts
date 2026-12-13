@@ -2,11 +2,14 @@
  * Hook para buscar tenant por slug
  * Usado no sistema de path-based routing
  * Ex: /loja-da-maria => busca tenant com slug "loja-da-maria"
+ * Quem usa: vitrine pública (pages/TenantStorefront.tsx) e página pública de push (pages/push/PushOptIn.tsx).
+ * Banco: view pública `tenants_public` (só lojas ativas). PGRST116 = nenhuma loja com esse slug.
  */
 
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 
+/** Dados públicos da loja (nome, logo, cores, contato, configurações). */
 export interface Tenant {
   id: string;
   name: string;
@@ -24,6 +27,7 @@ export interface Tenant {
   updated_at: string;
 }
 
+/** Busca a loja ativa pelo slug do link; devolve { tenant, loading, error }. */
 export function useTenantBySlug(slug: string | undefined) {
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [loading, setLoading] = useState(true);

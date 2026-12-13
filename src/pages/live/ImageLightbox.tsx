@@ -1,3 +1,8 @@
+/**
+ * Loja da Live — foto do produto em tela cheia com zoom (ImageLightbox).
+ * Usada pela vitrine (LiveShop.tsx), desenhada na raiz da loja, fora da janela de variações.
+ * As contas de zoom/arrasto ficam em src/lib/zoom-math.ts (funções puras).
+ */
 import { useEffect, useRef, useState } from 'react';
 import { clampPan, DOUBLE_TAP_ZOOM, pinchView, zoomAt, type Pt, type ZoomView } from '@/lib/zoom-math';
 
@@ -5,9 +10,12 @@ import { clampPan, DOUBLE_TAP_ZOOM, pinchView, zoomAt, type Pt, type ZoomView } 
 // fecha com X, Esc ou toque fora da foto. Não mexe em carrinho, variação nem checkout.
 type Props = { src: string; alt: string; onClose: () => void };
 
+/** Visão inicial: sem zoom (s = escala) e sem deslocamento (x, y). */
 const START: ZoomView = { s: 1, x: 0, y: 0 };
 
+/** Mostra a foto ampliada e trata os gestos (ponteiro, roda do mouse, duplo toque, teclado). */
 export default function ImageLightbox({ src, alt, onClose }: Props) {
+  // Referências da área da foto, da imagem e do botão X; view = zoom atual (viewRef = cópia para os eventos).
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -16,6 +24,7 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
   viewRef.current = view;
   const [gesturing, setGesturing] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ok' | 'error'>('loading');
+  // Controle dos gestos: dedos/ponteiros na tela, ponto de partida do gesto, se arrastou, e o último toque (duplo toque).
   const pointers = useRef(new Map<number, Pt>());
   const base = useRef<{ view: ZoomView; a: Pt; b?: Pt } | null>(null);
   const moved = useRef(false);
@@ -23,12 +32,15 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
   const lastTap = useRef<{ t: number; p: Pt } | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // true em aparelho de toque (muda o texto de ajuda embaixo da foto).
   const touchHint = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
 
+  /** Converte a posição na tela para coordenadas a partir do centro da área da foto. */
   const toLocal = (clientX: number, clientY: number): Pt => {
     const r = stageRef.current!.getBoundingClientRect();
     return { x: clientX - r.left - r.width / 2, y: clientY - r.top - r.height / 2 };
   };
+  /** Limita o deslocamento para a foto ampliada não sair da área visível. */
   const fit = (v: ZoomView) => {
     const st = stageRef.current;
     const im = imgRef.current;
@@ -80,6 +92,7 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Início do toque/clique: guarda o ponto (1 dedo = arrastar/toque; 2 dedos = pinça). */
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     stageRef.current?.setPointerCapture?.(e.pointerId);
@@ -97,6 +110,7 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
     setGesturing(true);
   };
 
+  /** Movimento: com 2 dedos faz a pinça; com 1 dedo arrasta a foto (só se estiver ampliada). */
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!pointers.current.has(e.pointerId) || !base.current) return;
     const p = toLocal(e.clientX, e.clientY);
@@ -113,6 +127,7 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
     }
   };
 
+  /** Fim do toque: troca a base do gesto se ainda há dedos, fecha ao tocar fora da foto e trata o duplo toque (amplia/volta). */
   const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!pointers.current.has(e.pointerId)) return;
     const p = toLocal(e.clientX, e.clientY);
@@ -137,6 +152,7 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
 
   return (
     <div className="lbx" role="dialog" aria-modal="true" aria-label={`Foto ampliada: ${alt}`}>
+      {/* Área da foto (recebe os gestos) */}
       <div
         ref={stageRef}
         className="lbx-stage"
@@ -162,6 +178,7 @@ export default function ImageLightbox({ src, alt, onClose }: Props) {
           }}
         />
       </div>
+      {/* Botão fechar e legenda com dica de uso */}
       <button ref={closeRef} className="lbx-x" onClick={onClose} aria-label="Fechar foto" type="button">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
       </button>

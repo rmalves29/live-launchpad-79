@@ -1,3 +1,15 @@
+/**
+ * AdminAfiliados — Painel do super admin para o Programa de Afiliados da PLATAFORMA Cartzy
+ * (pessoas que indicam novas lojas; não confundir com afiliadas de uma loja).
+ *
+ * Quem usa: rota "/admin/afiliados" do App.tsx (RequireAuth).
+ * O que faz: lista os afiliados (tabela "platform_affiliates") com ranking de cliques, leads,
+ * clientes, MRR e comissão (RPC "platform_affiliate_ranking"); aprova/bloqueia; ajusta % e meses
+ * de comissão de cada um; edita as configurações gerais (tabela "platform_affiliate_settings", linha id=1:
+ * WhatsApp da landing, % padrão, saque mínimo, preços dos planos e link de pagamento reserva);
+ * registra o pagamento PIX das comissões liberadas (upload do comprovante no bucket "affiliate-payouts"
+ * + RPC "platform_affiliate_register_payout"). A aba "Leads e reuniões" usa o AdminLeadsTab.
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, Check, Ban, Wallet, Save } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,9 +24,12 @@ import { toast } from 'sonner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AdminLeadsTab } from '@/components/affiliates/AdminLeadsTab';
 
+/** Formata um número como moeda brasileira (R$). */
 const brl = (v: number) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+/** Página de administração dos afiliados da plataforma. */
 export default function AdminAfiliados() {
+  // ===== Seção: Estado da página =====
   const { confirm, confirmDialogElement } = useConfirmDialog();
   const [affs, setAffs] = useState<any[]>([]);
   const [rank, setRank] = useState<Record<string, any>>({});
@@ -28,6 +43,8 @@ export default function AdminAfiliados() {
   const [paying, setPaying] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
+  // ===== Seção: Carregamento dos dados =====
+  /** Busca afiliados, ranking, comissões já liberadas (ainda não pagas) e configurações, tudo em paralelo. */
   const load = useCallback(async () => {
     setLoading(true);
     const [a, r, c, s] = await Promise.all([
@@ -44,12 +61,15 @@ export default function AdminAfiliados() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // ===== Seção: Ações do admin =====
+  /** Atualiza campos de um afiliado (status ou comissão), mostra a mensagem e recarrega a lista. */
   const update = async (id: string, patch: any, ok: string) => {
     const { error } = await supabase.from('platform_affiliates' as any).update(patch).eq('id', id);
     setMsg(error ? { ok: false, text: error.message } : { ok: true, text: ok });
     if (!error) load();
   };
 
+  /** Valida e salva % de comissão (0 a 100) e duração em meses (vazio = sem limite) de um afiliado. */
   const saveTerms = (a: any) => {
     const e = edit[a.id]; if (!e) return;
     const p = Number(e.p.replace(',', '.'));
@@ -59,6 +79,7 @@ export default function AdminAfiliados() {
     update(a.id, { commission_percent: p, commission_months: m }, `Comissão de ${a.nome} atualizada.`);
   };
 
+  /** Salva as configurações gerais do programa; limpa o WhatsApp para só números e usa 299/499 se o preço vier vazio. */
   const saveSettings = async () => {
     setSavingSettings(true);
     try {
@@ -84,14 +105,20 @@ export default function AdminAfiliados() {
     }
   };
 
+  /** Soma das comissões liberadas por afiliado (saldo a pagar). */
   const byAff = useMemo(() => {
     const m: Record<string, number> = {};
     released.forEach((c) => { m[c.affiliate_id] = (m[c.affiliate_id] || 0) + Number(c.valor_comissao); });
     return m;
   }, [released]);
 
+  /** Afiliados ordenados pela maior comissão total. */
   const ranking = useMemo(() => [...affs].sort((a, b) => Number(rank[b.id]?.comissao_total || 0) - Number(rank[a.id]?.comissao_total || 0)), [affs, rank]);
 
+  /**
+   * Registra o pagamento PIX ao afiliado: sobe o comprovante (se houver) e chama a RPC que
+   * marca as comissões liberadas como pagas e devolve o valor total pago.
+   */
   const registerPayout = async () => {
     if (!payFor) return;
     setPaying(true); setMsg(null);
@@ -110,18 +137,22 @@ export default function AdminAfiliados() {
     } catch (e: any) { setMsg({ ok: false, text: e.message || 'Erro ao registrar' }); } finally { setPaying(false); }
   };
 
+  // ===== Seção: Tela =====
+  // Saque mínimo (padrão R$ 50 se não configurado)
   if (loading) return <div className="p-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
   const min = Number(settings?.min_payout || 50);
 
   return (
     <div className="mx-auto max-w-[1600px] p-4 md:p-6 space-y-6">
       {confirmDialogElement}
+      {/* Título e links públicos do programa */}
       <div>
         <h1 className="text-2xl font-bold">Afiliados da plataforma</h1>
         <p className="text-sm text-muted-foreground">Link público: /i/CODIGO · cadastro: /afiliados/cadastro · landing: /indicacao</p>
       </div>
       {msg && <Alert variant={msg.ok ? 'default' : 'destructive'}><AlertDescription>{msg.text}</AlertDescription></Alert>}
 
+      {/* Abas: lista de afiliados | leads e reuniões */}
       <Tabs defaultValue="afiliados" className="space-y-6">
       <TabsList>
         <TabsTrigger value="afiliados">Afiliados</TabsTrigger>
@@ -130,6 +161,7 @@ export default function AdminAfiliados() {
       <TabsContent value="leads"><AdminLeadsTab affiliates={affs} /></TabsContent>
       <TabsContent value="afiliados" className="space-y-6">
 
+      {/* Configurações gerais do programa */}
       {settings && (
         <section className="rounded-xl border bg-card p-4 grid gap-3 md:grid-cols-5 items-end">
           <div className="md:col-span-2"><Label>WhatsApp da landing (com DDI)</Label><Input value={settings.affiliate_whatsapp || ''} placeholder="5511999999999" onChange={(e) => setSettings({ ...settings, affiliate_whatsapp: e.target.value })} /></div>
@@ -142,6 +174,7 @@ export default function AdminAfiliados() {
         </section>
       )}
 
+      {/* Tabela de afiliados com ranking, comissão editável e ações */}
       <section className="rounded-xl border bg-card overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-muted/50 text-left">
@@ -153,6 +186,7 @@ export default function AdminAfiliados() {
               const r = rank[a.id] || {};
               const e = edit[a.id] ?? { p: String(a.commission_percent), m: a.commission_months ? String(a.commission_months) : '' };
               const saldo = byAff[a.id] || 0;
+              // Uma linha da tabela por afiliado
               return (
                 <tr key={a.id} className="border-t align-top">
                   <td className="p-3"><div className="font-medium">{a.nome} <span className="text-muted-foreground">({a.codigo})</span></div><div className="text-muted-foreground">{a.email} · {a.telefone || '-'}</div><div className="text-muted-foreground">PIX: {a.pix_key || '—'}</div></td>
@@ -184,6 +218,7 @@ export default function AdminAfiliados() {
       </TabsContent>
       </Tabs>
 
+      {/* Janela de confirmação do pagamento PIX */}
       <Dialog open={!!payFor} onOpenChange={(o) => { if (!o) { setPayFor(null); setFile(null); } }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Registrar pagamento PIX</DialogTitle></DialogHeader>

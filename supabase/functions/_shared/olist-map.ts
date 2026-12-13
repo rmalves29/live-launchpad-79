@@ -1,6 +1,11 @@
 // Olist ERP (Tiny, API v3): regras puras do envio de pedido e de produto (sem rede), para testar e reaproveitar.
+//
+// Quem usa: Edge Functions olist-orders, olist-products, erp-stock-reconcile e os módulos
+//   _shared/olist-catalog-sync.ts e _shared/olist-push.ts. Não acessa banco nem rede: só monta e compara dados.
 // deno-lint-ignore-file no-explicit-any
 
+// ===== Seção: Ajudantes de texto e número =====
+// Texto limpo; nome normalizado (minúsculas, sem acento, espaços simples) para comparar; arredonda em 2 casas.
 const clean = (v: unknown) => String(v ?? "").trim();
 export const normName = (v: unknown) => clean(v).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ");
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -29,7 +34,9 @@ export function freightKey(provider: unknown, freightName: unknown): string {
   return `${clean(provider) || "loja"}|${normName(serviceName(freightName))}`;
 }
 
+/** Ligação gravada no painel: chave do frete do Cartzy -> forma de envio/frete do Tiny. */
 export type ShipLink = { key: string; forma_envio_id: number; forma_frete_id?: number | null; label?: string };
+/** Forma de envio do Tiny com suas formas de frete (como vem da API). */
 export type TinyForma = { id: number; nome: string; formasFrete: Array<{ id: number; nome: string; codigo?: string | null; codigoExterno?: string | null }> };
 
 /** Limpa a lista de ligações gravada no painel (até 100). */
@@ -56,19 +63,23 @@ export function pickTransportador(
   formas: TinyForma[],
   fallback?: { forma_envio_id: number; forma_frete_id?: number | null } | null,
 ): { formaEnvio: { id: number }; formaFrete?: { id: number }; fretePorConta: "R"; via: "ligacao" | "nome" | "padrao" } | null {
+  // Lê o nome e o valor do frete gravados na observação do pedido; sem frete, não manda transportador
   const fr = parseFreightNote(order.observation);
   if (!fr.nome) return null;
   const key = freightKey(order.shipping_provider, fr.nome);
+  // 1º) ligação feita no painel
   const link = map.find((l) => l.key === key);
   const build = (envio: number, frete: number | null | undefined, via: "ligacao" | "nome" | "padrao") =>
     ({ formaEnvio: { id: envio }, ...(frete ? { formaFrete: { id: frete } } : {}), fretePorConta: "R" as const, via });
   if (link) return build(link.forma_envio_id, link.forma_frete_id, "ligacao");
+  // 2º) forma de frete do Tiny com o mesmo nome do serviço ou com o código externo igual ao id do serviço
   const svc = normName(serviceName(fr.nome));
   const sid = clean(order.shipping_service_id);
   for (const f of formas) {
     const hit = (f.formasFrete || []).find((x) => (svc && normName(x.nome) === svc) || (sid && clean(x.codigoExterno) === sid));
     if (hit) return build(f.id, hit.id, "nome");
   }
+  // 3º) forma padrão do painel; senão, nenhuma
   if (fallback && fallback.forma_envio_id > 0) return build(fallback.forma_envio_id, fallback.forma_frete_id, "padrao");
   return null;
 }
@@ -80,10 +91,12 @@ export function pickCorreiosPacSedex(
   freightName: unknown,
   formas: TinyForma[],
 ): { formaEnvio: { id: number }; formaFrete: { id: number }; fretePorConta: "R"; via: "pac_sedex"; servico: "PAC" | "SEDEX" } | null {
+  // Retirada na loja não tem transportadora; "sedex" no nome escolhe SEDEX, o resto vai como PAC
   const nome = normName(clean(freightName));
   if (!nome || /retirad|retirar|pickup|buscar na loja/.test(nome)) return null;
   const servico: "PAC" | "SEDEX" = /sedex/.test(nome) ? "SEDEX" : "PAC";
   const want = normName(servico);
+  // Procura primeiro nas formas cujo nome tem "correio"; aceita nome igual ou que contenha PAC/SEDEX (sem Sedex 10/12/Hoje)
   const ordered = [...formas].sort((a, b) => Number(/correio/.test(normName(b.nome))) - Number(/correio/.test(normName(a.nome))));
   for (const f of ordered) {
     const hit = (f.formasFrete || []).find((x) => normName(x.nome) === want)
@@ -94,8 +107,10 @@ export function pickCorreiosPacSedex(
 }
 
 // ------------------------------ pagamento ------------------------------
+/** Mapa meio de pagamento do Cartzy -> id da forma de recebimento no Tiny. */
 export type PayMap = Partial<Record<"pix" | "credit_card" | "debit_card" | "boleto" | "other", number>>;
 
+/** Limpa o mapa de formas de recebimento gravado no painel (só ids positivos). */
 export function cleanPayMap(raw: any): PayMap {
   const out: PayMap = {};
   for (const k of ["pix", "credit_card", "debit_card", "boleto", "other"] as const) {

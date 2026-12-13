@@ -1,8 +1,10 @@
 // Foto de produto vinda do Bling.
 // O Bling devolve as fotos em dois grupos: `externas` (link público fixo) e `internas` (foto enviada para o Bling,
 // com link assinado do S3 que EXPIRA em ~7 dias). Foto interna é baixada e guardada no Storage do Cartzy.
+// Quem usa: bling-import-products. Bucket do Storage: product-images (pasta bling/ID-da-loja/).
 // deno-lint-ignore-file no-explicit-any
 
+// Bucket onde as fotos internas do Bling são guardadas.
 const BUCKET = "product-images";
 
 /** Primeira foto do produto: link externo se existir, senão o interno. */
@@ -22,6 +24,7 @@ export async function resolveBlingImage(supabase: any, tenantId: string, blingId
   if (!pick) return null;
   if (!pick.internal) return pick.link;
 
+  // Baixa a foto interna (até 10s), descobre a extensão pelo tipo e salva no Storage (substitui se já existir).
   try {
     const res = await fetch(pick.link, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) return null;

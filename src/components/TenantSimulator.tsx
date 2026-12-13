@@ -1,3 +1,9 @@
+/**
+ * TenantSimulator — cartão "Simulador de Tenant" das Configurações.
+ * Quem usa: src/pages/config/Index.tsx.
+ * Banco: lê as lojas ativas da tabela `tenants` (id, nome, slug).
+ * Deixa escolher uma loja, mostra nome/slug/status e abre a vitrine dela numa nova aba.
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -7,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { supabase } from '@/integrations/supabase/client';
 import { ExternalLink, Building2 } from 'lucide-react';
 
+/** Dados mínimos de uma loja para o seletor. */
 interface Tenant {
   id: string;
   name: string;
@@ -14,6 +21,7 @@ interface Tenant {
   is_active: boolean;
 }
 
+/** Componente do cartão; não recebe props. */
 export function TenantSimulator() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState<string>('');
@@ -23,6 +31,7 @@ export function TenantSimulator() {
     loadTenants();
   }, []);
 
+  /** Busca as lojas ativas no banco, ordenadas por nome. */
   const loadTenants = async () => {
     try {
       const { data, error } = await supabase
@@ -42,8 +51,10 @@ export function TenantSimulator() {
 
   const selectedTenant = tenants.find(t => t.id === selectedTenantId);
 
+  /** Abre a vitrine da loja escolhida numa nova aba. */
   const openStorefront = () => {
     if (selectedTenant) {
+      // ATENÇÃO: abre "/<slug>", mas a vitrine fica em "/t/<slug>" (src/App.tsx); esse endereço cai na página "não encontrada".
       const url = `${window.location.origin}/${selectedTenant.slug}`;
       window.open(url, '_blank');
     }
@@ -61,6 +72,7 @@ export function TenantSimulator() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Seletor da loja */}
         <div className="space-y-2">
           <Label>Selecionar Tenant</Label>
           <Select value={selectedTenantId} onValueChange={setSelectedTenantId}>
@@ -77,6 +89,7 @@ export function TenantSimulator() {
           </Select>
         </div>
 
+        {/* Detalhes da loja escolhida */}
         {selectedTenant && (
           <div className="space-y-3 p-4 bg-muted rounded-lg">
             <div className="flex items-center justify-between">
@@ -102,6 +115,7 @@ export function TenantSimulator() {
           </div>
         )}
 
+        {/* Botão que abre a vitrine */}
         <Button 
           onClick={openStorefront} 
           disabled={!selectedTenant}

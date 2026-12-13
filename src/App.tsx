@@ -1,3 +1,13 @@
+/**
+ * App.tsx — raiz do painel Cartzy (React).
+ * Monta os provedores globais (React Query, login, empresa/tenant, OBS, tooltips, avisos) e TODAS as rotas
+ * (endereços) do sistema. Cada rota diz qual tela abre e qual porteiro protege:
+ *   - RequireTenantAuth: precisa estar logado na empresa (lojista).
+ *   - RequireAuth: precisa estar logado (qualquer conta).
+ *   - FeatureGate: só abre se o item do menu estiver ligado para a empresa.
+ *   - SuperAdminOnly / RafaelOnly: telas internas de administração da plataforma.
+ * As telas são carregadas sob demanda (lazy) para o site abrir mais rápido.
+ */
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -18,6 +28,8 @@ import { TenantProvider } from "@/contexts/TenantContext";
 import { ObsProvider } from "@/contexts/ObsContext";
 import { TenantLoader } from "@/components/TenantLoader";
 import { useTenantContext } from "@/contexts/TenantContext";
+// ===== Seção: Balão de suporte no WhatsApp =====
+// Carregado sob demanda; se o import falhar, não mostra nada (não derruba a tela).
 const WhatsAppSupportButton = lazy(() =>
   import("@/components/WhatsAppSupportButton")
     .then((m) => ({ default: m?.WhatsAppSupportButton ?? (() => null) }))
@@ -32,6 +44,7 @@ const SupportButtonGate = () => {
   return <Suspense fallback={null}><WhatsAppSupportButton /></Suspense>;
 };
 
+// ===== Seção: Telas carregadas sob demanda (lazy) =====
 const ResetPassword = lazy(() => import("./pages/ResetPassword"));
 
 // Callbacks
@@ -106,6 +119,8 @@ const ContratacaoObrigado = lazy(() => import("./pages/contratacao/Obrigado"));
 const ContratacaoPagamento = lazy(() => import("./pages/contratacao/Pagamento"));
 const AdminAfiliados = lazy(() => import("./pages/admin/Afiliados"));
 
+// ===== Seção: Configuração do React Query (cache das consultas) =====
+// Não recarrega ao voltar para a aba nem ao reconectar; dados ficam "frescos" por 5 minutos.
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -116,9 +131,15 @@ const queryClient = new QueryClient({
   },
 });
 
+// ===== Seção: Conteúdo do app (rotas + regras de acesso) =====
+/**
+ * AppContent — decide se a tela aparece dentro do layout com menu (AppShell) e define todas as rotas.
+ * Páginas públicas (loja /t/..., landing, checkout, afiliados, contratação) aparecem sem o menu.
+ */
 const AppContent = () => {
   const location = useLocation();
   const { tenant, isMainSite } = useTenantContext();
+  // showShell = true quando a página deve aparecer com menu lateral (painel interno).
   const showShell = location.pathname !== '/mp/callback' && location.pathname !== '/auth' && location.pathname !== '/landing' && location.pathname !== '/renovar-assinatura' && location.pathname !== '/politica-de-privacidade' && location.pathname !== '/termos-de-uso' && location.pathname !== '/design-preview' && !location.pathname.startsWith('/t/') && !location.pathname.startsWith('/fluxo/') && location.pathname !== '/fluxo-envio' && !location.pathname.startsWith('/fluxo-envio/app') && location.pathname !== '/fluxo-envio/pagamento' && !location.pathname.startsWith('/i/') && location.pathname !== '/indicacao' && location.pathname !== '/agenda' && location.pathname !== '/afiliados/cadastro' && location.pathname !== '/afiliado' && !location.pathname.startsWith('/contratacao/');
   
   // Atualiza o título da aba do navegador baseado na página atual
@@ -128,6 +149,7 @@ const AppContent = () => {
   // Se estamos em um subdomínio de tenant, usar autenticação específica
   const TenantAuthComponent = tenant ? TenantAuth : Auth;
 
+  // ATENÇÃO: SuperAdminOnly e RafaelOnly são criados dentro do AppContent; a cada nova renderização viram componentes novos e a tela protegida é remontada (perde estado).
   // Componente para restringir acesso apenas a super_admin
   const SuperAdminOnly = ({ children }: { children: ReactNode }) => {
     const { profile, isLoading } = useAuth();
@@ -168,6 +190,7 @@ const AppContent = () => {
     return <>{children}</>;
   };
 
+  // ===== Seção: Tabela de rotas =====
   const routes = (
     <Suspense fallback={<div className="flex items-center justify-center h-screen">Carregando...</div>}>
     <Routes>
@@ -183,6 +206,7 @@ const AppContent = () => {
       <Route path="/contratacao/obrigado" element={<ContratacaoObrigado />} />
       <Route path="/contratacao/pagamento" element={<RequireAuth><ContratacaoPagamento /></RequireAuth>} />
 
+        {/* Painel interno da loja e login */}
         
         {/* Rota principal - Index ou TenantAuth dependendo do contexto */}
         <Route path="/" element={
@@ -196,6 +220,7 @@ const AppContent = () => {
         } />
         
         {/* Auth genérico para site principal */}
+        {/* Login (do site principal ou da loja, conforme o subdomínio) e troca de senha */}
         <Route path="/auth" element={<TenantAuthComponent />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         
@@ -209,6 +234,7 @@ const AppContent = () => {
         {/* Rotas protegidas */}
         {/* Checkout antigo removido em 21/11/2026: links salvos vão para o início */}
         <Route path="/checkout" element={<Navigate to="/" replace />} />
+        {/* Telas de vendas: pedido manual, live Instagram/TikTok, Instagram, pedidos e sorteios */}
         <Route path="/pedidos-manual" element={
           <RequireTenantAuth><FeatureGate feature="pedido_manual"><PedidosManual /></FeatureGate></RequireTenantAuth>
         } />
@@ -251,6 +277,7 @@ const AppContent = () => {
           </RequireAuth>
         } />
         
+        {/* Cadastros e relatórios da loja */}
         <Route path="/produtos" element={
           <RequireTenantAuth><FeatureGate feature="produtos"><Produtos /></FeatureGate></RequireTenantAuth>
         } />
@@ -284,6 +311,7 @@ const AppContent = () => {
         <Route path="/fluxo-envio/painel" element={
           <RequireTenantAuth><FeatureGate feature="fluxo_envio"><FluxoEnvio /></FeatureGate></RequireTenantAuth>
         } />
+        {/* Notificações push para clientes */}
         <Route path="/comunicacao/push" element={
           <RequireTenantAuth><FeatureGate feature="push"><PushPage /></FeatureGate></RequireTenantAuth>
         } />
@@ -352,6 +380,7 @@ const AppContent = () => {
         } />
 
         {/* Painel de erros do Sentry - apenas rafael@maniadmulher.com */}
+        {/* Telas de administração da plataforma (super admin) */}
         <Route path="/admin/erros" element={
           <RequireAuth>
             <RafaelOnly>
@@ -359,6 +388,7 @@ const AppContent = () => {
             </RafaelOnly>
           </RequireAuth>
         } />
+        {/* Gestão de afiliados da plataforma */}
         <Route path="/admin/afiliados" element={
           <RequireAuth>
             <SuperAdminOnly>
@@ -415,11 +445,13 @@ const AppContent = () => {
             </SuperAdminOnly>
           </RequireAuth>
         } />
+        {/* Central de ajuda / tutoriais da loja */}
         <Route path="/ajuda" element={
           <RequireAuth>
             <FeatureGate feature="tutoriais"><Ajuda /></FeatureGate>
           </RequireAuth>
         } />
+        {/* Prévia de componentes de design (uso interno) */}
         <Route path="/design-preview" element={
           <RequireAuth><DesignPreview /></RequireAuth>
         } />
@@ -434,6 +466,7 @@ const AppContent = () => {
         {/* Cadastro público Instagram */}
         <Route path="/t/:slug/cadastro-instagram" element={<CadastroInstagram />} />
         <Route path="/t/:slug/cadastro-tiktok" element={<CadastroTikTok />} />
+        {/* Loja da Live (vitrine da live) e link de afiliada */}
         <Route path="/t/:slug/live" element={<LiveShop />} />
         <Route path="/t/:slug/live/a/:ref" element={<LiveShop />} />
         <Route path="/t/:slug/afiliada/:token" element={<AffiliatePortal />} />
@@ -446,19 +479,24 @@ const AppContent = () => {
         <Route path="/t/:slug/checkout" element={<PublicCheckout />} />
         <Route path="/t/:slug/*" element={<TenantStorefront />} />
         
+        {/* Qualquer outro endereço: página "não encontrada" */}
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>
   );
 
+  // ===== Seção: Bloqueio do afiliado da plataforma =====
   // Afiliado da plataforma não acessa nada de empresa: fica só no painel dele e nas páginas públicas
   const affiliateAllowed = ['/afiliado', '/indicacao', '/afiliados/cadastro', '/auth', '/reset-password'].includes(location.pathname) || location.pathname.startsWith('/i/');
   if (authProfile?.role === 'affiliate' && !affiliateAllowed) return <Navigate to="/afiliado" replace />;
 
+  // Com menu (AppShell) ou tela cheia, conforme showShell.
   return showShell ? <AppShell>{routes}</AppShell> : routes;
 };
 
 
+// ===== Seção: Raiz do app — provedores globais =====
+/** Ordem importa: login (AuthProvider) -> empresa (TenantProvider/TenantLoader) -> OBS -> rotas. */
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <AuthProvider>

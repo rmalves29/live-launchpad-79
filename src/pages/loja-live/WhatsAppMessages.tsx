@@ -1,3 +1,9 @@
+/**
+ * Aba "WhatsApp" da tela Loja da Live (./Index.tsx): escolhe quais mensagens o cliente recebe nos pedidos
+ * da Loja da Live (pedido criado, pagamento confirmado, código de rastreio) e personaliza o texto de cada uma.
+ * Banco: tabela `live_shop_whatsapp` (uma linha por empresa + tipo de mensagem). Quem lê na hora de enviar
+ * é supabase/functions/_shared/live-whatsapp.ts. Texto vazio = usa o modelo padrão da loja (Templates).
+ */
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -9,8 +15,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/hooks/use-toast';
 import { MessageCircle } from 'lucide-react';
 
+/** Tipos de mensagem configuráveis. */
 type MsgType = 'ITEM_ADDED' | 'PAID_ORDER' | 'TRACKING';
 
+/** Descrição de cada tipo: título, quando é enviada, variáveis aceitas e o texto de exemplo (padrão). */
 const TYPES: Array<{ type: MsgType; title: string; when: string; vars: string[]; example: string }> = [
   {
     type: 'ITEM_ADDED',
@@ -35,9 +43,11 @@ const TYPES: Array<{ type: MsgType; title: string; when: string; vars: string[];
   },
 ];
 
+/** Configuração de um tipo: se envia e o texto personalizado ('' = modelo padrão). */
 type Row = { is_active: boolean; content: string };
 const DEFAULT_ROW: Row = { is_active: true, content: '' };
 
+/** Tela das mensagens de WhatsApp da Loja da Live. `saved` = o que está no banco; `draft` = o que está sendo editado. */
 export default function WhatsAppMessages() {
   const { tenant } = useTenant();
   const [saved, setSaved] = useState<Record<MsgType, Row>>({ ITEM_ADDED: DEFAULT_ROW, PAID_ORDER: DEFAULT_ROW, TRACKING: DEFAULT_ROW });
@@ -45,6 +55,7 @@ export default function WhatsAppMessages() {
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  /** Carrega as mensagens salvas da empresa (tipo sem linha no banco fica ativo e com o modelo padrão). */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     const { data } = await supabase.from('live_shop_whatsapp' as any).select('message_type, is_active, content').eq('tenant_id', tenant.id);
@@ -61,6 +72,7 @@ export default function WhatsAppMessages() {
 
   const dirty = JSON.stringify(saved) !== JSON.stringify(draft);
 
+  /** Grava os 3 tipos de uma vez (upsert por empresa + tipo); texto vazio vai como null. */
   async function save() {
     if (!tenant?.id) return;
     setSaving(true);
@@ -81,10 +93,12 @@ export default function WhatsAppMessages() {
     toast({ title: 'Mensagens de WhatsApp salvas' });
   }
 
+  /** Atualiza um campo do rascunho de um tipo de mensagem. */
   const set = (t: MsgType, patch: Partial<Row>) => setDraft((d) => ({ ...d, [t]: { ...d[t], ...patch } }));
 
   return (
     <div className="space-y-4">
+      {/* Card de explicação */}
       <Card className="p-4">
         <div className="flex items-start gap-3">
           <div className="rounded-lg bg-emerald-100 p-2"><MessageCircle className="h-5 w-5 text-emerald-700" /></div>
@@ -99,6 +113,7 @@ export default function WhatsAppMessages() {
         </div>
       </Card>
 
+      {/* Um card por tipo de mensagem: interruptor, texto e botões de variáveis */}
       {TYPES.map((t) => {
         const row = draft[t.type];
         return (
@@ -144,6 +159,7 @@ export default function WhatsAppMessages() {
         );
       })}
 
+      {/* Barra fixa com Descartar / Salvar mensagens */}
       <div className="sticky bottom-0 -mx-1 flex items-center justify-end gap-2 border-t bg-background/95 px-1 py-3 backdrop-blur">
         {dirty && <span className="text-xs text-amber-700 mr-auto">Alterações não salvas</span>}
         <Button variant="outline" disabled={!dirty || saving} onClick={() => setDraft(saved)}>Descartar</Button>

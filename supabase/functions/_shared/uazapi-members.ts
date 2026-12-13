@@ -1,6 +1,12 @@
+// uazapi-members.ts — Lê a lista de participantes de um grupo de WhatsApp pela UAZAPI, com nova tentativa e plano B.
+// Quem usa: Edge Functions fe-export-contacts e sorteio-grupos (que tem uma cópia própria deste arquivo).
+// Regra importante: se a UAZAPI não devolver participantes, é ERRO (nunca tratar como "grupo vazio").
+
+/** Objeto JSON genérico, e ajudante que só devolve o valor se ele for um objeto (não lista). */
 type JsonObject = Record<string, unknown>;
 const object = (v: unknown): JsonObject | undefined => v && typeof v === "object" && !Array.isArray(v) ? v as JsonObject : undefined;
 
+/** Procura a lista de participantes na resposta (na raiz ou em group/Group/data). Sem lista, devolve undefined. */
 export function extractParticipants(value: unknown): unknown[] | undefined {
   const root = object(value);
   if (!root) return undefined;
@@ -13,10 +19,15 @@ export function extractParticipants(value: unknown): unknown[] | undefined {
   return undefined;
 }
 
+/**
+ * Cria a função que busca os participantes de um grupo pelo id (jid), usando a URL e o token da instância.
+ * Tenta as informações do grupo 2 vezes (a 2ª forçando atualização); se falhar, procura na lista de grupos.
+ */
 export function createUazapiMembers(cfg: { uazapi_url: string; uazapi_token: string }, fetcher: typeof fetch = fetch) {
   const base = cfg.uazapi_url.replace(/\/+$/, "");
   const headers = { "Content-Type": "application/json", token: cfg.uazapi_token };
   let listing: Promise<unknown[]> | undefined;
+  // Faz a chamada com limite de 15 s; em erro, registra a resposta escondendo o token
   const request = async (path: string, init: RequestInit) => {
     const response = await fetcher(`${base}${path}`, { ...init, headers, signal: AbortSignal.timeout(15000) });
     const text = await response.text();
@@ -27,6 +38,7 @@ export function createUazapiMembers(cfg: { uazapi_url: string; uazapi_token: str
     }
     return JSON.parse(text);
   };
+  // Lista de grupos (buscada uma vez só e reaproveitada)
   const list = () => listing ??= request("/group/list", { method: "GET" }).then((d) => {
     const groups = Array.isArray(d) ? d : d.groups ?? d.data;
     if (!Array.isArray(groups)) throw new Error("uazapi: lista de grupos indisponível");
@@ -45,6 +57,7 @@ export function createUazapiMembers(cfg: { uazapi_url: string; uazapi_token: str
         throw new Error("uazapi: resposta sem participantes");
       } catch (error) { lastError = error; }
     }
+    // Plano B: procura o grupo na lista de grupos e usa os participantes que vierem nela
     try {
       const groups = await list();
       const group = groups.find((value) => {

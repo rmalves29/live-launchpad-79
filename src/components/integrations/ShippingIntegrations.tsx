@@ -1,3 +1,11 @@
+/**
+ * Integração de frete Melhor Envio (tela de Integrações da loja).
+ * - Mostra/edita o token do Melhor Envio, CEP de origem, client id/secret e modo Sandbox.
+ * - Também tem o botão "Conectar" por OAuth (ProviderOAuthConnect) e a lista de serviços de frete que a loja oferece.
+ * - Banco: tabela `shipping_integrations` (provider = 'melhor_envio'), colunas access_token, from_cep, enabled_services etc.
+ * - API externa: ViaCEP (só para validar o CEP de origem no navegador).
+ * Usado pela página de Integrações, recebendo o tenantId da loja.
+ */
 import ProviderOAuthConnect from '@/components/integrations/ProviderOAuthConnect';
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -12,6 +20,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Loader2, CheckCircle2, AlertCircle, Package, Truck } from 'lucide-react';
 import ShippingServiceSelector from '@/components/integrations/ShippingServiceSelector';
 
+/** Serviços de entrega do Melhor Envio que a loja pode ligar/desligar (a `key` é o nome do serviço salvo em enabled_services). */
 const MELHOR_ENVIO_SERVICES = [
   { key: 'PAC', name: 'PAC', description: 'Correios – econômico' },
   { key: 'SEDEX', name: 'SEDEX', description: 'Correios – rápido' },
@@ -30,10 +39,12 @@ const MELHOR_ENVIO_SERVICES = [
   { key: 'Loggi Ponto', name: 'Loggi Ponto', description: 'Loggi – Ponto' },
 ];
 
+/** Propriedades do componente: id da loja (tenant). */
 interface ShippingIntegrationsProps {
   tenantId: string;
 }
 
+/** Linha da tabela `shipping_integrations` como esta tela lê. */
 interface IntegrationData {
   id: string;
   tenant_id: string | null;
@@ -50,7 +61,9 @@ interface IntegrationData {
   updated_at: string | null;
 }
 
+/** Componente principal: card de configuração do Melhor Envio da loja. */
 export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsProps) {
+  // ===== Seção: Estado da tela =====
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [formData, setFormData] = useState({
@@ -64,6 +77,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
   const [enabledServices, setEnabledServices] = useState<Record<string, boolean>>({});
   const [savingServices, setSavingServices] = useState(false);
 
+  // ===== Seção: Serviços de frete habilitados =====
   // Load enabled services
   useEffect(() => {
     if (!tenantId) return;
@@ -87,6 +101,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
       });
   }, [tenantId]);
 
+  /** Salva no banco quais serviços de frete estão ligados (enabled_services em JSON). */
   const saveEnabledServices = async () => {
     setSavingServices(true);
     try {
@@ -104,6 +119,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
     }
   };
 
+  // ===== Seção: Leitura e salvamento da integração =====
   // Buscar integração existente na tabela shipping_integrations
   const { data: integration, isLoading } = useQuery({
     queryKey: ['shipping-integration', tenantId],
@@ -166,6 +182,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
   // Salvar integração
   const saveMutation = useMutation({
     mutationFn: async () => {
+      // Monta a linha a salvar; sempre deixa a integração ativa ao salvar
       const dataToSave = {
         tenant_id: tenantId,
         provider: 'melhor_envio',
@@ -182,6 +199,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
           : {}),
       };
 
+      // Já existe: atualiza; senão cria a linha nova
       if (integration) {
         const { error } = await supabase
           .from('shipping_integrations')
@@ -271,6 +289,8 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
     },
   });
 
+  // ===== Seção: Tela =====
+  // Enquanto carrega, mostra só o spinner
   if (isLoading) {
     return (
       <Card>
@@ -294,6 +314,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               Configure as credenciais do Melhor Envio para calcular fretes e gerar etiquetas
             </CardDescription>
           </div>
+          {/* Chave liga/desliga da integração (só quando já existe e não está editando) */}
           {integration && !isEditing && (
             <div className="flex items-center gap-2">
               <span className="text-sm text-muted-foreground">
@@ -315,7 +336,9 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Botão de conectar por OAuth (login no Melhor Envio) */}
         <ProviderOAuthConnect tenantId={tenantId} provider="melhor_envio" onChanged={() => queryClient.invalidateQueries({ queryKey: ['shipping-integration', tenantId] })} />
+        {/* Modo visualização (integração salva) ou formulário de edição */}
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>
@@ -326,6 +349,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               </AlertDescription>
             </Alert>
 
+            {/* Resumo: ambiente, CEP e token mascarado */}
             <div className="grid gap-2 text-sm">
               <div>
                 <span className="font-medium">Ambiente:</span>{' '}
@@ -345,6 +369,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               <Button onClick={() => setIsEditing(true)}>Editar Configurações</Button>
             </div>
 
+            {/* Escolha dos serviços de frete oferecidos (só com integração ativa) */}
             {integration.is_active && (
               <div className="mt-4 space-y-3">
                 <ShippingServiceSelector
@@ -368,6 +393,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
             }}
             className="space-y-4"
           >
+            {/* Campo do token */}
             <div className="space-y-2">
               <Label htmlFor="access_token">API Token *</Label>
               <Input
@@ -385,6 +411,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               </p>
             </div>
 
+            {/* CEP de origem + botão Validar (ViaCEP) */}
             <div className="space-y-2">
               <Label htmlFor="from_cep">CEP de Origem *</Label>
               <div className="flex gap-2">
@@ -410,6 +437,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               </p>
             </div>
 
+            {/* Credenciais opcionais client id / secret */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="client_id">Client ID</Label>
@@ -437,6 +465,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               </div>
             </div>
 
+            {/* Liga/desliga modo Sandbox (testes) */}
             <div className="flex items-center space-x-2">
               <Switch
                 id="sandbox"
@@ -455,6 +484,7 @@ export default function ShippingIntegrations({ tenantId }: ShippingIntegrationsP
               </AlertDescription>
             </Alert>
 
+            {/* Botões salvar / cancelar */}
             <div className="flex gap-2">
               <Button
                 type="submit"

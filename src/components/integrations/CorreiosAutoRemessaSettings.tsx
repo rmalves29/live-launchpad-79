@@ -3,6 +3,11 @@
  * Ligado, em até 1 minuto depois do pagamento a remessa (pré-postagem) já fica criada, sem ninguém clicar em "Criar Remessa".
  * A remessa NÃO marca o pedido como enviado nem avisa o cliente: isso só acontece quando os Correios confirmam a postagem.
  */
+/*
+ * Usado por: CorreiosIntegration.tsx (tela Integrações > Correios).
+ * Onde fica a opção: tabela `shipping_integrations` (linha provider = 'correios'), dentro do JSON `service_codes`,
+ * na chave `AutoRemessa` (true = ligado; chave ausente = desligado). Quem lê essa chave é a Edge Function `correios-labels`.
+ */
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,16 +16,20 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { PackageCheck } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface Props {
   tenantId: string;
 }
 
+/** Cartão com um interruptor "Criar remessa ao pagar". */
 export default function CorreiosAutoRemessaSettings({ tenantId }: Props) {
   const { toast } = useToast();
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Ao abrir: lê o JSON service_codes da integração dos Correios e mostra se AutoRemessa está ligado.
+  // `alive` evita mexer no estado se a tela fechar antes da resposta.
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -37,6 +46,10 @@ export default function CorreiosAutoRemessaSettings({ tenantId }: Props) {
     return () => { alive = false; };
   }, [tenantId]);
 
+  /**
+   * Liga/desliga a remessa automática. Muda a tela na hora (otimista) e, se der erro ao salvar, volta ao valor anterior.
+   * Relê o service_codes antes de gravar para não apagar outras chaves que estejam no mesmo JSON.
+   */
   async function toggle(next: boolean) {
     const previous = enabled;
     setEnabled(next);

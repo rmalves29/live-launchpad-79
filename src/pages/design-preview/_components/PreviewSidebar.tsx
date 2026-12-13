@@ -1,8 +1,14 @@
 import { ShoppingBag, Package, Users, BarChart3 } from "lucide-react";
 
+/**
+ * Barra lateral falsa do mockup /design-preview.
+ * Recebe `current` (prévia aberta) e `onChange` (troca entre "pedidos" e "manual").
+ * Os demais itens (Produtos, Clientes, Relatórios) aparecem desativados, como "em breve".
+ */
 export function PreviewSidebar({ current, onChange }: { current: "pedidos" | "manual"; onChange: (v: "pedidos" | "manual") => void }) {
   return (
     <aside style={{ width: 220, flexShrink: 0 }} className="bg-white border-r border-[#e5e7eb] flex flex-col h-screen sticky top-0 overflow-y-auto">
+      {/* Topo: logo e loja de exemplo */}
       <div className="p-4 border-b border-[#f3f4f6]">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 bg-[#4f46e5] rounded-lg flex items-center justify-center">
@@ -22,6 +28,7 @@ export function PreviewSidebar({ current, onChange }: { current: "pedidos" | "ma
       <nav className="flex-1 p-2">
         <div className="text-[10px] font-bold text-[#9ca3af] uppercase tracking-wider px-3 pt-3 pb-1">Principal</div>
 
+        {/* Itens clicáveis: Pedidos e Pedido Manual */}
         <button
           onClick={() => onChange("pedidos")}
           className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[13px] ${
@@ -41,6 +48,7 @@ export function PreviewSidebar({ current, onChange }: { current: "pedidos" | "ma
           Pedido Manual
         </button>
 
+        {/* Itens desativados (em breve) */}
         {[
           { label: "Produtos", icon: Package },
           { label: "Clientes", icon: Users },
@@ -59,6 +67,7 @@ export function PreviewSidebar({ current, onChange }: { current: "pedidos" | "ma
         </div>
       </nav>
 
+      {/* Rodapé informando que é mockup */}
       <div className="p-3 border-t border-[#f3f4f6]">
         <div className="bg-[#eef2ff] rounded-lg p-3 text-[12px] text-[#4338ca]">
           <strong>Mockup — Página 1/11</strong>

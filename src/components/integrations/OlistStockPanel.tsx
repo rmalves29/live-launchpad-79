@@ -5,6 +5,12 @@
  *    pelo código ERP (SKU da Olist = sku_erp do Cartzy). A Olist só é lida aqui, nada é escrito nela.
  *  - Importar: cria no Cartzy os produtos novos escolhidos (ou só vincula quando o código já existe).
  */
+/*
+ * Quem usa: OlistIntegration (só aparece com a conta autorizada e ativa). Edge Function: olist-products (actions: deposits,
+ * set_deposit, set_multiempresa, set_extra_deposits, catalog_load, catalog_save, catalog_finish, statuses, products_page,
+ * stock_page, apply_stock, import, images_pending, sync_images, sync_locations, sync_start, sync_status, sync_cancel).
+ * Catálogos grandes (mais de 3000 produtos) usam a sincronização em segundo plano no servidor; a tela só acompanha a cada 6 s.
+ */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -17,19 +23,30 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from 'sonner';
 import { Loader2, Search, Download, RefreshCw, AlertTriangle, Warehouse } from 'lucide-react';
 
+// ===== Seção: Tipos e constantes =====
+/** Depósito da Olist. desconsidera_saldo = depósito que a Olist não soma no saldo. */
 type Deposit = { id: number; nome: string; padrao: boolean; desconsidera_saldo: boolean };
+/** Produto lido da Olist com saldo e situação no Cartzy (novo / existe com o mesmo código / já vinculado). */
 type Row = { olist_id: number; sku: string; nome: string; preco: number; preco_promocional?: number; tipo: string; variacao: string; ativo?: boolean; saldo: number; status: 'novo' | 'existe' | 'vinculado'; cartzy_id: number | null };
 
+/** Andamento da sincronização em segundo plano (etapa, posição e totais). */
 type SyncState = { mode: 'full' | 'incremental'; phase: 'stock' | 'products' | 'details' | 'done'; offset: number; stock_total: number; products_total: number; kept: number; error: string | null };
+/** Resposta do sync_status: se está rodando, o andamento e quantas linhas o catálogo guardado tem. */
 type SyncInfo = { running: boolean; state: SyncState | null; rows: number };
 
+/** Máximo de páginas lidas pelo navegador numa busca (cada página = 100 itens). */
 const MAX_LOOPS = 300;
 // Acima disso a leitura pelo navegador não termina (a Olist limita a 60 leituras por minuto): usa a sincronização em segundo plano.
 const BIG_CATALOG = 3000;
+/** Produtos por página na tabela da tela. */
 const PAGE_SIZE = 50;
+/** Formata número como dinheiro em reais (R$). */
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+/** Divide uma lista em pedaços de tamanho n. */
 const chunk = <T,>(a: T[], n: number) => { const o: T[][] = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
 
+// ===== Seção: Componente principal =====
+/** Painel de depósito e produtos da Olist. Recebe o tenantId (loja). */
 export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
   const queryClient = useQueryClient();
   const [rows, setRows] = useState<Row[]>([]);
@@ -51,6 +68,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
   const [locInfo, setLocInfo] = useState('');
   const cancelRef = useRef(false);
 
+  /** Chama a Edge Function olist-products; lança erro se falhar ou se não vier success. */
   async function call(body: Record<string, unknown>): Promise<any> {
     const { data, error } = await supabase.functions.invoke('olist-products', { body: { tenant_id: tenantId, ...body } });
     if (error) throw new Error((data as any)?.error || error.message || 'Erro ao falar com o servidor');
@@ -58,6 +76,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     return data;
   }
 
+  // Lista de depósitos, o escolhido, os extras e se o multiempresas está ligado
   const { data: dep, isLoading: depLoading, error: depError, refetch: refetchDep } = useQuery({
     queryKey: ['olist-deposits', tenantId],
     queryFn: async () => (await call({ action: 'deposits' })) as { deposits: Deposit[]; selected: { id: number; nome: string } | null; extra_ids?: number[]; use_multiempresa?: boolean },
@@ -65,6 +84,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     retry: false,
   });
 
+  // ===== Seção: Catálogo guardado e sincronização em segundo plano =====
   // mostra o catálogo que já foi buscado antes (sem falar com a Olist)
   async function loadCatalog(isOff: () => boolean = () => false) {
     try {
@@ -82,6 +102,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch { /* sem catálogo guardado ainda */ }
   }
 
+  // Ao abrir, mostra o catálogo guardado (o "off" evita gravar estado depois de sair da tela)
   useEffect(() => {
     if (!tenantId) return;
     let off = false;
@@ -94,6 +115,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
   const [sync, setSync] = useState<SyncInfo | null>(null);
   const wasRunning = useRef(false);
 
+  /** Lê o andamento da sincronização; quando ela termina, avisa e recarrega o catálogo. */
   async function refreshSync() {
     try {
       const r = await call({ action: 'sync_status' });
@@ -107,6 +129,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch { /* tela segue sem o acompanhamento */ }
   }
 
+  // Acompanha a sincronização a cada 6 segundos
   useEffect(() => {
     if (!tenantId) return;
     refreshSync();
@@ -115,6 +138,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenantId]);
 
+  /** Inicia a sincronização em segundo plano (full = refazer do zero; senão só o que mudou). */
   async function startSync(full: boolean) {
     try {
       const r = await call({ action: 'sync_start', full });
@@ -125,11 +149,13 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch (e: any) { toast.error(e?.message || 'Não foi possível iniciar a sincronização'); }
   }
 
+  /** Pausa a sincronização em segundo plano. */
   async function stopSync() {
     try { await call({ action: 'sync_cancel' }); toast.message('Sincronização pausada.'); await refreshSync(); }
     catch (e: any) { toast.error(e?.message || 'Erro ao pausar'); }
   }
 
+  // Texto do andamento mostrado ao lado do botão Pausar
   const syncText = (() => {
     const s = sync?.state;
     if (!s) return '';
@@ -141,6 +167,8 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     return '';
   })();
 
+  // ===== Seção: Depósitos =====
+  /** Salva o depósito principal escolhido. */
   async function saveDeposit() {
     const id = Number(depositPick || dep?.selected?.id);
     if (!id) return;
@@ -153,12 +181,15 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch (e: any) { toast.error(e?.message || 'Erro ao salvar o depósito'); } finally { setSavingDeposit(false); }
   }
 
+  // Depósitos extras marcados (se o usuário ainda não mexeu, usa os salvos)
   const extras = extraPick ?? new Set(dep?.extra_ids || []);
+  /** Marca/desmarca um depósito extra (só na tela; grava em "Salvar depósitos extras"). */
   function toggleExtra(id: number) {
     const next = new Set(extras);
     if (next.has(id)) next.delete(id); else next.add(id);
     setExtraPick(next);
   }
+  /** Liga/desliga o estoque multiempresas da Olist. */
   const [savingMulti, setSavingMulti] = useState(false);
   async function toggleMulti(enabled: boolean) {
     setSavingMulti(true);
@@ -169,6 +200,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch (e: any) { toast.error(e.message); } finally { setSavingMulti(false); }
   }
 
+  /** Salva os depósitos extras que somam no estoque. */
   async function saveExtras() {
     setSavingExtras(true);
     try {
@@ -179,6 +211,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch (e: any) { toast.error(e?.message || 'Erro ao salvar os depósitos extras'); } finally { setSavingExtras(false); }
   }
 
+  // ===== Seção: Localização, estoque, fotos e busca de produtos =====
   // Localização de cada produto na Olist -> campo Localização do Cartzy (sai no romaneio). Lotes de até 40.
   async function syncLocations() {
     setLocBusy(true);
@@ -248,6 +281,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
   }
 
   // Busca os PRODUTOS da Olist (página por página) e o saldo do depósito escolhido, e confere o que já existe no Cartzy. Não grava nada.
+  // Etapa 1: lê todas as páginas de produtos (para se o catálogo for grande demais para o navegador)
   async function load() {
     setLoading(true); cancelRef.current = false; setRows([]); setSelected(new Set());
     const startedAt = new Date().toISOString();
@@ -270,6 +304,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
         off += 100;
       }
       if (cancelRef.current) { toast.message('Busca interrompida. Nada foi guardado.'); return; }
+      // Etapa 2: confere no Cartzy quais já existem ou já estão vinculados
       setProgress('Conferindo o que já existe no Cartzy…');
       const st = new Map<number, { status: Row['status']; cartzy_id: number | null }>();
       for (const part of chunk(list, 400)) {
@@ -291,6 +326,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
       // sem a opção ligada, produto novo sem estoque na Olist não vem (os que já estão no Cartzy ficam, para o estoque poder zerar)
       if (!withZero) merged = merged.filter((p) => p.saldo > 0 || p.status !== 'novo');
       setRows(merged); setPage(0);
+      // Etapa 3: guarda o catálogo no servidor; só marca como completo se leu todas as páginas
       setProgress('Guardando o catálogo…');
       for (const part of chunk(merged, 400)) await call({ action: 'catalog_save', started_at: startedAt, items: part });
       if (completed) { await call({ action: 'catalog_finish', started_at: startedAt }); setSyncedAt(new Date().toISOString()); }
@@ -301,6 +337,8 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } finally { setLoading(false); setProgress(''); }
   }
 
+  // ===== Seção: Filtro, paginação e importação =====
+  // Filtro da tabela: todas as palavras digitadas precisam aparecer no nome ou código
   const filtered = useMemo(() => {
     const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return rows.filter((r) => {
@@ -309,13 +347,16 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
       return words.every((w) => t.includes(w));
     });
   }, [rows, search]);
+  // Paginação da tabela e itens que ainda podem ser importados nesta página
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const cur = Math.min(page, pages - 1);
   const shown = filtered.slice(cur * PAGE_SIZE, (cur + 1) * PAGE_SIZE);
   const importable = shown.filter((r) => r.status !== 'vinculado');
 
+  /** Marca/desmarca um produto para importar. */
   function toggle(id: number) { setSelected((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; }); }
 
+  /** Importa os produtos marcados (lotes de 40): cria no Cartzy ou só vincula se o código já existir. */
   async function importSelected() {
     const items = rows.filter((r) => selected.has(r.olist_id) && r.status !== 'vinculado');
     if (!items.length) return;
@@ -337,8 +378,10 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
     } catch (e: any) { toast.error(e?.message || 'Erro ao importar'); } finally { setImporting(false); }
   }
 
+  // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+      {/* Cartão do depósito: escolha do principal, multiempresas e depósitos extras */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-4 w-4" /> Depósito do estoque</CardTitle>
@@ -406,6 +449,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
         </CardContent>
       </Card>
 
+      {/* Cartão de produtos: botões de busca/sincronização/estoque/fotos/localização e tabela */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base"><Download className="h-4 w-4" /> Produtos da Olist</CardTitle>
@@ -456,6 +500,7 @@ export default function OlistStockPanel({ tenantId }: { tenantId: string }) {
             {!dep?.selected && !loading && <span className="text-sm text-muted-foreground">Escolha e salve o depósito primeiro.</span>}
           </div>
 
+          {/* Filtro, tabela de produtos e paginação */}
           {rows.length > 0 && (
             <>
               <div className="flex flex-wrap items-center gap-3">

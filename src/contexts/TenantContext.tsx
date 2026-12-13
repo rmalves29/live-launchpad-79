@@ -1,8 +1,18 @@
+/**
+ * Contexto da EMPRESA (loja/tenant) atual do usuário logado. Envolve o app inteiro em App.tsx (depois do login).
+ * - Usuário normal: carrega só a loja do seu perfil (profile.tenant_id) pela função do banco `get_tenant_by_id`.
+ * - Super admin: usa a loja escolhida no seletor (localStorage 'previewTenantId'); sem escolha, pega a primeira
+ *   loja ativa pela função `list_active_tenants_basic`.
+ * - Ao definir a loja, avisa o supabaseTenant (lib/supabase-tenant), que passa a filtrar as consultas por ela.
+ * - Guarda as lojas já carregadas num cache em memória para não buscar de novo ao trocar de aba.
+ * Telas leem os dados por useTenantContext() (ou pelo hook useTenant).
+ */
 import { createContext, useContext, ReactNode, useEffect, useState, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Dados da loja que o app usa (inclui chaves de menus/recursos ligados). */
 interface Tenant {
   id: string;
   name: string;
@@ -15,6 +25,7 @@ interface Tenant {
   max_whatsapp_groups?: number | null;
 }
 
+/** O que o contexto entrega: loja, carregando, erro, id/slug e se o usuário é super admin (isMainSite). */
 interface TenantContextType {
   tenant: Tenant | null;
   loading: boolean;
@@ -31,11 +42,13 @@ interface TenantProviderProps {
   children: ReactNode;
 }
 
+/** Chave do localStorage com a loja que o super admin está visualizando. */
 const PREVIEW_TENANT_KEY = 'previewTenantId';
 
 // Cache global para evitar re-fetch ao trocar de aba
 const tenantCache = new Map<string, Tenant>();
 
+/** Provedor que descobre e mantém a loja atual. */
 export const TenantProvider = ({ children }: TenantProviderProps) => {
   const { user, profile, isLoading: authLoading } = useAuth();
   const [tenant, setTenant] = useState<Tenant | null>(null);
@@ -47,6 +60,7 @@ export const TenantProvider = ({ children }: TenantProviderProps) => {
   const lastTenantId = useRef<string | null>(null);
   const isInitialized = useRef(false);
 
+  // ===== Seção: Carregar a loja conforme o usuário =====
   useEffect(() => {
     async function loadTenant() {
       // Aguarda auth carregar
@@ -200,6 +214,7 @@ export const TenantProvider = ({ children }: TenantProviderProps) => {
     loadTenant();
   }, [user?.id, profile?.tenant_id, profile?.role, authLoading]);
 
+  // ===== Seção: Valor entregue às telas =====
   const tenantId = tenant?.id || null;
   const tenantSlug = tenant?.slug || null;
 
@@ -220,6 +235,7 @@ export const TenantProvider = ({ children }: TenantProviderProps) => {
   );
 };
 
+/** Hook para ler a loja atual; dá erro se usado fora do TenantProvider. */
 export const useTenantContext = (): TenantContextType => {
   const context = useContext(TenantContext);
   if (context === undefined) {

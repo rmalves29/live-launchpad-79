@@ -1,3 +1,10 @@
+/**
+ * Loja da Live > Afiliadas (painel da loja).
+ * Cadastra afiliadas (tabela `affiliates`), define comissão e o que cada uma pode fazer no link dela
+ * (oferta relâmpago, cupons, frete grátis, com limites), mostra vendas/comissões a partir de `orders.affiliate_id`
+ * e permite marcar a comissão como paga (orders.affiliate_paid_at).
+ * Cada afiliada tem: link da vitrine (/a/CODIGO) e link da página dela (/t/:slug/afiliada/:access_token → affiliate-portal).
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -13,6 +20,7 @@ import { toast } from '@/hooks/use-toast';
 import { Copy, ExternalLink, Pencil, Plus, RefreshCw, Users } from 'lucide-react';
 import { LIVE_SHOP_PUBLIC_BASE, liveShopUrl } from '@/lib/live-shop';
 
+/** Uma afiliada como está no banco (dados, comissão, permissões e limites). */
 type Affiliate = {
   id: string;
   name: string;
@@ -34,6 +42,7 @@ type Affiliate = {
   ship_min_order: number;
 };
 
+/** Pedido feito pelo link de uma afiliada (só os campos usados nos totais). */
 type OrderRow = {
   id: number;
   affiliate_id: string;
@@ -47,6 +56,7 @@ type OrderRow = {
   affiliate_paid_at: string | null;
 };
 
+/** Dados do formulário de cadastro/edição (números ficam como texto enquanto a pessoa digita). */
 type Form = {
   id?: string;
   name: string;
@@ -67,6 +77,7 @@ type Form = {
   ship_min_order: string;
 };
 
+/** Valores iniciais de uma afiliada nova (10% de comissão, permissões desligadas e limites padrão). */
 const EMPTY: Form = {
   name: '', code: '', phone: '', pix_key: '', commission_percent: '10', is_active: true,
   allow_flash: false, allow_coupons: false, allow_free_shipping: false,
@@ -74,11 +85,13 @@ const EMPTY: Form = {
   coupon_max_active: '3', coupon_max_discount_pct: '10', coupon_min_order: '0', ship_min_order: '150',
 };
 
+// Ajudantes: formatar R$, converter texto em número (aceita vírgula), limpar o código do link e pegar as iniciais do nome.
 const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const n = (v: string, d = 0) => { const x = Number(String(v).replace(',', '.')); return Number.isFinite(x) ? x : d; };
 const cleanCode = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase()).join('') || '?';
 
+/** Copia um texto para a área de transferência e avisa (se falhar, mostra o texto para copiar à mão). */
 async function copy(text: string, label: string) {
   try {
     await navigator.clipboard.writeText(text);
@@ -88,6 +101,7 @@ async function copy(text: string, label: string) {
   }
 }
 
+/** Linha de permissão no formulário: título, explicação, chave liga/desliga e os campos de limite. */
 function PermissionRow({ title, hint, checked, onChange, children }: { title: string; hint: string; checked: boolean; onChange: (v: boolean) => void; children: React.ReactNode }) {
   return (
     <div className="border-b py-3 last:border-b-0">
@@ -103,10 +117,12 @@ function PermissionRow({ title, hint, checked, onChange, children }: { title: st
   );
 }
 
+/** Campinho numérico pequeno usado nos limites das permissões. */
 const Num = ({ value, onChange, w = 'w-16' }: { value: string; onChange: (v: string) => void; w?: string }) => (
   <Input className={`h-8 ${w} px-1 text-center text-xs`} inputMode="decimal" value={value} onChange={(e) => onChange(e.target.value)} />
 );
 
+/** Tela de afiliadas: totais, lista com ações, janela de cadastro/edição e janela de pedidos da afiliada. */
 export function AffiliatesManager() {
   const { tenant } = useTenant();
   const [list, setList] = useState<Affiliate[]>([]);
@@ -117,6 +133,7 @@ export function AffiliatesManager() {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  /** Busca as afiliadas e os pedidos com afiliada (até 5.000 mais recentes). */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     setLoading(true);
@@ -132,6 +149,7 @@ export function AffiliatesManager() {
   }, [tenant?.id]);
   useEffect(() => { load(); }, [load]);
 
+  /** Soma por afiliada: vendas pagas (já sem o cupom), comissão, a pagar, já paga, nº de vendas e pedidos aguardando pagamento. */
   const stats = useMemo(() => {
     const by = new Map<string, { sales: number; commission: number; toPay: number; paid: number; count: number; pending: number }>();
     for (const o of orders) {
@@ -150,14 +168,17 @@ export function AffiliatesManager() {
     return by;
   }, [orders]);
 
+  /** Totais gerais de todas as afiliadas (cartões do topo). */
   const totals = useMemo(() => {
     let sales = 0, commission = 0, toPay = 0, paid = 0;
     stats.forEach((s) => { sales += s.sales; commission += s.commission; toPay += s.toPay; paid += s.paid; });
     return { sales, commission, toPay, paid };
   }, [stats]);
 
+  /** Altera um campo do formulário aberto. */
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => (f ? { ...f, [k]: v } : f));
 
+  // Abre o formulário vazio (nova afiliada) ou preenchido com os dados de uma afiliada (editar).
   function openNew() { setForm({ ...EMPTY }); }
   function openEdit(a: Affiliate) {
     setForm({
@@ -170,6 +191,7 @@ export function AffiliatesManager() {
     });
   }
 
+  /** Valida e grava a afiliada (cria ou atualiza). Os limites são presos em faixas seguras antes de salvar. */
   async function save() {
     if (!form || !tenant?.id) return;
     const name = form.name.trim();
@@ -178,6 +200,7 @@ export function AffiliatesManager() {
     if (name.length < 2) return toast({ title: 'Digite o nome da afiliada', variant: 'destructive' });
     if (code.length < 3) return toast({ title: 'O código do link precisa ter de 3 a 20 letras ou números', variant: 'destructive' });
     if (pct < 0 || pct > 100) return toast({ title: 'A comissão precisa ficar entre 0% e 100%', variant: 'destructive' });
+    // Monta o registro com os limites presos em faixas (ex.: desconto 0–100%, duração 1–1440 min).
     const payload: any = {
       tenant_id: tenant.id, name, code, phone: form.phone.trim() || null, pix_key: form.pix_key.trim() || null,
       commission_percent: pct, is_active: form.is_active,
@@ -196,6 +219,7 @@ export function AffiliatesManager() {
       ? await supabase.from('affiliates' as any).update(payload).eq('id', form.id)
       : await supabase.from('affiliates' as any).insert(payload);
     setSaving(false);
+    // Erro 23505 = código de link repetido.
     if (res.error) {
       const dup = (res.error as any).code === '23505';
       toast({ title: dup ? 'Esse código de link já existe' : 'Erro ao salvar', description: dup ? 'Escolha outro código para a afiliada.' : res.error.message, variant: 'destructive' });
@@ -206,6 +230,7 @@ export function AffiliatesManager() {
     load();
   }
 
+  /** Ativa/desativa a afiliada. */
   async function toggleActive(a: Affiliate) {
     setBusyId(a.id);
     const { error } = await supabase.from('affiliates' as any).update({ is_active: !a.is_active, updated_at: new Date().toISOString() } as any).eq('id', a.id);
@@ -214,6 +239,7 @@ export function AffiliatesManager() {
     load();
   }
 
+  /** Gera um novo token da página da afiliada (o link antigo deixa de funcionar). */
   async function renewToken(a: Affiliate) {
     if (!window.confirm(`Gerar um novo link da página de ${a.name}? O link antigo para de funcionar.`)) return;
     setBusyId(a.id);
@@ -225,6 +251,7 @@ export function AffiliatesManager() {
     load();
   }
 
+  /** Marca como paga a comissão de todos os pedidos pagos, não cancelados e ainda não pagos dessa afiliada. */
   async function markPaid(a: Affiliate) {
     const s = stats.get(a.id);
     if (!s || s.toPay <= 0) return;
@@ -238,6 +265,7 @@ export function AffiliatesManager() {
     load();
   }
 
+  // Links da afiliada (vitrine e página dela) e dados da janela "Ver pedidos".
   const shopLink = (a: Affiliate) => `${liveShopUrl(tenant!.slug)}/a/${a.code}`;
   const portalLink = (a: Affiliate) => `${LIVE_SHOP_PUBLIC_BASE}/t/${tenant!.slug}/afiliada/${a.access_token}`;
   const detail = list.find((a) => a.id === detailId) || null;
@@ -245,6 +273,7 @@ export function AffiliatesManager() {
 
   return (
     <div className="space-y-3">
+      {/* Topo: título, botão "Nova afiliada" e cartões de totais */}
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -271,6 +300,7 @@ export function AffiliatesManager() {
         </div>
       </Card>
 
+      {/* Lista de afiliadas (cada cartão: dados, links e ações) */}
       {loading ? (
         <Skeleton className="h-28 w-full" />
       ) : list.length === 0 ? (
@@ -321,6 +351,7 @@ export function AffiliatesManager() {
         </div>
       )}
 
+      {/* Janela de cadastro/edição da afiliada */}
       <Dialog open={form !== null} onOpenChange={(o) => { if (!o && !saving) setForm(null); }}>
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
@@ -365,6 +396,7 @@ export function AffiliatesManager() {
         </DialogContent>
       </Dialog>
 
+      {/* Janela "Pedidos de ..." com situação de cada pedido e comissão */}
       <Dialog open={detail !== null} onOpenChange={(o) => { if (!o) setDetailId(null); }}>
         <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>

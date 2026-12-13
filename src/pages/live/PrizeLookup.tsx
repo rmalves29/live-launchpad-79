@@ -2,10 +2,13 @@
 import { useState } from 'react';
 import { formatPhone, liveApi, normalizeLocalPhone, onlyDigits } from '@/lib/live-shop';
 
+/** slug = loja; defaultOrder/defaultPhone = valores já preenchidos; onClose = fechar; onPaid = abre a roleta animada. */
 type Props = { slug: string; defaultOrder?: string; defaultPhone?: string; onClose: () => void; onPaid?: (orderId: number, prizes: string[], wheel: string[]) => void };
 
+/** Resposta da consulta: situação do pedido e prêmios que saíram. */
 type Result = { status: 'paid' | 'unpaid' | 'cancelled'; prizes: string[] };
 
+/** Janela "Consultar meu prêmio": cliente informa pedido + celular e a API da live (roulette_lookup) devolve os prêmios. */
 export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose, onPaid }: Props) {
   const [order, setOrder] = useState(defaultOrder || '');
   const [phone, setPhone] = useState(defaultPhone || '');
@@ -13,13 +16,16 @@ export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose,
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
 
+  /** Valida os campos, consulta o servidor e mostra o resultado (ou abre a roleta se o pedido estiver pago). */
   async function submit() {
+    // Validação: precisa do número do pedido e do celular com DDD.
     const o = onlyDigits(order);
     const p = normalizeLocalPhone(phone);
     if (!o) { setError('Informe o número do pedido.'); return; }
     if (p.length < 10) { setError('Informe o celular da compra com DDD.'); return; }
     setBusy(true);
     setError('');
+    // Consulta no servidor (ele confere pedido + celular).
     try {
       const r: any = await liveApi('roulette_lookup', slug, { order_id: o, phone: p });
       if (!r?.ok) { setError(r?.error || 'Não foi possível consultar.'); setResult(null); return; }
@@ -44,6 +50,7 @@ export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose,
           </div>
           <button className="x" onClick={onClose} aria-label="Fechar" type="button">×</button>
         </div>
+        {/* Campos: número do pedido e celular */}
         <div className="field">
           <label htmlFor="ls-prize-order">Número do pedido</label>
           <input id="ls-prize-order" inputMode="numeric" value={order} onChange={(e) => setOrder(onlyDigits(e.target.value))} autoFocus={!defaultOrder} />
@@ -54,6 +61,7 @@ export default function PrizeLookup({ slug, defaultOrder, defaultPhone, onClose,
             value={formatPhone(phone)} onChange={(e) => setPhone(onlyDigits(e.target.value))} onKeyDown={(e) => e.key === 'Enter' && submit()} />
         </div>
         {error && <div className="msg bad" style={{ marginBottom: 10 }}>{error}</div>}
+        {/* Resultado da consulta conforme a situação do pedido */}
         {result && (
           <div className="msg" style={{ marginBottom: 10 }} role="status">
             {result.status === 'unpaid' && 'Seu pedido ainda não foi pago. Os giros da roleta acontecem assim que o pagamento é confirmado.'}

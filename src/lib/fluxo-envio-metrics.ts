@@ -1,5 +1,12 @@
+/**
+ * Arquivo: fluxo-envio-metrics.ts
+ * Quem usa: CampaignsManager (Fluxo de Envio / grupos VIP).
+ * Busca os eventos de entrada/saída de grupos (tabela fe_group_events) e soma entradas e saídas
+ * por campanha ou da loja inteira.
+ */
 import { supabase } from '@/integrations/supabase/client';
 
+/** Um evento de grupo: alguém entrou (join) ou saiu (leave), com a campanha atribuída (se houver). */
 export interface FlowGroupEvent {
   id: string;
   group_id: string | null;
@@ -11,13 +18,19 @@ export interface FlowGroupEvent {
   click_id: string | null;
 }
 
+/** Referência simples de um grupo (id + JID do WhatsApp). */
 export interface FlowGroupReference {
   id: string;
   group_jid: string;
 }
 
+/** Quantas linhas buscar por página no Supabase (limite padrão de 1000). */
 const PAGE_SIZE = 1000;
 
+/**
+ * Busca TODOS os eventos de grupo da loja, página por página (mais novos primeiro).
+ * "since" (opcional) limita aos eventos a partir dessa data.
+ */
 export async function fetchAllTenantGroupEvents(tenantId: string, since?: string) {
   const events: FlowGroupEvent[] = [];
   let from = 0;
@@ -51,6 +64,10 @@ export async function fetchAllTenantGroupEvents(tenantId: string, since?: string
 }
 
 /** Campaign metrics follow attributed events, never current group membership. */
+/**
+ * Soma entradas e saídas. Sem campanha: conta tudo da loja (inclusive sem campanha).
+ * Com campanha: só os eventos atribuídos a ela. Devolve { entries, exits, filteredEvents }.
+ */
 export function summarizeFlowEvents(allEvents: FlowGroupEvent[], campaignId?: string, since?: string) {
   const sinceMs = since ? new Date(since).getTime() : Number.NEGATIVE_INFINITY;
   const events = since ? allEvents.filter((event) => new Date(event.created_at).getTime() >= sinceMs) : allEvents;
@@ -65,6 +82,7 @@ export function summarizeFlowEvents(allEvents: FlowGroupEvent[], campaignId?: st
     );
   }
 
+  // Com campanha: filtra só os eventos daquela campanha
   const filteredEvents = events.filter((event) => event.campaign_id === campaignId);
 
   return filteredEvents.reduce(

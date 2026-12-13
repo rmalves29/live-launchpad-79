@@ -1,5 +1,8 @@
 // Conexão com um clique do Mercado Pago e do Melhor Envio: status, link de autorização e desconexão.
 // Exige usuário da própria loja (ou super admin). Nenhum token volta para o navegador.
+// Quem chama: as telas de integração do Mercado Pago e do Melhor Envio, com { action, tenant_id, provider }.
+// Ações: status (das duas conexões), authorize (gera o link de login e guarda o código de uso único), disconnect.
+// Tabelas: provider_oauth_states, integration_mp, shipping_integrations. Volta do login: provider-oauth-callback.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
@@ -7,14 +10,18 @@ import {
   OAUTH_PROVIDERS, STATE_TTL_MS, authorizationUrl, callbackUrl, isProvider, oauthApp, pkceChallenge, randomCode,
 } from "../_shared/provider-oauth.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+/** Lê uma variável de ambiente. */
 const env = (k: string) => Deno.env.get(k);
 
+/** Resumo da conexão que pode ir para o navegador (situação, datas, renovação automática), sem tokens. */
 function describe(row: any, expiresCol: string) {
   if (!row) return { connected: false };
   return {
@@ -31,6 +38,7 @@ function describe(row: any, expiresCol: string) {
   };
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -44,6 +52,7 @@ Deno.serve(async (req) => {
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
+    // Situação das duas conexões e quais serviços têm o login automático liberado
     if (action === "status") {
       const [{ data: mp }, { data: me }] = await Promise.all([
         supabase.from("integration_mp").select("access_token, refresh_token, is_active, connected_via, oauth_status, oauth_connected_at, oauth_last_refresh_at, oauth_last_error, token_expires_at").eq("tenant_id", tenantId).maybeSingle(),
@@ -60,6 +69,7 @@ Deno.serve(async (req) => {
     const provider = body.provider;
     if (!isProvider(provider)) return json({ error: "Serviço inválido" }, 400);
 
+    // Gera o link de autorização do serviço (Mercado Pago usa também PKCE)
     if (action === "authorize") {
       const app = oauthApp(provider, env);
       if (!app) return json({ success: false, code: "not_configured", error: "Conexão automática ainda não liberada. Use a opção de colar o token." });
@@ -81,6 +91,7 @@ Deno.serve(async (req) => {
       return json({ success: true, authorization_url: url });
     }
 
+    // Desconecta: apaga os tokens e volta para o modo manual
     if (action === "disconnect") {
       const clear = { access_token: null, refresh_token: null, is_active: false, connected_via: "manual", oauth_status: null, oauth_last_error: null, updated_at: new Date().toISOString() };
       const q = provider === "mercado_pago"

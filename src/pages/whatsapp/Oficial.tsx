@@ -1,10 +1,17 @@
+/**
+ * Página "WhatsApp API Oficial (Meta)": conexão com a Meta Cloud API.
+ * Só a loja de slug "orderzap" (a própria Cartzy) vê o formulário de integração; as demais lojas veem um aviso.
+ * O formulário em si fica no componente WhatsAppOfficialIntegration (funções whatsapp-official-*).
+ */
 import WhatsAppOfficialIntegration from "@/components/integrations/WhatsAppOfficialIntegration";
 import { useTenantContext } from "@/contexts/TenantContext";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle } from "lucide-react";
 
+// Única loja liberada para usar a API Oficial (slug legado da Cartzy).
 const ALLOWED_SLUG = "orderzap";
 
+/** Componente da página: mostra a integração oficial ou o aviso de indisponível. */
 export default function WhatsAppOfficialPage() {
   const { tenant } = useTenantContext();
   const allowed = tenant?.slug === ALLOWED_SLUG;

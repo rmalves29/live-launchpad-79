@@ -1,5 +1,7 @@
 /** Regras do @ (Instagram/TikTok) usadas na live e no checkout. */
+// Quem usa: lançar pedidos da live (pedidos/Live.tsx), checkout público, BuscaPedidosCard, clientes e cadastro TikTok. Não acessa banco.
 
+/** Rede social do @ e o tipo de busca do checkout (por telefone ou por @). */
 export type HandlePlatform = 'instagram' | 'tiktok';
 export type CheckoutLookupType = 'phone' | HandlePlatform;
 
@@ -13,6 +15,7 @@ export function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+/** Dados de contato da cliente conferidos no checkout. */
 export interface CheckoutContact {
   phone?: string | null;
   email?: string | null;
@@ -24,6 +27,7 @@ export interface CheckoutContact {
   state?: string | null;
 }
 
+/** Formato simples de e-mail (algo@algo.algo). */
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**

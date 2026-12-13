@@ -3,6 +3,12 @@
 // - Garante pedido LIVE/hoje/aberto
 // - Valida estoque atomicamente
 // - Faz upsert em cart_items (trigger envia WhatsApp)
+//
+// Edge function "storefront-add-to-cart" — chamada pela vitrine pública da loja (src/pages/TenantStorefront.tsx),
+// sem login: a cliente informa telefone (e Instagram) e o produto. Usa a chave service role.
+// Tabelas: tenants, products, customers, orders, carts, cart_items, storefront_visitors.
+// Sem estoque: tenta pôr a cliente na fila de espera (função waitlist-enqueue). Limite de compra por cliente
+// vem do banco (erro tratado por _shared/purchase-limit.ts).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { parsePurchaseLimitError, purchaseLimitCustomerMessage } from '../_shared/purchase-limit.ts';
 
@@ -12,26 +18,31 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+/** Calcula o hash SHA-256 (em hexadecimal) de um texto; usado para guardar o IP sem salvar o IP puro. */
 async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
   const buf = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
+/** IP de quem chamou (primeiro do x-forwarded-for, ou cabeçalhos do proxy). */
 function getClientIp(req: Request): string {
   const fwd = req.headers.get('x-forwarded-for');
   if (fwd) return fwd.split(',')[0].trim();
   return req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || 'unknown';
 }
+/** Telefone só com números e sem o 55 na frente (formato salvo em customers). */
 function normalizePhone(p: string): string {
   let clean = (p || '').replace(/\D/g, '');
   if (clean.startsWith('55') && clean.length > 11) clean = clean.slice(2);
   return clean;
 }
+/** Instagram sem arroba e sem espaços; vazio vira null. */
 function normalizeInstagram(ig: string | null | undefined): string | null {
   if (!ig) return null;
   const t = ig.trim().replace(/^@+/, '').replace(/\s+/g, '');
   return t || null;
 }
+/** Data de hoje (AAAA-MM-DD) no horário de Brasília; o pedido da vitrine é sempre do dia. */
 function todayBR(): string {
   // Data no fuso de Brasília (UTC-3)
   const now = new Date();
@@ -40,16 +51,19 @@ function todayBR(): string {
   return br.toISOString().slice(0, 10);
 }
 
+/** Resposta JSON com os cabeçalhos CORS. */
 function jsonResp(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 }
 
+// ===== Seção: Entrada da função =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
   try {
+    // Lê e valida os dados enviados pela vitrine
     const body = await req.json();
     const tenant_slug: string = body.tenant_slug;
     const product_id: number = Number(body.product_id);
@@ -112,6 +126,7 @@ Deno.serve(async (req) => {
       }, 409);
     }
 
+    // Preço usado: promocional se houver, senão o preço normal
     const unit_price = (product.promotional_price && Number(product.promotional_price) > 0)
       ? Number(product.promotional_price) : Number(product.price);
 
@@ -228,9 +243,12 @@ Deno.serve(async (req) => {
       }
     }
 
+    // ATENÇÃO: a baixa não é 100% atômica — o filtro só exige estoque maior que zero, e não que o estoque
+    // ainda seja o lido acima; duas compras ao mesmo tempo podem gravar um valor de estoque desatualizado.
     // 7) Decremento atômico de estoque (fresh read + condicional)
     const { data: fresh } = await supabase.from('products').select('stock').eq('id', product.id).single();
     if (!fresh || fresh.stock < qty) {
+      // Volta o item do carrinho como estava (desfaz a adição)
       // rollback
       if (existingItem) {
         await supabase.from('cart_items').update({ qty: existingItem.qty }).eq('id', existingItem.id);

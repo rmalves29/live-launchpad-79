@@ -2,6 +2,14 @@
  * Painel para sincronização de produtos com Bling ERP
  * Exibe estatísticas e permite exportar produtos em lote
  */
+/*
+ * Usado por: BlingIntegration.tsx (aparece quando o módulo "Produtos" está ligado e o Bling está autorizado).
+ * Edge Functions chamadas (com o token do usuário logado):
+ *  - `bling-sync-products` action count_pending: totais (total / sincronizados / pendentes), a cada 30 s;
+ *  - `bling-sync-products` action sync_all: exporta para o Bling os produtos ativos sem ID do Bling;
+ *  - `bling-sync-products` action update_photos: manda as fotos do Cartzy para produtos já vinculados, em lotes de 40 (usa next_offset);
+ *  - `bling-resync-original-stock`: reenvia ao Bling o estoque que cada produto tinha no cadastro (com prévia dry_run).
+ */
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -22,16 +30,19 @@ import {
   ImageUp
 } from 'lucide-react';
 
+/** Propriedades: id da loja (tenant). */
 interface BlingProductsSyncPanelProps {
   tenantId: string;
 }
 
+/** Contagem devolvida pela action count_pending. */
 interface SyncCount {
   pending: number;
   synced: number;
   total: number;
 }
 
+/** Resposta da exportação (sync_all): totais e detalhe por produto (kind 'already_exists' = já existia no Bling). */
 interface SyncResult {
   success: boolean;
   message: string;
@@ -48,6 +59,7 @@ interface SyncResult {
   }>;
 }
 
+/** Cartão "Sincronização de Produtos": números, barra de progresso, exportar, enviar fotos e reenviar estoque original. */
 export default function BlingProductsSyncPanel({ tenantId }: BlingProductsSyncPanelProps) {
   const queryClient = useQueryClient();
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
@@ -84,6 +96,8 @@ export default function BlingProductsSyncPanel({ tenantId }: BlingProductsSyncPa
     refetchInterval: 30000, // Refresh every 30 seconds
   });
 
+  // Recebe dryRun: true = só prévia (nada muda no Bling); false = envia de verdade.
+  // ATENÇÃO: o botão "Reenviar estoque" (dryRun false) grava no Bling direto, sem pedir confirmação.
   // Reenviar estoque original (quando o produto foi cadastrado) para o Bling
   const resyncStockMutation = useMutation({
     mutationFn: async (dryRun: boolean) => {
@@ -123,6 +137,7 @@ export default function BlingProductsSyncPanel({ tenantId }: BlingProductsSyncPa
       let enviadas = 0, jaTinham = 0, falhas = 0, total = 0;
       const erros: string[] = [];
       setFotosProgresso({ feitos: 0, total: 0 });
+      // Repete a chamada enquanto a função devolver next_offset (null = acabou), somando os números de cada lote.
       while (offset !== null) {
         const response = await fetch(
           `https://hxtbsieodbtzgcvvkeqx.supabase.co/functions/v1/bling-sync-products`,
@@ -213,11 +228,13 @@ export default function BlingProductsSyncPanel({ tenantId }: BlingProductsSyncPa
     },
   });
 
+  // Números para os quadros e para a barra de "Progresso de exportação".
   const pendingCount = counts?.pending || 0;
   const syncedCount = counts?.synced || 0;
   const totalCount = counts?.total || 0;
   const syncPercentage = totalCount > 0 ? Math.round((syncedCount / totalCount) * 100) : 0;
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>

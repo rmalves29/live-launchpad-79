@@ -1,3 +1,15 @@
+/**
+ * CorreiosIntegration — tela "Correios - Contrato Próprio" (Integrações > Correios).
+ * Usado por: TenantIntegrationsPage.tsx.
+ * O que faz: guarda as credenciais do contrato da loja com os Correios (API CWS) na tabela `shipping_integrations`
+ * (linha provider = 'correios'), testa a conexão pela Edge Function `correios-shipping` (cotação de teste para o CEP 01310-100)
+ * e organiza duas abas:
+ *  - Configuração: credenciais, CEP de origem, caixa padrão, logística reversa, remessa automática e serviços ligados;
+ *  - Etiquetas: histórico de pré-postagens (CorreiosCWSLabels) e declaração de conteúdo (CorreiosDeclaration).
+ * Regra de armazenamento (colunas reaproveitadas): Número do Contrato vai em `scope`, Cartão de Postagem vai em `refresh_token`,
+ * `access_token` recebe o texto fixo 'contract' e `enabled_services` é um JSON em texto.
+ * O interruptor Ativo/Inativo e os serviços só são gravados ao clicar em "Salvar Configuração".
+ */
 import { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -18,10 +30,12 @@ import CorreiosBoxSettings from './CorreiosBoxSettings';
 import CorreiosReversaSettings from './CorreiosReversaSettings';
 import CorreiosAutoRemessaSettings from './CorreiosAutoRemessaSettings';
 
+/** Propriedades: id da loja (tenant). */
 interface CorreiosIntegrationProps {
   tenantId: string;
 }
 
+/** Dados do formulário (id existe quando a linha já está no banco). */
 interface CorreiosIntegrationData {
   id?: string;
   from_cep: string;
@@ -33,12 +47,15 @@ interface CorreiosIntegrationData {
   enabled_services: Record<string, boolean>;
 }
 
+/** Serviços dos Correios que a loja pode ligar/desligar (chaves gravadas em enabled_services). */
 const CORREIOS_SERVICES = [
   { key: 'PAC', name: 'PAC', description: 'Econômico' },
   { key: 'SEDEX', name: 'SEDEX', description: 'Expresso' },
   { key: 'Mini Envios', name: 'Mini Envios', description: 'Pequenos objetos até 300g' },
 ];
 
+// ===== Seção: Componente, estado e carregamento =====
+/** Tela de configuração dos Correios com as abas Configuração e Etiquetas. */
 export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -55,6 +72,7 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
   const [testResult, setTestResult] = useState<{ success: boolean; message: string; services?: string[] } | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
 
+  // Lê a integração dos Correios da loja e preenche o formulário (enabled_services vem como texto JSON).
   const { isLoading } = useQuery({
     queryKey: ['correios-integration', tenantId],
     queryFn: async () => {
@@ -91,6 +109,9 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
     enabled: !!tenantId,
   });
 
+  // ===== Seção: Salvar e testar =====
+  // Salva o formulário em shipping_integrations: update se já tem id, senão upsert por (tenant_id, provider).
+  // Depois recarrega os dados da tela e o checklist/status de frete usados em outras telas.
   const saveMutation = useMutation({
     mutationFn: async (data: CorreiosIntegrationData) => {
       const payload: Record<string, any> = {
@@ -132,6 +153,10 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
     },
   });
 
+  /**
+   * Testa as credenciais pedindo uma cotação a `correios-shipping` (CEP 01310-100, 0,5 kg, valor R$ 100).
+   * Se a resposta vier com fallback = true, as credenciais falharam e o preço é só estimativa.
+   */
   const handleTest = async () => {
     setIsTesting(true);
     setTestResult(null);
@@ -185,14 +210,17 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
     }
   };
 
+  /** Formata o CEP enquanto digita (00000-000). */
   const formatCEP = (value: string) => {
     const numbers = value.replace(/\D/g, '');
     if (numbers.length <= 5) return numbers;
     return `${numbers.slice(0, 5)}-${numbers.slice(5, 8)}`;
   };
 
+  // Botões de salvar/testar só liberam com CEP, Client ID, Client Secret e Cartão de Postagem preenchidos.
   const isFormValid = formData.from_cep && formData.client_id && formData.client_secret && formData.cartao_postagem;
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -205,6 +233,7 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
 
   return (
     <div className="space-y-4">
+      {/* Cabeçalho com interruptor Ativo/Inativo */}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -236,6 +265,7 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
           <TabsTrigger value="labels" className="gap-2"><Tag className="h-4 w-4" /> Etiquetas</TabsTrigger>
         </TabsList>
 
+        {/* Aba Configuração */}
         <TabsContent value="config" className="space-y-4 mt-4">
       <Card>
         <CardContent className="space-y-6 pt-6">
@@ -311,6 +341,7 @@ export default function CorreiosIntegration({ tenantId }: CorreiosIntegrationPro
       />
         </TabsContent>
 
+        {/* Aba Etiquetas */}
         <TabsContent value="labels" className="mt-4">
           <div className="space-y-4">
             <CorreiosCWSLabels tenantId={tenantId} />

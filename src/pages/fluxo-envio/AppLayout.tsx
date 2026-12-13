@@ -1,3 +1,8 @@
+/**
+ * Fluxo de Envio — moldura do app "solo" (quando a pessoa entra só no Fluxo de Envio, rota /fluxo-envio).
+ * Mostra um cabeçalho com logo, e-mail do usuário e botão Sair, e embaixo a tela principal (Index.tsx).
+ * Usa: supabase.auth (sair da conta) e useAuth (usuário logado).
+ */
 import FluxoEnvioIndex from './Index';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
@@ -6,15 +11,18 @@ import { LogOut } from 'lucide-react';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 import { useAuth } from '@/hooks/useAuth';
 
+/** Componente da moldura: cabeçalho fixo no topo + conteúdo do Fluxo de Envio. */
 export default function FluxoEnvioAppLayout() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  // Sai da conta e volta para a tela de entrada do Fluxo de Envio.
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     navigate('/fluxo-envio', { replace: true });
   };
   return (
     <div className="min-h-screen bg-background">
+      {/* Cabeçalho: logo (link para o início) + e-mail + botão Sair */}
       <header className="sticky top-0 z-30 border-b border-border bg-white/90 backdrop-blur">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between">
           <Link to="/fluxo-envio" className="flex items-center gap-2">
@@ -29,6 +37,7 @@ export default function FluxoEnvioAppLayout() {
           </div>
         </div>
       </header>
+      {/* Conteúdo: abas do Fluxo de Envio */}
       <FluxoEnvioIndex />
     </div>
   );

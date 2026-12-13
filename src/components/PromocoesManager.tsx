@@ -1,3 +1,12 @@
+/**
+ * PromocoesManager — cadastro de promoções por categoria de produto (tabela `product_promotions`).
+ * Dois tipos:
+ *   - buy_x_get_y ("Compre X, Ganhe Y"): os itens mais baratos da categoria recebem o desconto (100% = grátis).
+ *   - progressive_qty (progressivo): faixas "a partir de N peças = X%"; vale a maior faixa alcançada.
+ * Período opcional (início/fim) e chave "Vale também na Loja da Live" (apply_live).
+ * Categorias vêm de `product_categories`. Quem aplica o desconto nos pedidos é o servidor
+ * (_shared/regras-pedido.ts e live-shop); esta tela só grava a regra.
+ */
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -13,17 +22,20 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 
+/** Categoria de produto (só o necessário para o select e para mostrar o nome). */
 interface Categoria {
   id: string;
   name: string;
   is_active: boolean;
 }
 
+/** Faixa do progressivo: a partir de `qty` peças, `percent`% de desconto. */
 interface Tier {
   qty: number;
   percent: number;
 }
 
+/** Uma promoção da tabela `product_promotions`. */
 interface Promocao {
   id: string;
   name: string;
@@ -39,6 +51,7 @@ interface Promocao {
   apply_live?: boolean;
 }
 
+/** Converte data ISO para o formato do campo datetime-local (AAAA-MM-DDTHH:mm no horário do navegador). */
 const toLocalInput = (iso: string | null) => {
   if (!iso) return '';
   const d = new Date(iso);
@@ -46,6 +59,7 @@ const toLocalInput = (iso: string | null) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
+/** Componente da tela de promoções. Não recebe props. */
 export default function PromocoesManager() {
   const { toast } = useToast();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -54,6 +68,7 @@ export default function PromocoesManager() {
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [saving, setSaving] = useState(false);
 
+  // Estado do formulário (o mesmo formulário serve para criar e, dentro da janela, para editar).
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [name, setName] = useState('');
@@ -67,6 +82,7 @@ export default function PromocoesManager() {
   const [endsAt, setEndsAt] = useState('');
   const [applyLive, setApplyLive] = useState(false);
 
+  /** Volta o formulário para os valores padrão. */
   const resetForm = () => {
     setEditingId(null);
     setName(''); setCategoryId('');
@@ -77,6 +93,7 @@ export default function PromocoesManager() {
     setApplyLive(false);
   };
 
+  /** Carrega promoções (mais novas primeiro) e categorias ao mesmo tempo. */
   const load = async () => {
     setLoading(true);
     try {
@@ -97,6 +114,7 @@ export default function PromocoesManager() {
 
   useEffect(() => { load(); }, []);
 
+  /** Confere se o fim do período é depois do início. Devolve false (e avisa) se não for. */
   const validatePeriod = (): boolean => {
     if (startsAt && endsAt) {
       const s = new Date(startsAt).getTime();
@@ -109,6 +127,8 @@ export default function PromocoesManager() {
     return true;
   };
 
+  // ===== Seção: Salvar, editar, ligar/desligar e excluir =====
+  /** Valida e grava a promoção: update se estiver editando, insert (ativa) se for nova. */
   const handleSave = async () => {
     if (!name.trim() || !categoryId) {
       toast({ title: 'Preencha nome e categoria', variant: 'destructive' });
@@ -129,6 +149,7 @@ export default function PromocoesManager() {
 
     setSaving(true);
     try {
+      // Monta o registro; datas vão em ISO (UTC).
       const payload: any = {
         name: name.trim(),
         category_id: categoryId,
@@ -138,6 +159,7 @@ export default function PromocoesManager() {
         apply_live: applyLive,
       };
 
+      // Compre X Ganhe Y usa buy/get/discount; progressivo zera esses campos e grava só as faixas válidas, em ordem.
       if (promotionType === 'buy_x_get_y') {
         payload.buy_qty = buyQty;
         payload.get_qty = getQty;
@@ -178,6 +200,7 @@ export default function PromocoesManager() {
     }
   };
 
+  /** Abre a janela de edição com os dados da promoção. */
   const openEdit = (p: Promocao) => {
     setEditingId(p.id);
     setName(p.name);
@@ -193,6 +216,7 @@ export default function PromocoesManager() {
     setEditOpen(true);
   };
 
+  /** Liga/desliga a promoção (is_active). */
   const handleToggle = async (p: Promocao) => {
     try {
       const { error } = await (supabaseTenant as any)
@@ -204,6 +228,7 @@ export default function PromocoesManager() {
     }
   };
 
+  /** Pede confirmação e exclui a promoção. */
   const handleDelete = async (p: Promocao) => {
     const ok = await confirm({ description: `Excluir promoção "${p.name}"?`, confirmText: 'Excluir', variant: 'destructive' });
     if (!ok) return;
@@ -217,8 +242,11 @@ export default function PromocoesManager() {
     }
   };
 
+  // ===== Seção: Textos e faixas =====
+  /** Nome da categoria pelo id ('—' se não achar). */
   const categoryName = (id: string) => categorias.find((c) => c.id === id)?.name || '—';
 
+  /** Texto que resume a regra na tabela (ex.: "Compra 2, ganha 1 grátis"). */
   const describeRule = (p: Promocao) => {
     if (p.promotion_type === 'progressive_qty') {
       const list = (p.tiers || []).map(t => `${t.qty}+: ${t.percent}%`).join(' · ');
@@ -227,6 +255,7 @@ export default function PromocoesManager() {
     return `Compra ${p.buy_qty}, ganha ${p.get_qty} ${p.discount_percent === 100 ? 'grátis' : `com ${p.discount_percent}% off`}`;
   };
 
+  /** Muda, adiciona e remove faixas do progressivo. */
   const updateTier = (i: number, field: 'qty' | 'percent', value: number) => {
     setTiers(prev => prev.map((t, idx) => idx === i ? { ...t, [field]: value } : t));
   };
@@ -236,6 +265,7 @@ export default function PromocoesManager() {
   };
   const removeTier = (i: number) => setTiers(prev => prev.filter((_, idx) => idx !== i));
 
+  // ===== Seção: Campos do formulário (usados na criação e na janela de edição) =====
   const FormFields = (
     <div className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -266,6 +296,7 @@ export default function PromocoesManager() {
         </div>
       </div>
 
+      {/* Campos do "Compre X, Ganhe Y" ou faixas do progressivo */}
       {promotionType === 'buy_x_get_y' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="space-y-1">
@@ -314,6 +345,7 @@ export default function PromocoesManager() {
         </div>
       )}
 
+      {/* Período de validade */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label>Início (opcional)</Label>
@@ -325,6 +357,7 @@ export default function PromocoesManager() {
         </div>
       </div>
 
+      {/* Chave: vale também na Loja da Live */}
       <div className="flex items-center justify-between rounded-lg border p-3">
         <div>
           <Label className="text-sm">Vale também na Loja da Live</Label>
@@ -335,6 +368,7 @@ export default function PromocoesManager() {
     </div>
   );
 
+  // ===== Seção: Tela =====
   return (
     <>
       <Card>
@@ -356,6 +390,7 @@ export default function PromocoesManager() {
             </Button>
           </div>
 
+          {/* Lista: carregando, vazia ou tabela de promoções */}
           {loading ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-5 w-5 animate-spin mr-2" /> Carregando...
@@ -413,6 +448,7 @@ export default function PromocoesManager() {
         </CardContent>
       </Card>
 
+      {/* Janela de edição (reaproveita FormFields) */}
       <Dialog open={editOpen} onOpenChange={(o) => { setEditOpen(o); if (!o) resetForm(); }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>

@@ -1,3 +1,9 @@
+/**
+ * ZAPIAdvancedSettings — configurações avançadas das mensagens automáticas de WhatsApp da loja.
+ * Quem usa: src/pages/whatsapp/ConexaoZAPI.tsx.
+ * Banco: tabela `integration_whatsapp` da loja (liga/desliga cada mensagem, botão "Pagar Agora" e proteção por consentimento).
+ * Quem lê essas opções e manda as mensagens são as funções zapi-send-* e os gatilhos do banco.
+ */
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,6 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
 
+/** Liga/desliga de cada mensagem automática (cada chave é uma coluna de integration_whatsapp). */
 interface MessageFlags {
   send_item_added_msg: boolean;
   send_paid_order_msg: boolean;
@@ -16,6 +23,7 @@ interface MessageFlags {
   send_out_of_stock_msg: boolean;
 }
 
+/** Componente com os dois cartões: Mensagens Automáticas e Proteção por Consentimento. */
 export function ZAPIAdvancedSettings() {
   const { toast } = useToast();
   const { tenant } = useTenant();
@@ -30,6 +38,7 @@ export function ZAPIAdvancedSettings() {
     send_out_of_stock_msg: true,
   });
 
+  // Proteção por consentimento e botão clicável da mensagem "Item Adicionado".
   const [consentProtectionEnabled, setConsentProtectionEnabled] = useState(false);
   const [itemAddedButtonEnabled, setItemAddedButtonEnabled] = useState(true);
   const [itemAddedButtonLabel, setItemAddedButtonLabel] = useState('Pagar Agora');
@@ -39,6 +48,7 @@ export function ZAPIAdvancedSettings() {
     if (tenant?.id) load();
   }, [tenant?.id]);
 
+  /** Lê as configurações atuais da loja; colunas vazias usam o padrão (mensagens ligadas, proteção desligada). */
   const load = async () => {
     if (!tenant?.id) return;
     setLoading(true);
@@ -69,6 +79,7 @@ export function ZAPIAdvancedSettings() {
     }
   };
 
+  /** Liga/desliga uma mensagem e salva na hora; se der erro, volta a chave como estava. */
   const handleToggleFlag = async (flag: keyof MessageFlags) => {
     if (!integrationId) {
       toast({ title: 'Aviso', description: 'Salve as credenciais Z-API primeiro', variant: 'destructive' });
@@ -89,6 +100,10 @@ export function ZAPIAdvancedSettings() {
     }
   };
 
+  /**
+   * Salva proteção por consentimento + botão "Pagar Agora" juntos (os botões "Salvar Botão" e "Salvar Proteção" usam esta mesma função).
+   * Texto do botão é cortado em 20 caracteres; URL sem http(s) ganha "https://"; URL vazia = usa o link do checkout.
+   */
   const handleSaveConsent = async () => {
     if (!integrationId) {
       toast({ title: 'Aviso', description: 'Salve as credenciais Z-API primeiro', variant: 'destructive' });
@@ -126,6 +141,7 @@ export function ZAPIAdvancedSettings() {
     );
   }
 
+  // Lista das mensagens que aparecem na tela, com título e explicação.
   const flagItems: Array<{ key: keyof MessageFlags; title: string; desc: string }> = [
     { key: 'send_item_added_msg', title: 'Item Adicionado', desc: 'Enviar quando um item for adicionado ao carrinho' },
     { key: 'send_paid_order_msg', title: 'Pagamento Confirmado', desc: 'Enviar quando o pagamento for confirmado' },
@@ -158,6 +174,7 @@ export function ZAPIAdvancedSettings() {
                 />
               </div>
 
+              {/* Configuração do botão clicável, só quando "Item Adicionado" está ligado */}
               {item.key === 'send_item_added_msg' && messageFlags.send_item_added_msg && (
                 <div className="space-y-3 p-3 rounded-lg border bg-muted/30 ml-2">
                   <div className="flex items-center justify-between">

@@ -2,12 +2,15 @@
 import { useMemo } from 'react';
 import { NO_LUCK, rouletteColors, rouletteRing } from '@/lib/live-roulette';
 
+/** segs = textos das fatias; colors = cores da loja; ring = cor do aro; rot = rotação em graus; durationMs = duração do giro. */
 type Props = { segs: string[]; colors?: string[]; ring?: string; rot?: number; durationMs?: number };
 
+/** Desenha a roda em SVG: uma fatia por prêmio, girada pelo CSS (transform rotate). Não sorteia nada. */
 export default function RouletteWheel({ segs, colors, ring, rot = 0, durationMs = 4200 }: Props) {
   const palette = rouletteColors(colors);
   const N = segs.length;
   const A = 360 / N;
+  // Monta as fatias: caminho da fatia, cor (cinza para "não foi dessa vez") e texto quebrado em até 2 linhas.
   const svg = useMemo(() => segs.map((s, i) => {
     const a0 = ((i * A - 90) * Math.PI) / 180;
     const a1 = (((i + 1) * A - 90) * Math.PI) / 180;

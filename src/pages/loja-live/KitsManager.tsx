@@ -1,5 +1,10 @@
 // Loja da Live > Kits: kit com escolha das peças ("3 peças por R$ 49,90"). A loja cria o kit e escolhe os modelos
 // (produto pai ou avulso; variações seguem). O preço é aplicado no servidor a cada grupo completo de peças elegíveis.
+// Usada na aba "Kits" da tela Loja da Live (./Index.tsx). Banco: `live_kits` (o kit: nome, nº de peças, valor,
+// ativo, "todos os produtos") e `live_kit_products` (quais modelos entram no kit); liga/desliga em
+// live_shop_settings.features.kits via hook useLiveFeatures. Quem aplica o preço do kit no carrinho é a função `live-shop`.
+
+// ===== Seção: Tipos e ajudantes =====
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -12,13 +17,19 @@ import { toast } from '@/hooks/use-toast';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { useLiveFeatures } from './useLiveFeatures';
 
+/** Linha da tabela `live_kits`. */
 type KitRow = { id: string; name: string; pieces: number; price: number; is_active: boolean; sort: number; all_products?: boolean };
+/** Produto resumido (id, código, nome) usado na busca e nas etiquetas de modelos. */
 type Prod = { id: number; code: string; name: string };
 
 const db = supabase as any; // tabelas novas ainda fora dos tipos gerados
+/** Formata número como moeda brasileira (R$). */
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+/** Limpa o texto da busca: tira caracteres que quebrariam o filtro `.or()` do Supabase (%, vírgula, parênteses, aspas, barra). */
 const clean = (t: string) => t.replace(/[%,()"\\]/g, '').trim();
 
+// ===== Seção: Componente =====
+/** Gerenciador de kits: liga/desliga a função, lista/edita/exclui kits, cria kit novo e escolhe os modelos de cada kit. */
 export function KitsManager() {
   const { tenant } = useTenant();
   const { features, loading, setFeature } = useLiveFeatures();
@@ -32,6 +43,7 @@ export function KitsManager() {
   const [q, setQ] = useState('');
   const [found, setFound] = useState<Prod[]>([]);
 
+  /** Carrega os kits, os vínculos kit→produto e o nome/código dos produtos vinculados. */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     const [{ data: k, error }, { data: l }] = await Promise.all([
@@ -40,9 +52,12 @@ export function KitsManager() {
     ]);
     if (error) { toast({ title: 'Não foi possível carregar os kits', description: error.message, variant: 'destructive' }); return; }
     setKits((k || []).map((x: any) => ({ ...x, price: Number(x.price) })));
+    // Monta o mapa kit_id -> conjunto de product_id
     const m = new Map<string, Set<number>>();
     for (const x of l || []) { const s = m.get(x.kit_id) || new Set<number>(); s.add(Number(x.product_id)); m.set(x.kit_id, s); }
     setLinks(m);
+    // Busca nome/código só dos produtos vinculados
+    // ATENÇÃO: só os 500 primeiros ids têm nome buscado; além disso a etiqueta mostra só "#id".
     const ids = Array.from(new Set((l || []).map((x: any) => Number(x.product_id))));
     if (ids.length) {
       const { data: ps } = await db.from('products').select('id, code, name').eq('tenant_id', tenant.id).in('id', ids.slice(0, 500));
@@ -52,6 +67,7 @@ export function KitsManager() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Busca de produtos para adicionar ao kit (espera 250 ms depois da digitação). Só produtos pai/avulsos ativos de LIVE/AMBOS.
   useEffect(() => {
     const t = clean(q);
     if (!t || !tenant?.id) { setFound([]); return; }
@@ -63,6 +79,7 @@ export function KitsManager() {
     return () => clearTimeout(h);
   }, [q, tenant?.id]);
 
+  /** Liga/desliga a função "Kits" na vitrine (live_shop_settings.features.kits.enabled). */
   async function toggleFeature(next: boolean) {
     setSaving(true);
     try {
@@ -75,6 +92,7 @@ export function KitsManager() {
     }
   }
 
+  /** Cria um kit novo após validar nome, nº de peças (2 a 20) e valor (> 0); já abre a escolha de modelos dele. */
   async function addKit() {
     const name = form.name.trim().slice(0, 60);
     const pieces = Math.floor(Number(form.pieces));
@@ -82,6 +100,7 @@ export function KitsManager() {
     if (!name) { toast({ title: 'Dê um nome ao kit', variant: 'destructive' }); return; }
     if (!(pieces >= 2 && pieces <= 20)) { toast({ title: 'O kit precisa ter de 2 a 20 peças', variant: 'destructive' }); return; }
     if (!(price > 0)) { toast({ title: 'Informe o valor do kit', variant: 'destructive' }); return; }
+    // Grava o kit e abre a edição de modelos do kit recém-criado
     const { data, error } = await db.from('live_kits').insert({ tenant_id: tenant!.id, name, pieces, price, sort: kits.length }).select('id').single();
     if (error) { toast({ title: 'Não foi possível salvar', description: error.message, variant: 'destructive' }); return; }
     setForm({ name: '', pieces: '3', price: '' });
@@ -89,12 +108,14 @@ export function KitsManager() {
     load();
   }
 
+  /** Atualiza campos de um kit no banco e na lista da tela (usado ao sair dos campos e nos interruptores). */
   async function updateKit(k: KitRow, patch: Partial<KitRow>) {
     const { error } = await db.from('live_kits').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', k.id);
     if (error) { toast({ title: 'Não foi possível salvar', description: error.message, variant: 'destructive' }); return; }
     setKits((prev) => prev.map((x) => (x.id === k.id ? { ...x, ...patch } : x)));
   }
 
+  /** Exclui um kit depois de confirmar (pedidos já feitos não mudam). */
   async function removeKit(k: KitRow) {
     if (!window.confirm(`Excluir o kit "${k.name}"? Pedidos já feitos não mudam.`)) return;
     const { error } = await db.from('live_kits').delete().eq('id', k.id);
@@ -103,6 +124,7 @@ export function KitsManager() {
     load();
   }
 
+  /** Adiciona ou tira um modelo do kit em `live_kit_products` (erro 23505 = já estava vinculado, é ignorado). */
   async function toggleModel(k: KitRow, p: Prod, add: boolean) {
     const { error } = add
       ? await db.from('live_kit_products').insert({ tenant_id: tenant!.id, kit_id: k.id, product_id: p.id })
@@ -112,11 +134,13 @@ export function KitsManager() {
     setNames((prev) => new Map(prev).set(p.id, p));
   }
 
+  // Kit que está aberto para escolher modelos e os ids dos modelos dele
   const current = kits.find((k) => k.id === editing) || null;
   const currentIds = current ? links.get(current.id) || new Set<number>() : new Set<number>();
 
   return (
     <div className="space-y-4">
+      {/* Card: liga/desliga a função de kits */}
       <Card className="p-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -130,6 +154,7 @@ export function KitsManager() {
         </div>
       </Card>
 
+      {/* Card: lista de kits (edição inline) + formulário de novo kit */}
       <Card className="p-4 space-y-3">
         <h3 className="font-semibold">Kits</h3>
         {kits.length > 0 && (
@@ -159,6 +184,7 @@ export function KitsManager() {
         </div>
       </Card>
 
+      {/* Card: modelos do kit selecionado (etiquetas removíveis + busca para adicionar) */}
       {current && (
         <Card className="p-4 space-y-3">
           <h3 className="font-semibold">Modelos do kit "{current.name}" · {current.pieces} peças por {brl(current.price)}</h3>

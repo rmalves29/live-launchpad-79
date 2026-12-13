@@ -1,7 +1,14 @@
 // Expira reservas vencidas: cancela pedido, devolve estoque, libera próximo da fila.
+//
+// Edge function "waitlist-expire-reservations": pega até 50 reservas da fila de espera já avisadas ("notified")
+// cujo prazo passou. Se o pedido foi pago, marca como convertida; se não, cancela o pedido, devolve o estoque e
+// marca a reserva como expirada. Tabelas: product_waitlist, orders, products.
+// Quem chama: não há chamada no código do app nem nas migrations (deve ser agendada à parte, ex.: cron do painel).
+// ATENÇÃO: apesar da frase acima, a função NÃO chama o próximo da fila (isso é a waitlist-process-next).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 const corsHeaders = {
+  /** Cabeçalhos CORS. */
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
@@ -15,6 +22,7 @@ Deno.serve(async (req) => {
   );
 
   const now = new Date().toISOString();
+  // Reservas avisadas com prazo vencido (até 50 por rodada)
   const { data: expired } = await supabase
     .from('product_waitlist')
     .select('id, tenant_id, product_id, qty, order_id, customer_phone, customer_name')
@@ -42,6 +50,7 @@ Deno.serve(async (req) => {
         }).eq('id', w.order_id);
 
         // Restaura estoque manualmente (caso não exista trigger automático)
+        // ATENÇÃO: se houver gatilho no banco que devolve estoque ao cancelar o pedido, o estoque volta em dobro aqui.
         const { data: prod } = await supabase.from('products').select('stock').eq('id', w.product_id).single();
         if (prod) {
           await supabase.from('products').update({ stock: (prod.stock || 0) + w.qty }).eq('id', w.product_id);

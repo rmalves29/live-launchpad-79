@@ -1,4 +1,9 @@
+/**
+ * Testes (Deno) das regras do sorteio por grupos (members.ts): telefone, leitura de participantes da UazAPI/Z-API,
+ * junção dos grupos sem repetir, sorteio sem ganhador repetido e com distribuição justa, e entradas/saídas depois da leitura.
+ */
 import { buildPool, drawWinners, normPhone, participantIsAdmin, toMembers } from "./members.ts";
+/** Compara dois valores como JSON e dá erro com a mensagem "m" se forem diferentes. */
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`); };
 
 Deno.test("normaliza telefone", () => {

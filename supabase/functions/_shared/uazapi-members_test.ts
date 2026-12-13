@@ -1,3 +1,4 @@
+// Testes (Deno) de _shared/uazapi-members.ts: participantes ausentes viram erro, nova tentativa e plano B pela lista.
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import { createUazapiMembers, extractParticipants } from "./uazapi-members.ts";
 

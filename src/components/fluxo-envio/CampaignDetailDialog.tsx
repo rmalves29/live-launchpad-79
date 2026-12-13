@@ -1,3 +1,16 @@
+/**
+ * CampaignDetailDialog — janela de detalhes de uma campanha do Fluxo de Envio (grupos VIP).
+ *
+ * O que faz: mostra os números da campanha (cliques no link, entradas, saídas, participantes, grupos cheios
+ * e disponíveis), o link de convite público (/fluxo/<loja>/<campanha>), o Pixel do Facebook, a configuração de
+ * auto-clonagem de grupo e a lista de grupos ligados à campanha (com abrir/fechar entrada e % de distribuição).
+ *
+ * Quem usa: CampaignsManager (abre ao clicar numa campanha).
+ * Banco: fe_campaigns (pixel, auto-clonagem, molde do grupo, stats_since), fe_campaign_groups (vínculos e pesos),
+ *   fe_groups (grupos ativos onde o número é admin), fe_link_clicks (cliques), fe_group_events (entradas/saídas).
+ * Edge Function: "fe-spawn-group" (cria um grupo novo na hora a partir do molde).
+ * Regra: os números contam a partir de stats_since (quando a campanha foi "zerada"), se existir.
+ */
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -18,6 +31,7 @@ import {
   CheckSquare, Square, Settings, LogOut, Sparkles, PlusCircle, Loader2,
 } from 'lucide-react';
 
+/** Props: id/nome/slug da campanha aberta (id null = janela fechada), fechar e avisar a tela-mãe para recarregar. */
 interface CampaignDetailDialogProps {
   campaignId: string | null;
   campaignName: string;
@@ -26,6 +40,7 @@ interface CampaignDetailDialogProps {
   onRefresh: () => void;
 }
 
+/** Vínculo campanha↔grupo (fe_campaign_groups). weight_percent = % dos novos membros que vai para o grupo (null = automático). */
 interface CampaignGroup {
   id: string;
   group_id: string;
@@ -33,6 +48,7 @@ interface CampaignGroup {
 }
 
 
+/** Grupo de WhatsApp (fe_groups) com contagem de participantes, limite e se a entrada está aberta. */
 interface FeGroup {
   id: string;
   group_jid: string;
@@ -45,6 +61,7 @@ interface FeGroup {
   invite_link: string | null;
 }
 
+/** Números mostrados nos cartões do topo. */
 interface Stats {
   clicks: number;
   entries: number;
@@ -56,6 +73,7 @@ interface Stats {
   availableGroups: number;
 }
 
+/** Janela de detalhes da campanha. Carrega os dados sempre que a campanha aberta muda. */
 export default function CampaignDetailDialog({
   campaignId, campaignName, campaignSlug, onClose, onRefresh,
 }: CampaignDetailDialogProps) {
@@ -88,11 +106,14 @@ export default function CampaignDetailDialog({
   const [templateMaxParticipants, setTemplateMaxParticipants] = useState(1000);
   const [savingSpawn, setSavingSpawn] = useState(false);
   const [spawningNow, setSpawningNow] = useState(false);
+    // ===== Seção: Carregamento dos dados e cálculo dos números =====
+    /** Busca vínculos, grupos, cliques e configuração da campanha e calcula os números dos cartões. */
   const fetchData = useCallback(async () => {
     if (!campaignId || !tenant) return;
     setLoading(true);
 
     try {
+            // Busca em paralelo: vínculos da campanha, grupos ativos/admin da loja, total de cliques e config da campanha
       const [{ data: cgData }, { data: gData }, { count: clickCount }, { data: campData }] = await Promise.all([
         supabase
           .from('fe_campaign_groups' as any)
@@ -118,6 +139,7 @@ export default function CampaignDetailDialog({
           .maybeSingle(),
       ]);
 
+            // Preenche os campos de Pixel e de auto-clonagem (molde do grupo) com o que está salvo
       setFacebookPixelId((campData as any)?.facebook_pixel_id || '');
       setAutoSpawnEnabled((campData as any)?.auto_spawn_enabled ?? false);
       setSpawnMargin((campData as any)?.spawn_margin ?? 3);
@@ -127,6 +149,7 @@ export default function CampaignDetailDialog({
       setTemplateImageUrl(tpl.image_url || '');
       setTemplateMaxParticipants(tpl.max_participants || 1000);
 
+            // Só considera vínculos com grupos visíveis (ativos e onde o número é admin)
       const cgs = (cgData || []) as unknown as CampaignGroup[];
       const groups = (gData || []) as unknown as FeGroup[];
       const visibleGroupIds = new Set(groups.map((group) => group.id));
@@ -143,6 +166,7 @@ export default function CampaignDetailDialog({
       setHasPendingChanges(false);
 
 
+            // Participantes, grupos cheios e grupos com vaga entre os grupos ligados à campanha
       const cgGroupIds = visibleCampaignGroups.map((campaignGroup) => campaignGroup.group_id);
       const linkedGroups = groups.filter((group) => cgGroupIds.includes(group.id));
       const totalParticipants = linkedGroups.reduce((sum, group) => sum + (group.participant_count || 0), 0);
@@ -164,6 +188,7 @@ export default function CampaignDetailDialog({
       const [{ count: joinCount }, { count: leaveCount }] = await Promise.all([eventCount('join'), eventCount('leave')]);
       const entries = joinCount || 0;
       const exits = leaveCount || 0;
+            // Grupos que também estão em outra campanha da mesma loja (participantes contam nas duas)
       const sharedIds = new Set<string>();
       if (cgGroupIds.length > 0) {
         const { data: otherLinks, error } = await supabase
@@ -177,6 +202,7 @@ export default function CampaignDetailDialog({
       }
       setSharedGroupIds(sharedIds);
 
+            // Se a campanha foi zerada, recontar os cliques só a partir de stats_since
       let clicks = clickCount || 0;
       if (statsSince) {
         const { count: clicksSince } = await supabase
@@ -204,6 +230,8 @@ export default function CampaignDetailDialog({
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+    // ===== Seção: Ações de grupos, pixel e auto-clonagem =====
+    /** Marca/desmarca um grupo na lista "Gerenciar" (só na tela; grava ao clicar em Salvar). */
   const toggleGroupLocally = (groupId: string) => {
     setPendingGroupIds(prev => {
       const next = new Set(prev);
@@ -217,10 +245,12 @@ export default function CampaignDetailDialog({
     setHasPendingChanges(true);
   };
 
+    /** Salva a lista de grupos da campanha: apaga todos os vínculos e recria os marcados, mantendo os pesos digitados. */
   const saveGroupChanges = async () => {
     if (!campaignId) return;
     setSaving(true);
     try {
+            // ATENÇÃO: apaga também vínculos com grupos que não aparecem na tela (inativos/sem admin) e não confere erro do delete/insert.
       // Remove all existing links
       await supabase.from('fe_campaign_groups' as any).delete().eq('campaign_id', campaignId);
 
@@ -247,6 +277,7 @@ export default function CampaignDetailDialog({
     }
   };
 
+    /** Grava o ID do Pixel do Facebook da campanha (usado no link de redirecionamento). Não confere erro. */
   const savePixelId = async () => {
     if (!campaignId) return;
     setSavingPixel(true);
@@ -258,6 +289,7 @@ export default function CampaignDetailDialog({
     setSavingPixel(false);
   };
 
+    /** Grava a auto-clonagem: ligada/desligada, margem de vagas e molde do grupo (nome, descrição, imagem, limite). */
   const saveSpawnConfig = async () => {
     if (!campaignId) return;
     setSavingSpawn(true);
@@ -285,6 +317,7 @@ export default function CampaignDetailDialog({
     }
   };
 
+    /** Botão "Criar grupo agora": salva o molde e chama fe-spawn-group. Se um grupo foi criado há < 2 min, a função pula. */
   const spawnGroupNow = async () => {
     if (!campaignId || !tenant) return;
     setSpawningNow(true);
@@ -321,6 +354,7 @@ export default function CampaignDetailDialog({
     }
   };
 
+    /** Abre/fecha a entrada de novos membros num grupo (fe_groups.is_entry_open). */
   const toggleEntryOpen = async (group: FeGroup) => {
     const newValue = !group.is_entry_open;
     await supabase
@@ -330,10 +364,12 @@ export default function CampaignDetailDialog({
     setAllGroups(prev => prev.map(g => g.id === group.id ? { ...g, is_entry_open: newValue } : g));
   };
 
+    /** Atualiza o % digitado de um grupo (só na tela). */
   const updateGroupWeight = (groupId: string, value: string) => {
     setGroupWeights((prev) => ({ ...prev, [groupId]: value }));
   };
 
+    /** Ao sair do campo de %, grava o peso (limitado de 0 a 100; vazio = automático) em fe_campaign_groups. */
   const commitGroupWeight = async (groupId: string) => {
     if (!campaignId) return;
     const raw = groupWeights[groupId];
@@ -347,6 +383,7 @@ export default function CampaignDetailDialog({
     setCampaignGroups((prev) => prev.map((cg) => cg.group_id === groupId ? { ...cg, weight_percent } : cg));
   };
 
+    /** Soma dos % configurados (0 = distribuição igual entre os grupos). */
   const weightsSum = campaignGroups.reduce((s, cg) => {
     const raw = groupWeights[cg.group_id];
     const num = raw === '' || raw == null ? null : Number(raw);
@@ -354,16 +391,19 @@ export default function CampaignDetailDialog({
   }, 0);
 
 
+    /** Link público de convite da campanha: https://app.cartzy.com.br/fluxo/<slug da loja>/<slug da campanha>. */
   const getCampaignLink = () => {
     if (!tenant) return '';
     return `https://app.cartzy.com.br/fluxo/${tenant.slug}/${campaignSlug}`;
   };
 
+    /** Copia o link de convite. */
   const copyLink = () => {
     navigator.clipboard.writeText(getCampaignLink());
     toast({ title: 'Link copiado!' });
   };
 
+    /** Cartões de números do topo da janela. */
   const statCards = [
     { icon: MousePointerClick, value: stats.clicks.toLocaleString(), label: 'Clicks', color: 'text-primary' },
     { icon: ArrowRightToLine, value: stats.entries.toLocaleString(), label: 'Entraram', color: 'text-primary' },
@@ -375,6 +415,7 @@ export default function CampaignDetailDialog({
     { icon: Square, value: stats.availableGroups.toLocaleString(), label: 'Grupos disponíveis', color: 'text-primary' },
   ];
 
+    // ===== Seção: Tela =====
   return (
     <Dialog open={!!campaignId} onOpenChange={() => onClose()}>
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
@@ -386,6 +427,7 @@ export default function CampaignDetailDialog({
           <div className="py-8 text-center text-muted-foreground">Carregando...</div>
         ) : (
           <div className="space-y-6">
+                        {/* Cartões de números */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {statCards.map((statCard, index) => (
                 <div key={index} className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 p-4">
@@ -401,6 +443,7 @@ export default function CampaignDetailDialog({
               ))}
             </div>
 
+                        {/* Link de convite */}
             <div className="space-y-2 rounded-xl border border-border bg-muted/50 p-4">
               <Label className="text-sm font-semibold">Link de convite</Label>
               <div className="flex items-center gap-2">
@@ -411,6 +454,7 @@ export default function CampaignDetailDialog({
               </div>
             </div>
 
+                        {/* Pixel do Facebook */}
             <div className="space-y-2 rounded-xl border border-border bg-muted/50 p-4">
               <Label className="text-sm font-semibold">ID do Pixel do Facebook</Label>
               <p className="text-xs text-muted-foreground">
@@ -429,6 +473,7 @@ export default function CampaignDetailDialog({
               </div>
             </div>
 
+                        {/* Auto-clonagem de grupo */}
             <div className="space-y-3 rounded-xl border border-primary/20 bg-gradient-to-br from-primary/5 to-transparent p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
@@ -520,6 +565,7 @@ export default function CampaignDetailDialog({
               )}
             </div>
 
+                        {/* Grupos vinculados: modo "Gerenciar" (marcar/desmarcar) ou lista com entrada aberta e % */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <Label className="text-sm font-semibold">Grupos vinculados ({campaignGroups.length})</Label>

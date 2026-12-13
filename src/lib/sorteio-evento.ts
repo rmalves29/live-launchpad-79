@@ -1,8 +1,11 @@
 // Regras puras do sorteio de eventos (Live > Sorteios). Sem acesso a banco nem a tela:
 // quem escolhe o ganhador é o servidor (função SQL sorteio_evento_sortear).
+// Quem usa: telas src/pages/sorteio/EventRaffles.tsx e EventRaffleModal.tsx (roleta de nomes na tela).
 
+/** Tipo do evento: live (mostra o @) ou bazar (mostra o telefone). */
 export type TipoEvento = 'live' | 'bazar';
 
+/** Uma pessoa que pode ganhar: contatos, pedidos e situação do pagamento. */
 export interface Participante {
   chave: string;
   phone: string | null;
@@ -13,6 +16,7 @@ export interface Participante {
   payment_status: string;
 }
 
+/** Nome amigável de cada tipo de evento (orders.event_type). */
 const NOMES_EVENTO: Record<string, string> = {
   BAZAR: 'Bazar',
   LIVE: 'Live',
@@ -22,16 +26,20 @@ const NOMES_EVENTO: Record<string, string> = {
   INSTAGRAM_COMMENT: 'Comentários do Instagram',
 };
 
+/** Tipos de evento conhecidos. */
 export const EVENTOS_CONHECIDOS = Object.keys(NOMES_EVENTO);
 
+/** Nome amigável do evento (ou o código, se for desconhecido). */
 export function nomeEvento(eventType: string): string {
   return NOMES_EVENTO[eventType] || eventType;
 }
 
+/** Bazar é "bazar"; todo o resto conta como "live". */
 export function tipoDoEvento(eventType: string): TipoEvento {
   return eventType === 'BAZAR' ? 'bazar' : 'live';
 }
 
+/** Deixa só os números. */
 function soDigitos(v: string | null | undefined): string {
   return (v || '').replace(/\D/g, '');
 }
@@ -111,6 +119,7 @@ export function progressoGiro(t: number): number {
   return (a / 2 + ((1 - a) * (1 - (1 - u) ** 3)) / 3) / total;
 }
 
+/** Texto da situação do pagamento: Pago, Pago em parte ou Não pago. */
 export function nomeStatusPagamento(status: string): string {
   if (status === 'pago') return 'Pago';
   if (status === 'parcial') return 'Pago em parte';

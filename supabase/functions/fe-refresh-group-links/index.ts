@@ -1,12 +1,23 @@
+/**
+ * fe-refresh-group-links — atualiza os links de convite dos grupos VIP (Fluxo de Envio) guardados em fe_groups.
+ *
+ * Quem chama: a tela do Fluxo de Envio, com o tenant_id da loja.
+ * O que faz: lê as credenciais em integration_whatsapp, pega só os grupos em que o número da loja é admin
+ * (só admin consegue ver/gerar o link), consulta o link atual no provedor (UazAPI ou Z-API) e grava em fe_groups
+ * quando mudou. Devolve quantos grupos foram verificados, atualizados e quantos falharam.
+ * ATENÇÃO: não há trava de quem chama — a verificação de chamador só registra (não bloqueia); qualquer um com o tenant_id dispara a atualização.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { observeCaller } from "../_shared/internal-auth.ts";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+/** Roda a função em todos os itens com no máximo "concurrency" chamadas ao mesmo tempo; devolve os resultados na ordem. */
 async function parallelLimit<T, R>(
   items: T[],
   concurrency: number,
@@ -25,6 +36,7 @@ async function parallelLimit<T, R>(
   return results;
 }
 
+/** UazAPI: busca o link de convite do grupo (null se não conseguir). */
 // Endpoint confirmado via OpenAPI spec (docs.uazapi.com/openapi-bundled.json):
 // POST /group/info com { groupjid, getInviteLink: true } retorna o campo invite_link.
 async function fetchUazapiInviteLink(
@@ -47,6 +59,7 @@ async function fetchUazapiInviteLink(
   }
 }
 
+/** Z-API: busca o link de convite nos dados do grupo (completos e, se falhar, leves); null se não conseguir. */
 async function fetchZapiInviteLink(
   baseUrl: string, zapiHeaders: Record<string, string>, groupPhone: string,
 ): Promise<string | null> {
@@ -63,6 +76,7 @@ async function fetchZapiInviteLink(
   }
 }
 
+// ===== Seção: Entrada da função =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -81,6 +95,7 @@ serve(async (req) => {
       });
     }
 
+    // Credenciais do WhatsApp da loja
     const { data: waConfig } = await supabase
       .from("integration_whatsapp")
       .select("zapi_instance_id, zapi_token, zapi_client_token, provider, uazapi_url, uazapi_token")
@@ -117,6 +132,7 @@ serve(async (req) => {
     let updated = 0;
     let failed = 0;
 
+    // ===== Seção: Atualização pela UazAPI (10 grupos por vez) =====
     if (provider === "uazapi") {
       const uazUrl = ((waConfig as any).uazapi_url || "").replace(/\/+$/, "");
       const uazTok = (waConfig as any).uazapi_token || "";
@@ -138,6 +154,7 @@ serve(async (req) => {
           console.warn(`[fe-refresh-group-links] não obteve link para ${g.group_jid} (${g.group_name})`);
         }
       });
+    // ===== Seção: Atualização pela Z-API (15 grupos por vez) =====
     } else {
       if (!waConfig.zapi_instance_id || !waConfig.zapi_token) {
         return new Response(JSON.stringify({ error: "Z-API não configurada para este tenant" }), {
@@ -163,6 +180,7 @@ serve(async (req) => {
       });
     }
 
+    // Resumo do que foi feito
     return new Response(JSON.stringify({
       checked: groups.length,
       updated,

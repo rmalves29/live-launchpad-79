@@ -1,6 +1,11 @@
 /**
  * Declaração de conteúdo dos pedidos (A4 ou etiqueta térmica 10x15), dentro da tela de Etiquetas dos Correios.
  * O remetente vem dos dados da empresa (Configurações > Empresa); o destinatário, do pedido; os itens, do carrinho do pedido.
+ *
+ * Usado por: CorreiosIntegration.tsx (tela Integrações > Correios).
+ * Tabelas lidas: `tenants` (dados da empresa = remetente), `orders` (100 últimos pedidos pagos e não cancelados),
+ * `cart_items` (itens de cada pedido), `customers` (CPF do cliente pelo telefone) e `app_settings` (peso padrão por item).
+ * A impressão em si é feita por `printDeclarations` (src/lib/content-declaration.ts), que abre a janela de impressão.
  */
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -14,10 +19,12 @@ import { useToast } from '@/hooks/use-toast';
 import { FileText, Loader2, Info, AlertTriangle } from 'lucide-react';
 import { printDeclarations, formatCepBr, type DeclarationData, type DeclarationFormat } from '@/lib/content-declaration';
 
+/** Propriedades: id da loja (tenant). */
 interface Props {
   tenantId: string;
 }
 
+/** Colunas do pedido usadas para montar o destinatário e achar os itens (cart_id). */
 interface OrderRow {
   id: number;
   customer_name: string | null;
@@ -35,11 +42,14 @@ interface OrderRow {
   created_at: string | null;
 }
 
+/** Formata número como reais (R$). */
 const brl = (v: number) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 // pedidos de retirada na loja não são postados
 const isPickup = (o: OrderRow) => /retirada|retirar/i.test(o.observation || '');
 
+// ===== Seção: Componente e dados =====
+/** Cartão "Declaração de conteúdo": escolher formato, marcar pedidos e imprimir. */
 export default function CorreiosDeclaration({ tenantId }: Props) {
   const { toast } = useToast();
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -47,6 +57,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
   const [hidePickup, setHidePickup] = useState(true);
   const [printing, setPrinting] = useState(false);
 
+  // Dados da empresa (remetente da declaração).
   const { data: company } = useQuery({
     queryKey: ['declaration-company', tenantId],
     queryFn: async () => {
@@ -61,6 +72,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
     enabled: !!tenantId,
   });
 
+  // 100 pedidos pagos mais recentes, sem os cancelados.
   const { data: orders, isLoading } = useQuery({
     queryKey: ['declaration-orders', tenantId],
     queryFn: async () => {
@@ -78,8 +90,10 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
     enabled: !!tenantId,
   });
 
+  // Pedidos mostrados na lista (sem os de retirada, se a opção "Ocultar retirada na loja" estiver marcada).
   const shown = useMemo(() => (orders || []).filter((o) => !(hidePickup && isPickup(o))), [orders, hidePickup]);
 
+  // Lista dos dados da empresa que faltam para o remetente; com algo faltando, o botão de imprimir fica desabilitado.
   const missingCompany = useMemo(() => {
     if (!company) return [] as string[];
     const miss: string[] = [];
@@ -91,6 +105,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
     return miss;
   }, [company]);
 
+  /** Marca/desmarca um pedido. */
   const toggle = (id: number) =>
     setSelected((prev) => {
       const n = new Set(prev);
@@ -99,12 +114,18 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
     });
   const allSelected = shown.length > 0 && shown.every((o) => selected.has(o.id));
 
+  // ===== Seção: Impressão =====
+  /**
+   * Monta uma declaração por pedido marcado e manda imprimir.
+   * Pula (e avisa) pedidos sem itens ou sem CEP/cidade/UF. Peso = quantidade de peças x peso padrão (mínimo 0,01 kg).
+   */
   async function handlePrint() {
     if (!company || missingCompany.length) return;
     const chosen = shown.filter((o) => selected.has(o.id));
     if (!chosen.length) return;
     setPrinting(true);
     try {
+      // Busca de uma vez os itens dos carrinhos, os CPFs dos clientes (pelo telefone) e o peso padrão por item.
       const cartIds = chosen.map((o) => o.cart_id).filter((x): x is number => x != null);
       const phones = [...new Set(chosen.map((o) => o.customer_phone).filter(Boolean))];
 
@@ -119,6 +140,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
       ]);
       if (itemsRes.error) throw itemsRes.error;
 
+      // Organiza os itens por carrinho e os CPFs por telefone; peso padrão vem da primeira linha de app_settings (0,01 kg se não houver).
       const itemsByCart = new Map<number, any[]>();
       for (const it of (itemsRes.data || []) as any[]) {
         itemsByCart.set(it.cart_id, [...(itemsByCart.get(it.cart_id) || []), it]);
@@ -127,6 +149,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
       for (const c of (cpfRes.data || []) as any[]) if (c.cpf) cpfByPhone.set(c.phone, c.cpf);
       const unitWeight = Number((setRes.data as any)?.default_weight_kg) > 0 ? Number((setRes.data as any).default_weight_kg) : 0.01;
 
+      // Monta remetente (empresa), destinatário (pedido) e itens de cada declaração.
       const list: DeclarationData[] = [];
       const skipped: number[] = [];
       for (const o of chosen) {
@@ -184,6 +207,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
     }
   }
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -212,6 +236,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
           </Alert>
         )}
 
+        {/* Formato, opção de ocultar retirada e botão de imprimir */}
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
             <Label htmlFor="decl_format">Formato</Label>
@@ -235,6 +260,7 @@ export default function CorreiosDeclaration({ tenantId }: Props) {
           </Button>
         </div>
 
+        {/* Lista de pedidos para marcar */}
         {isLoading ? (
           <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin" /></div>
         ) : shown.length === 0 ? (

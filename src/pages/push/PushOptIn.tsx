@@ -1,3 +1,10 @@
+/**
+ * Página pública onde a cliente final ativa as notificações push de uma loja.
+ * Quem usa: link público da loja (/t/:slug/push), aberto pela cliente no celular.
+ * Busca a loja pelo slug (hook de tenant por slug) e grava a inscrição pelo módulo push-client
+ * (que registra o navegador e salva nome/telefone ligados à loja).
+ * Regra importante: no iPhone só funciona se o site estiver instalado na Tela de Início.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { BellRing, CheckCircle2, Loader2 } from 'lucide-react';
@@ -30,10 +37,13 @@ export default function PushOptIn() {
   const [alreadySubscribed, setAlreadySubscribed] = useState(false);
   const [done, setDone] = useState(false);
 
+  // Situação do navegador: iPhone fora da Tela de Início ou navegador sem suporte a push
   const iosBlocked = isIosSafariNotStandalone();
   const unsupported = !isPushSupported() && !iosBlocked;
+  // Cor principal da loja (usada no fundo, ícone e botões); roxo padrão se a loja não tiver
   const primary = tenant?.primary_color || '#4f46e5';
 
+  // Ao abrir, verifica se este aparelho já tem uma inscrição push ativa
   useEffect(() => {
     (async () => {
       const sub = await getExistingSubscription();
@@ -41,6 +51,7 @@ export default function PushOptIn() {
     })();
   }, []);
 
+  /** Formata o telefone digitado como (11) 99999-9999 enquanto a cliente digita. */
   const formatPhone = (v: string) => {
     const d = v.replace(/\D/g, '').slice(0, 11);
     if (d.length <= 2) return d;
@@ -49,13 +60,16 @@ export default function PushOptIn() {
     return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
   };
 
+  /** Só libera o botão quando o telefone tem pelo menos 10 dígitos e a loja foi encontrada. */
   const canSubmit = useMemo(() => {
     const d = phone.replace(/\D/g, '');
     return d.length >= 10 && !!tenant?.id;
   }, [phone, tenant]);
 
+  /** Ativa as notificações: valida o navegador, inscreve o aparelho e salva nome/telefone da cliente. */
   const handleActivate = async () => {
     if (!tenant?.id) return;
+    // iPhone fora da Tela de Início: só avisa como instalar
     if (iosBlocked) {
       toast({
         title: 'Adicione o site à Tela de Início',
@@ -68,6 +82,7 @@ export default function PushOptIn() {
       return;
     }
     setSaving(true);
+    // Inscreve o navegador e envia nome/telefone (só números) para a loja
     const res = await subscribePush({
       tenantId: tenant.id,
       name: name.trim() || undefined,
@@ -85,6 +100,7 @@ export default function PushOptIn() {
     }
   };
 
+  // ===== Seção: Telas de carregando e loja não encontrada =====
   if (loading) {
     return (
       <div className="min-h-screen grid place-items-center bg-slate-50">
@@ -104,6 +120,7 @@ export default function PushOptIn() {
     );
   }
 
+  // ===== Seção: Tela principal (cartão de ativação) =====
   return (
     <div
       className="min-h-screen flex items-center justify-center px-4 py-10"
@@ -117,6 +134,7 @@ export default function PushOptIn() {
             className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full"
             style={{ backgroundColor: `${primary}20` }}
           >
+            {/* Ícone do topo: sino antes de ativar, check depois de ativado */}
             {done ? (
               <CheckCircle2 className="h-8 w-8" style={{ color: primary }} />
             ) : (
@@ -124,6 +142,7 @@ export default function PushOptIn() {
             )}
           </div>
 
+          {/* Logo e nome da loja */}
           {tenant.logo_url && (
             <img
               src={tenant.logo_url}
@@ -133,8 +152,10 @@ export default function PushOptIn() {
           )}
           <h1 className="text-xl font-bold text-slate-900">{tenant.name}</h1>
 
+          {/* Três situações: acabou de ativar / aparelho já inscrito (atualizar cadastro) / ainda não ativou */}
           {done ? (
             <>
+              {/* Mensagem de sucesso e botão para voltar à loja */}
               <p className="text-sm text-slate-600 mt-3">
                 Notificações ativadas com sucesso. A partir de agora você recebe promoções,
                 lançamentos e o status do seu pedido direto na tela do celular.
@@ -149,6 +170,7 @@ export default function PushOptIn() {
             </>
           ) : alreadySubscribed ? (
             <>
+              {/* Aparelho já inscrito: formulário para atualizar nome/telefone */}
               <p className="text-sm text-slate-600 mt-3">
                 Este dispositivo já está inscrito nas notificações. Se quiser atualizar seu
                 cadastro, informe seus dados abaixo.
@@ -179,6 +201,7 @@ export default function PushOptIn() {
             </>
           ) : (
             <>
+              {/* Ainda não inscrito: avisos de compatibilidade e formulário de ativação */}
               <p className="text-sm text-slate-600 mt-3">
                 Ative as notificações e receba promoções, lançamentos e o status do seu pedido
                 direto na tela do seu celular.
@@ -196,6 +219,7 @@ export default function PushOptIn() {
                 </div>
               )}
 
+              {/* Formulário: nome (opcional) e WhatsApp */}
               <div className="mt-5 space-y-3 text-left">
                 <div>
                   <Label className="text-xs">Nome (opcional)</Label>

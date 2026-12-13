@@ -1,11 +1,21 @@
+/**
+ * melhor-envio-test-token: testa se o token do Melhor Envio salvo pela loja ainda funciona.
+ *
+ * Quem chama: o selo de status do Melhor Envio (src/components/MelhorEnvioStatus.tsx) e src/lib/shipping-utils.ts.
+ * Recebe tenant_id. Tabela: shipping_integrations (provider melhor_envio).
+ * API externa: rota "me" do Melhor Envio v2 (dados da conta dona do token).
+ * Devolve valid true com nome, e-mail e empresa da conta, ou valid false com needs_oauth (precisa reconectar).
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS da resposta. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -86,6 +96,7 @@ serve(async (req) => {
       );
     }
 
+        // Token válido: devolve um resumo da conta e da integração (sandbox e CEP de origem).
     const userData = await meResponse.json();
 
     return new Response(

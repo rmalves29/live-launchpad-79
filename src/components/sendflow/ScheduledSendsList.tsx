@@ -1,3 +1,13 @@
+/**
+ * ScheduledSendsList — lista de envios do SendFlow AGENDADOS (e agendados que foram pausados).
+ * Permite Pausar, Retomar, Editar (data/hora e texto da mensagem) e Cancelar cada agendamento.
+ *
+ * Quem usa: tela /sendflow (src/pages/sendflow/Index.tsx), no fim da página.
+ * Tabelas: sending_jobs (status "scheduled"/"paused", scheduled_at, job_data) e sendflow_tasks
+ * (só para mostrar quais produtos e grupos estão em cada agendamento).
+ * Quem dispara o envio na hora marcada é a função sendflow-check-scheduled (pg_cron, a cada minuto).
+ * Horários sempre no fuso de Brasília (America/Sao_Paulo).
+ */
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -11,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CalendarClock, Loader2, Pause, Pencil, Play, RefreshCw, Square, Package, Users } from 'lucide-react';
 
+/** Um envio agendado (linha de sending_jobs). */
 interface ScheduledJob {
   id: string;
   status: string;
@@ -19,8 +30,10 @@ interface ScheduledJob {
   job_data: any;
 }
 
+/** Fuso horário usado em toda a lista (Brasília). */
 const TZ = 'America/Sao_Paulo';
 
+/** Formata data/hora ISO para "dd/mm/aaaa hh:mm" no horário de Brasília (ou "sem data"). */
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('pt-BR', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'sem data';
 
@@ -32,6 +45,7 @@ const toParts = (iso: string | null) => {
   return { date: d, time: t };
 };
 
+/** Cartão "Envios agendados". Não mostra nada se não houver agendamento. */
 export default function ScheduledSendsList() {
   const { tenant } = useTenant();
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
@@ -43,6 +57,10 @@ export default function ScheduledSendsList() {
   const [time, setTime] = useState('');
   const [message, setMessage] = useState('');
 
+  /**
+   * Carrega os agendamentos da loja (status "scheduled", ou "paused" com paused_from_schedule)
+   * e, para cada um, a lista de códigos de produto e nomes de grupo das tarefas.
+   */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     setLoading(true);
@@ -86,6 +104,7 @@ export default function ScheduledSendsList() {
     load();
   }, [load]);
 
+  /** Cancela o agendamento (pede confirmação). As tarefas da fila ficam como estão; o job cancelado não é processado. */
   const cancel = async (job: ScheduledJob) => {
     if (!window.confirm(`Cancelar o envio agendado para ${fmt(job.scheduled_at)}?`)) return;
     setBusyId(job.id);
@@ -105,6 +124,7 @@ export default function ScheduledSendsList() {
     }
   };
 
+  /** Pausa o agendamento: vira "paused" com a marca paused_from_schedule (não sai até retomar). */
   const pause = async (job: ScheduledJob) => {
     setBusyId(job.id);
     try {
@@ -128,6 +148,10 @@ export default function ScheduledSendsList() {
     }
   };
 
+  /**
+   * Retoma um agendamento pausado: volta para "scheduled". Se o horário já passou,
+   * pergunta e reagenda para agora (sai no próximo minuto).
+   */
   const resume = async (job: ScheduledJob) => {
     const passed = !job.scheduled_at || new Date(job.scheduled_at) <= new Date();
     if (passed && !window.confirm('O horário agendado já passou. Retomar e enviar agora?')) return;
@@ -156,6 +180,7 @@ export default function ScheduledSendsList() {
     }
   };
 
+  /** Abre a janela de edição já preenchida com data, hora e texto atuais. */
   const openEdit = (job: ScheduledJob) => {
     const p = toParts(job.scheduled_at);
     setEditing(job);
@@ -164,6 +189,7 @@ export default function ScheduledSendsList() {
     setMessage(String(job.job_data?.messageTemplate || ''));
   };
 
+  /** Salva a edição: novo horário (precisa ser no futuro) e novo texto da mensagem. */
   const saveEdit = async () => {
     if (!editing) return;
     if (!date || !time) {
@@ -201,6 +227,7 @@ export default function ScheduledSendsList() {
     }
   };
 
+  // Sem agendamentos: não mostra nada.
   if (!jobs.length) return null;
 
   return (
@@ -224,6 +251,7 @@ export default function ScheduledSendsList() {
         </CardHeader>
         <CardContent className="space-y-3">
           {jobs.map((job) => {
+            // Um agendamento: data, botões e resumo de produtos/grupos.
             const info = tasksByJob[job.id];
             return (
               <div key={job.id} className="rounded-xl border p-3 space-y-2">
@@ -273,6 +301,7 @@ export default function ScheduledSendsList() {
         </CardContent>
       </Card>
 
+      {/* Janela de edição do agendamento */}
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent>
           <DialogHeader>

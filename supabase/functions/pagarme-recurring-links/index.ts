@@ -1,11 +1,20 @@
+/**
+ * pagarme-recurring-links — painel do super admin para os LINKS de assinatura recorrente da Pagar.me (conta do Cartzy).
+ * Ações (body validado por RequestSchema em service.ts): list (lista os links salvos), create (cria o plano mensal e o link
+ * de pagamento na Pagar.me e salva), inspect (consulta plano e link na Pagar.me) e deactivate (cancela o link).
+ * Quem chama: a tela de super admin dos links recorrentes. Só super_admin. Tabelas: profiles, pagarme_recurring_links.
+ * Os pagamentos desses links são creditados por pagarme-subscription-webhook e conferidos por pagarme-reconcile.
+ */
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { RequestSchema, roleStatus, planPayload, linkPayload, requestPagarme } from './service.ts';
 
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 });
 
+// ===== Seção: Entrada e permissão (só super admin) =====
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   try {
@@ -24,10 +33,12 @@ Deno.serve(async (req) => {
     if (roleStatus(profile?.role) !== 200) return json({ success: false, error: 'Forbidden: super_admin role required' }, 403);
     if (req.method !== 'POST') return json({ success: false, error: 'Use POST' }, 405);
 
+    // Lê e valida o corpo da requisição
     let input;
     try { input = await req.json(); } catch { return json({ success: false, error: 'JSON inválido' }, 400); }
     const parsed = RequestSchema.safeParse(input);
     if (!parsed.success) return json({ success: false, error: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ') }, 400);
+    // Lista todos os links salvos, em blocos de 1000
     if (parsed.data.action === 'list') {
       const rows = [];
       for (let from = 0; ; from += 1000) {
@@ -42,6 +53,7 @@ Deno.serve(async (req) => {
     const apiKey = Deno.env.get('PAGARME_ORDERZAP_API_KEY');
     if (!apiKey) return json({ success: false, error: 'PAGARME_ORDERZAP_API_KEY não configurada' });
 
+    // Consulta um plano (e opcionalmente um link) direto na Pagar.me
     if (parsed.data.action === 'inspect') {
       const { plan_id, link_id } = parsed.data;
       const plan = await requestPagarme(`/plans/${encodeURIComponent(plan_id)}`, undefined, apiKey, fetch, 'GET');
@@ -55,6 +67,7 @@ Deno.serve(async (req) => {
       return json({ success: true, plan: plan.body, payment_link: paymentLink });
     }
 
+    // Cancela o link na Pagar.me e marca como cancelado no banco
     if (parsed.data.action === 'deactivate') {
       const { link_id } = parsed.data;
       const canceled = await requestPagarme(`/paymentlinks/${encodeURIComponent(link_id)}/cancel`, {}, apiKey, fetch, 'PATCH');
@@ -64,6 +77,7 @@ Deno.serve(async (req) => {
       return json({ success: true, link_id, status: 'canceled' });
     }
 
+    // ===== Seção: Criação (ação create): plano -> link -> salva no banco =====
     const { name, price, cycles } = parsed.data;
     const plan = await requestPagarme('/plans', planPayload(name, price, cycles), apiKey);
     if (!plan.ok) return json({ success: false, error: 'Pagar.me recusou a criação do plano', pagarme_error: plan.body, pagarme_status: plan.status });

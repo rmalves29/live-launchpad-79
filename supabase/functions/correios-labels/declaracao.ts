@@ -1,7 +1,11 @@
 // Declaração de conteúdo em PDF (pdf-lib), para sair no MESMO arquivo da etiqueta dos Correios:
 // cada pedido sai como "etiqueta + declaração", na mesma ordem. Mesmo conteúdo da tela
 // Integrações > Correios > Declaração de conteúdo (src/lib/content-declaration.ts).
+// Quem usa: correios-labels/index.ts (geração do PDF de etiquetas com declaração junto). Não acessa banco nem API.
 
+// ===== Seção: Tipos dos dados da declaração =====
+
+/** Uma pessoa/empresa da declaração (remetente ou destinatário) com documento e endereço. */
 export interface Parte {
   nome: string;
   documento?: string | null;
@@ -13,11 +17,13 @@ export interface Parte {
   uf: string;
   cep: string;
 }
+/** Um item declarado: descrição, quantidade e valor unitário em reais. */
 export interface ItemDecl {
   descricao: string;
   quantidade: number;
   valorUnit: number;
 }
+/** Tudo o que a declaração de um pedido precisa: número do pedido, remetente, destinatário, itens e peso. */
 export interface Declaracao {
   pedidoId: number | string;
   remetente: Parte;
@@ -26,14 +32,19 @@ export interface Declaracao {
   pesoKg: number;
 }
 
+// ===== Seção: Formatação de textos (CEP, CPF/CNPJ, dinheiro, endereço) =====
+/** Deixa só os números de um texto. */
 const so = (v: string | null | undefined) => String(v || "").replace(/\D/g, "");
+/** Formata o CEP como 00000-000 (se não tiver 8 números, devolve como veio). */
 const cepFmt = (v: string) => (so(v).length === 8 ? `${so(v).slice(0, 5)}-${so(v).slice(5)}` : String(v || ""));
+/** Formata CPF (11 números) ou CNPJ (14 números) com pontos e traço; sem documento devolve um travessão. */
 function docFmt(v: string | null | undefined) {
   const d = so(v);
   if (d.length === 14) return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
   if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
   return d ? String(v) : "—";
 }
+/** Formata um valor em reais no padrão brasileiro (1.234,56), sem o símbolo R$. */
 const reais = (v: number) => (Number(v) || 0).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 // A fonte padrão do PDF (WinAnsi) não tem emoji nem alguns símbolos: troca o que não cabe por espaço.
 const limpa = (s: unknown) =>
@@ -42,12 +53,14 @@ const limpa = (s: unknown) =>
     .replace(/[^\x20-\x7E -ÿ]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+/** Junta rua, número, complemento, bairro, cidade/UF e CEP numa linha só de endereço. */
 const endereco = (p: Parte) =>
   limpa([[p.rua, p.numero].filter(Boolean).join(", "), p.complemento, p.bairro, `${p.cidade}/${p.uf}`, `CEP ${cepFmt(p.cep)}`]
     .filter(Boolean)
     .join(" · ")
     .replace(/·/g, "-"));
 
+// ===== Seção: Conferência e desenho da declaração =====
 /** O que falta para montar a declaração deste pedido (vazio = dá para montar). */
 export function faltaNaDeclaracao(d: Declaracao): string[] {
   const f: string[] = [];
@@ -59,11 +72,16 @@ export function faltaNaDeclaracao(d: Declaracao): string[] {
   return f;
 }
 
+/**
+ * Desenha a declaração de conteúdo dentro do PDF recebido (documento do pdf-lib), em uma ou mais páginas.
+ * Tamanho térmico (10x15 cm) ou A4, conforme o parâmetro termica. Não devolve nada: escreve direto no PDF.
+ */
 // deno-lint-ignore no-explicit-any
 export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boolean, data = new Date()) {
   const { StandardFonts, rgb } = await import("npm:pdf-lib@1.17.1");
   const fonte = await saida.embedFont(StandardFonts.Helvetica);
   const negrito = await saida.embedFont(StandardFonts.HelveticaBold);
+  // Medidas da página, margens e tamanho de letra (térmica é menor que A4)
   const mm = 2.8346;
   const [W, H] = termica ? [100 * mm, 150 * mm] : [595.28, 841.89];
   const M = termica ? 4 * mm : 14 * mm;
@@ -77,6 +95,7 @@ export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boo
   let pagina = saida.addPage([W, H]);
   let y = H - M;
 
+  /** Quebra um texto em linhas que cabem na largura informada (corta palavras grandes demais). */
   const quebra = (txt: string, w: number, f = fonte, tam = fs): string[] => {
     const palavras = limpa(txt).split(" ");
     const linhas: string[] = [];
@@ -96,6 +115,7 @@ export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boo
     if (atual) linhas.push(atual);
     return linhas.length ? linhas : [""];
   };
+  /** Abre uma página nova quando o próximo bloco não cabe mais na atual. */
   const novaPaginaSePreciso = (alt: number) => {
     if (y - alt < M) { pagina = saida.addPage([W, H]); y = H - M; }
   };
@@ -119,6 +139,7 @@ export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boo
     });
     y -= alt;
   };
+  /** Desce o cursor de escrita alguns pontos (espaço em branco). */
   const espaco = (v: number) => { y -= v; };
 
   // título
@@ -127,6 +148,7 @@ export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boo
   pagina.drawText(titulo, { x: (W - negrito.widthOfTextAtSize(titulo, tt)) / 2, y: y - tt, size: tt, font: negrito });
   y -= tt + (termica ? 5 : 10);
 
+  // Blocos de remetente e destinatário (nome, documento e endereço)
   const parte = (rotulo: string, p: Parte, docRot: string) => {
     linha([{ t: rotulo, w: 1, b: true, fundo: true }]);
     linha([{ t: `Nome: ${p.nome}`, w: 0.56 }, { t: `${docRot}: ${docFmt(p.documento)}`, w: 0.44 }]);
@@ -136,6 +158,7 @@ export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boo
   parte("REMETENTE", d.remetente, "CPF/CNPJ");
   parte("DESTINATÁRIO", d.destinatario, "CPF");
 
+  // Tabela de itens: cabeçalho, uma linha por item, total e peso/número do pedido
   const cols = [0.09, 0.55, 0.14, 0.22];
   linha([{ t: "IDENTIFICAÇÃO DOS BENS", w: 1, b: true, fundo: true }]);
   linha([
@@ -166,6 +189,7 @@ export async function desenharDeclaracao(saida: any, d: Declaracao, termica: boo
     { t: `Pedido nº ${d.pedidoId}`, w: cols[2] + cols[3] },
   ]);
 
+  // Texto padrão da declaração (quebrado em linhas)
   espaco(termica ? 4 : 8);
   for (const l of quebra("Declaro que as informações acima são verdadeiras e que o conteúdo não inclui objeto de postagem proibida pela legislação vigente.", largura, fonte, fs * 0.9)) {
     novaPaginaSePreciso(lh);

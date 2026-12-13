@@ -1,3 +1,16 @@
+/**
+ * CampaignsManager — aba "Campanhas" do Fluxo de Envio (grupos VIP de WhatsApp).
+ *
+ * O que faz: lista as campanhas da loja em cartões (cliques, entradas, % de entrada, nº de grupos),
+ * cria campanha nova (nome + slug do link), edita nome/descrição, liga/desliga entrada e "ativa",
+ * exclui, copia o link público e abre os detalhes (CampaignDetailDialog).
+ *
+ * Quem usa: telas do Fluxo de Envio (src/pages/fluxo-envio/).
+ * Banco: fe_campaigns, fe_campaign_groups, fe_link_clicks; entradas vêm de fe_group_events via
+ *   src/lib/fluxo-envio-metrics (fetchAllTenantGroupEvents + summarizeFlowEvents).
+ * Regras: o plano limita quantas campanhas aparecem/podem ser criadas (useFluxoPlanLimits);
+ *   os números contam a partir de stats_since quando a campanha foi zerada.
+ */
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -17,6 +30,7 @@ import {
 import { Label } from '@/components/ui/label';
 import CampaignDetailDialog from './CampaignDetailDialog';
 
+/** Campanha do Fluxo de Envio (tabela fe_campaigns). O slug forma o link /fluxo/<loja>/<slug>. */
 interface FeCampaign {
   id: string;
   tenant_id: string;
@@ -30,6 +44,7 @@ interface FeCampaign {
   stats_since?: string | null;
 }
 
+/** Números resumidos de uma campanha mostrados no cartão. */
 interface CampaignStats {
   clicks: number;
   entries: number;
@@ -37,6 +52,7 @@ interface CampaignStats {
   groupCount: number;
 }
 
+/** Tela de campanhas. Não recebe props: usa a loja logada e o limite do plano. */
 export default function CampaignsManager() {
   const { tenant } = useTenant();
   const { toast } = useToast();
@@ -52,6 +68,8 @@ export default function CampaignsManager() {
   const [editForm, setEditForm] = useState({ name: '', description: '' });
   const [savingEdit, setSavingEdit] = useState(false);
 
+    // ===== Seção: Carregamento das campanhas e números =====
+    /** Busca as campanhas da loja (mais novas primeiro), limitadas ao máximo do plano, e o total real. */
   const fetchCampaigns = useCallback(async () => {
     if (!tenant) return;
     setLoading(true);
@@ -67,6 +85,7 @@ export default function CampaignsManager() {
     setLoading(false);
   }, [tenant, maxCampaigns]);
 
+    /** Para cada campanha calcula cliques (fe_link_clicks), entradas (eventos de grupo) e nº de grupos ligados. */
   const fetchStats = useCallback(async () => {
     if (!tenant || campaigns.length === 0) return;
 
@@ -104,9 +123,12 @@ export default function CampaignsManager() {
   useEffect(() => { fetchCampaigns(); }, [fetchCampaigns]);
   useEffect(() => { fetchStats(); }, [fetchStats]);
 
+    // ===== Seção: Ações (criar, editar, ligar/desligar, excluir, copiar link) =====
+    /** Gera o slug do link a partir do nome (minúsculas, sem acento/símbolo, separado por "-"). */
   const generateSlug = (name: string) =>
     name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
+    /** Cria a campanha, se nome e slug estiverem preenchidos e o limite do plano não foi atingido. */
   const addCampaign = async () => {
     if (!tenant || !newCampaign.name || !newCampaign.slug) {
       toast({ title: 'Preencha nome e slug', variant: 'destructive' });
@@ -133,21 +155,25 @@ export default function CampaignsManager() {
     }
   };
 
+    /** Liga/desliga a entrada de novos membros pela campanha (fe_campaigns.is_entry_open). */
   const toggleCampaignEntry = async (c: FeCampaign) => {
     await supabase.from('fe_campaigns' as any).update({ is_entry_open: !c.is_entry_open } as any).eq('id', c.id);
     fetchCampaigns();
   };
 
+    /** Ativa/desativa a campanha (fe_campaigns.is_active). */
   const toggleCampaignActive = async (c: FeCampaign) => {
     await supabase.from('fe_campaigns' as any).update({ is_active: !c.is_active } as any).eq('id', c.id);
     fetchCampaigns();
   };
 
+    /** Abre a janela de edição com nome e descrição atuais. */
   const openEdit = (c: FeCampaign) => {
     setEditCampaign(c);
     setEditForm({ name: c.name, description: c.description || '' });
   };
 
+    /** Salva nome e descrição da campanha (o slug/link não muda). */
   const saveEdit = async () => {
     if (!editCampaign) return;
     if (!editForm.name.trim()) {
@@ -169,24 +195,29 @@ export default function CampaignsManager() {
     fetchCampaigns();
   };
 
+    /** Exclui a campanha depois de confirmar. Não confere erro do banco. */
   const deleteCampaign = async (id: string) => {
     if (!confirm('Excluir esta campanha?')) return;
     await supabase.from('fe_campaigns' as any).delete().eq('id', id);
     fetchCampaigns();
   };
 
+    /** Link público da campanha: https://app.cartzy.com.br/fluxo/<slug da loja>/<slug da campanha>. */
   const getCampaignLink = (slug: string) => {
     if (!tenant) return '';
     return `https://app.cartzy.com.br/fluxo/${tenant.slug}/${slug}`;
   };
 
+    /** Copia o link público da campanha. */
   const copyLink = (slug: string) => {
     navigator.clipboard.writeText(getCampaignLink(slug));
     toast({ title: 'Link copiado!' });
   };
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+            {/* Cabeçalho: título, uso do plano e janela "Nova Campanha" */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2">
           <h3 className="text-lg font-semibold text-foreground">Campanhas</h3>
@@ -255,6 +286,7 @@ export default function CampaignsManager() {
         />
       )}
 
+            {/* Lista de campanhas (ou carregando / vazio) */}
       {loading ? (
         <div className="text-center py-8 text-muted-foreground">Carregando...</div>
       ) : campaigns.length === 0 ? (

@@ -1,6 +1,15 @@
 /**
  * Página Pública da Loja do Tenant
  * /t/:slug — vitrine com botão "Adicionar ao Carrinho"
+ *
+ * Quem usa: rotas públicas "/t/:slug" e "/t/:slug/*" do App.tsx (cliente final, sem login).
+ * O que faz: carrega a loja pelo slug (useTenantBySlug), lista os produtos ativos, "na live" e com
+ * estoque (tabela "products"), mostra o endereço da empresa (view "tenants_public") e adiciona
+ * produtos ao carrinho chamando a edge function "storefront-add-to-cart" (o aviso vai pelo WhatsApp).
+ * Identificação do cliente: guarda telefone/Instagram no localStorage; se não tiver, tenta descobrir
+ * pela edge function "storefront-resolve-visitor"; se ainda não souber, abre o IdentifyCustomerDialog.
+ * Também pré-carrega o % de desconto PIX do gateway ativo da loja (integration_infinitepay /
+ * integration_pagarme / integration_mp) no sessionStorage para o checkout abrir mais rápido.
  */
 
 import { useParams, Link } from 'react-router-dom';
@@ -20,6 +29,7 @@ import { formatCurrency } from '@/lib/utils';
 import { toast } from '@/hooks/use-toast';
 import IdentifyCustomerDialog, { type StorefrontIdentity } from '@/components/storefront/IdentifyCustomerDialog';
 
+/** Produto como aparece na vitrine (colunas lidas da tabela "products"). */
 interface Product {
   id: number;
   name: string;
@@ -34,6 +44,7 @@ interface Product {
   stock: number | null;
 }
 
+/** Endereço da empresa vindo da view pública "tenants_public" (aparece no rodapé). */
 interface CompanyAddress {
   company_address: string | null;
   company_number: string | null;
@@ -44,9 +55,12 @@ interface CompanyAddress {
   company_cep: string | null;
 }
 
+/** Chave do localStorage onde fica a identidade do cliente desta loja (telefone + Instagram). */
 const IDENTITY_KEY = (slug: string) => `storefront_identity_${slug}`;
 
+/** Componente da vitrine pública da loja. Lê o slug da URL. */
 export default function TenantStorefront() {
+  // ===== Seção: Estado da página =====
   const { slug } = useParams<{ slug: string }>();
   const { tenant, loading, error } = useTenantBySlug(slug);
   const [products, setProducts] = useState<Product[]>([]);
@@ -64,6 +78,7 @@ export default function TenantStorefront() {
   // Endereço da empresa
   const [companyAddress, setCompanyAddress] = useState<CompanyAddress | null>(null);
 
+  // ===== Seção: Carregamento de dados (produtos, endereço, desconto PIX, identidade) =====
   // Carregar produtos
   const loadProducts = useCallback(async (tenantId: string) => {
     setLoadingProducts(true);
@@ -84,6 +99,7 @@ export default function TenantStorefront() {
     }
   }, []);
 
+  // Recarrega os produtos quando a loja é identificada
   useEffect(() => {
     if (!tenant) return;
     loadProducts(tenant.id);
@@ -163,12 +179,15 @@ export default function TenantStorefront() {
     return () => { cancelled = true; };
   }, [tenant, slug]);
 
+  // ===== Seção: Quantidade, busca e adição ao carrinho =====
+  // Quantidade escolhida por produto (padrão 1), limitada entre 1 e o estoque disponível
   const getQty = (id: number) => quantities[id] ?? 1;
   const setQty = (id: number, value: number, max: number) => {
     const clamped = Math.max(1, Math.min(value, Math.max(1, max)));
     setQuantities((prev) => ({ ...prev, [id]: clamped }));
   };
 
+  // Filtro da busca por nome ou código do produto
   const normalizedSearch = searchTerm.trim().toLowerCase();
   const filteredProducts = normalizedSearch
     ? products.filter((p) =>
@@ -177,6 +196,11 @@ export default function TenantStorefront() {
       )
     : products;
 
+  /**
+   * Adiciona o produto ao carrinho do cliente pela edge function "storefront-add-to-cart".
+   * Respostas possíveis: entrou na fila de espera (WAITLISTED), sem estoque (recarrega a lista),
+   * erro genérico ou sucesso (atualiza o estoque mostrado e volta a quantidade para 1).
+   */
   const performAdd = useCallback(async (productId: number, currentIdentity: StorefrontIdentity) => {
     if (!slug) return;
     const product = products.find((p) => p.id === productId);
@@ -194,6 +218,7 @@ export default function TenantStorefront() {
         },
       });
 
+      // Produto esgotado: o cliente foi colocado na fila de espera
       if (data?.code === 'WAITLISTED') {
         toast({
           title: data.already_in_queue ? 'Você já está na fila' : 'Você entrou na fila de espera! 🎯',
@@ -203,6 +228,7 @@ export default function TenantStorefront() {
         return;
       }
 
+      // Erro devolvido pela função ou pela chamada
       if (fnErr || (data && data.error)) {
         const msg = (data?.error as string) || (fnErr?.message as string) || 'Erro ao adicionar';
         toast({ title: 'Não foi possível adicionar', description: msg, variant: 'destructive' });
@@ -228,6 +254,7 @@ export default function TenantStorefront() {
     }
   }, [slug, products, tenant, loadProducts, quantities]);
 
+  /** Clique em "Adicionar": se já sabe quem é o cliente adiciona direto; senão pede identificação primeiro. */
   const handleAddClick = (productId: number) => {
     if (identity?.phone) {
       performAdd(productId, identity);
@@ -237,6 +264,7 @@ export default function TenantStorefront() {
     }
   };
 
+  /** Cliente confirmou telefone/Instagram no diálogo: salva e conclui a adição que estava pendente. */
   const handleIdentityConfirm = async (newIdentity: StorefrontIdentity) => {
     if (!slug) return;
     setIdentifyLoading(true);
@@ -253,6 +281,7 @@ export default function TenantStorefront() {
     }
   };
 
+  // ===== Seção: Telas de carregando e loja não encontrada =====
   // Loading
   if (loading) {
     return (
@@ -265,6 +294,7 @@ export default function TenantStorefront() {
     );
   }
 
+  // Slug inválido ou loja desativada
   if (error || !tenant) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-red-50 to-orange-100 p-4">
@@ -289,11 +319,14 @@ export default function TenantStorefront() {
     );
   }
 
+  // ===== Seção: Página da vitrine =====
+  // ATENÇÃO: o domínio app.cartzy.com.br está fixo no código (não usa o endereço atual do navegador)
   const storeUrl = `https://app.cartzy.com.br/t/${tenant.slug}`;
   const checkoutUrl = `https://app.cartzy.com.br/t/${tenant.slug}/checkout`;
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: tenant.primary_color || '#f8fafc' }}>
+      {/* Cabeçalho com logo, nome da loja e @ do cliente identificado */}
       <header className="bg-white shadow-sm border-b">
         <div className="container mx-auto px-4 py-6">
           <div className="flex items-center gap-4">
@@ -340,6 +373,7 @@ export default function TenantStorefront() {
           </CardContent>
         </Card>
 
+        {/* Lista de produtos com busca */}
         <div id="produtos">
           <Card>
             <CardHeader>
@@ -383,6 +417,7 @@ export default function TenantStorefront() {
                     const qty = getQty(product.id);
                     const isAdding = addingId === product.id;
 
+                    // Card de um produto: foto, código, cor/tamanho, preço, quantidade e botão de adicionar
                     return (
                       <div key={product.id} className="border rounded-lg overflow-hidden bg-white hover:shadow-md transition-shadow flex flex-col">
                         <div className="aspect-square bg-gray-100 flex items-center justify-center overflow-hidden relative">
@@ -422,6 +457,7 @@ export default function TenantStorefront() {
                             )}
                           </div>
 
+                          {/* Controles de quantidade e botão de adicionar */}
                           <div className="mt-3 pt-3 border-t flex flex-col gap-2 mt-auto">
                             {!isOutOfStock && (
                               <div className="flex items-center justify-center gap-2">
@@ -481,6 +517,7 @@ export default function TenantStorefront() {
         </div>
       </main>
 
+      {/* Rodapé: contato, URL da loja e endereço */}
       <footer className="bg-white border-t mt-12">
         <div className="container mx-auto px-4 py-8">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-6">
@@ -546,6 +583,7 @@ export default function TenantStorefront() {
         </div>
       </footer>
 
+      {/* Diálogo que pede telefone/Instagram antes de adicionar ao carrinho */}
       <IdentifyCustomerDialog
         open={identifyOpen}
         onOpenChange={(o) => { setIdentifyOpen(o); if (!o) setPendingProductId(null); }}

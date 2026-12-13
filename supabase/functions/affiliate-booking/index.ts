@@ -1,4 +1,11 @@
 // Programa de afiliados: agenda pública (/indicacao), indicação pelo painel do afiliado e gestão de reuniões no admin.
+//
+// affiliate-booking — Edge Function pública (POST com campo "action") do programa de afiliados da Cartzy.
+// Quem chama: página pública /indicacao e /i/<código> (horários e agendamento), página /agenda e a conversa da
+//   Manuela (Jarvis), painel do afiliado (indicar) e tela de reuniões do super admin (remarcar, cancelar, Google).
+// Tabelas: platform_affiliates, platform_affiliate_settings (agenda), platform_affiliate_leads, profiles, tenants;
+//   RPC platform_lead_register. Também cria/move eventos no Google Agenda e manda WhatsApp pela zapi-send-message.
+// Ações: slots, book, jarvis_slots, jarvis_book, indicate, google_status, admin_reschedule, admin_cancel, admin_retry_google.
 // deno-lint-ignore-file no-explicit-any
 import { ORDERZAP_TENANT_ID } from "../_shared/platform.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -7,6 +14,7 @@ import { createMeetEvent, deleteEvent, googleConfigured, moveEvent } from "../_s
 import { availableSlots, isSlotFree } from "../_shared/agenda-availability.ts";
 import { JARVIS_MINUTES, JARVIS_TENANT_ID, jarvisSlotFree, jarvisSlots } from "../_shared/jarvis-agenda.ts";
 
+// ===== Seção: Configuração e ajudantes =====
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -15,15 +23,18 @@ const corsHeaders = {
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+/** Endereço do app (usado no link de indicação) e cliente Supabase com chave de serviço. */
 const SITE = "https://app.cartzy.com.br";
 const url = Deno.env.get("SUPABASE_URL")!;
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const sb = createClient(url, serviceKey, { auth: { persistSession: false } });
+/** Limpa um valor de texto (sem espaços nas pontas) e corta no tamanho máximo. */
 const s = (v: unknown, max = 300) => String(v ?? "").trim().slice(0, max);
 
 let DRY = false; // testes: sem WhatsApp real e sem evento real
 
+/** Envia WhatsApp pela função zapi-send-message (pela loja da plataforma por padrão). Devolve null se deu certo ou o erro. */
 async function sendWhatsApp(phone: string | null, message: string, tenantId = ORDERZAP_TENANT_ID): Promise<string | null> {
   const digits = String(phone || "").replace(/\D/g, "");
   if (digits.length < 10) return "telefone inválido";
@@ -35,6 +46,7 @@ async function sendWhatsApp(phone: string | null, message: string, tenantId = OR
   return null;
 }
 
+/** Busca um afiliado APROVADO pelo código de indicação (só letras e números, maiúsculas). */
 async function approvedByCode(codigo: unknown) {
   const c = s(codigo, 30).toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!c) return null;
@@ -42,11 +54,13 @@ async function approvedByCode(codigo: unknown) {
   return data;
 }
 
+/** Lê a agenda (dias e horários) configurada pelo admin para as reuniões de afiliados. */
 async function agenda() {
   const { data } = await sb.from("platform_affiliate_settings").select("agenda").eq("id", 1).maybeSingle();
   return normalizeAgenda(data?.agenda);
 }
 
+/** Horários futuros já ocupados (reuniões agendadas e onboardings). */
 async function bookedSlots() {
   const { data } = await sb.from("platform_affiliate_leads").select("meeting_at")
     .or("status.eq.reuniao_agendada,meeting_type.eq.onboarding").gte("meeting_at", new Date().toISOString());
@@ -91,10 +105,12 @@ async function setMeeting(leadId: string, at: string, onboarding = false): Promi
   return { lead: data };
 }
 
+/** Texto de confirmação da reunião enviado por WhatsApp (com o link, se já existir). */
 const confirmText = (nome: string, at: string, link: string | null) =>
   `Olá, ${nome.split(" ")[0]}! ✅ Sua reunião com a Cartzy está confirmada para ${formatBrt(at)} (horário de Brasília), com duração de 30 minutos.` +
   (link ? `\n\nLink da reunião: ${link}` : `\n\nVocê vai receber o link da reunião aqui no horário marcado.`);
 
+/** Usuário logado a partir do token do cabeçalho Authorization (ou null). */
 async function authUser(req: Request) {
   const auth = req.headers.get("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return null;
@@ -102,11 +118,13 @@ async function authUser(req: Request) {
   return data?.user ?? null;
 }
 
+// ===== Seção: Roteamento das ações =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
     const action = s(body?.action, 30);
+    // Modo de teste (sem WhatsApp/Google reais) só vale com a chave de serviço
     DRY = body?.dry_run === true && req.headers.get("Authorization") === `Bearer ${serviceKey}`;
 
     // ---------- público ----------
@@ -117,6 +135,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "book") {
+      // Agendamento pela página pública: valida dados, confere horário, registra o lead, marca a reunião, Google e WhatsApp
       const nome = s(body.nome, 120), empresa = s(body.empresa, 120), whatsapp = s(body.whatsapp, 30), instagram = s(body.instagram, 120);
       const at = s(body.meeting_at, 40);
       if (!nome || !empresa || whatsapp.replace(/\D/g, "").length < 10) return json({ success: false, error: "Informe nome, empresa e WhatsApp com DDD" });
@@ -143,6 +162,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "jarvis_book") {
+      // Agendamento pela agenda da Manuela: mesmos passos, com e-mail opcional e lead marcado como origem Jarvis
       const nome = s(body.nome, 120), email = s(body.email, 160).toLowerCase(), whatsapp = s(body.whatsapp, 30), empresa = s(body.empresa, 120);
       const at = s(body.meeting_at, 40);
       if (!nome || whatsapp.replace(/\D/g, "").length < 10) return json({ success: false, error: "Informe seu nome e o WhatsApp com DDD" });
@@ -175,6 +195,7 @@ Deno.serve(async (req) => {
 
     // ---------- afiliado ----------
     if (action === "indicate") {
+      // Indicação feita pelo afiliado logado (pode mandar o link de agendamento por WhatsApp ao indicado)
       const user = await authUser(req);
       if (!user) return json({ error: "Unauthorized" }, 401);
       const { data: aff } = await sb.from("platform_affiliates").select("id, nome, codigo, status").eq("user_id", user.id).maybeSingle();
@@ -198,6 +219,7 @@ Deno.serve(async (req) => {
     }
 
     // ---------- super_admin ----------
+    // Daqui para baixo: só super admin (confere o papel no perfil)
     const user = DRY ? { id: "dry" } : await authUser(req);
     if (!user) return json({ error: "Unauthorized" }, 401);
     if (!DRY) {
@@ -213,10 +235,12 @@ Deno.serve(async (req) => {
     const a = await agenda();
 
     if (action === "admin_reschedule") {
+      // Remarcar: horário futuro, atualiza a reunião (e a data de onboarding da loja), Google e avisa por WhatsApp
       const t = new Date(s(body.meeting_at, 40));
       if (isNaN(t.getTime()) || t.getTime() < Date.now()) return json({ success: false, error: "Escolha um horário futuro" });
       const onb = lead.meeting_type === "onboarding";
       const r = await setMeeting(lead.id, t.toISOString(), onb);
+      // ATENÇÃO: a data de onboarding da loja é gravada ANTES de conferir se a remarcação deu certo (se o horário estiver ocupado, a loja fica com a data nova mesmo assim).
       if (onb && lead.tenant_id) await sb.from("tenants").update({ onboarding_meeting_at: t.toISOString() }).eq("id", lead.tenant_id);
       if (r.error) return json({ success: false, error: r.error });
       const g = await syncGoogle(r.lead, a.duracao);
@@ -226,6 +250,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "admin_cancel") {
+      // Cancelar: apaga o evento do Google, limpa a reunião e avisa a cliente se a reunião ainda era futura
       if (lead.google_event_id && !DRY && googleConfigured()) {
         try { await deleteEvent(lead.google_event_id); } catch (e) { console.error("[affiliate-booking] delete:", (e as Error).message); }
       }
@@ -241,6 +266,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "admin_retry_google") {
+      // Tentar de novo criar/mover o evento no Google Agenda
       if (!lead.meeting_at || (lead.status !== "reuniao_agendada" && lead.meeting_type !== "onboarding")) return json({ success: false, error: "Lead sem reunião agendada" });
       const g = await syncGoogle(lead, a.duracao);
       return json(g.error ? { success: false, error: g.error } : { success: true, link: g.link });

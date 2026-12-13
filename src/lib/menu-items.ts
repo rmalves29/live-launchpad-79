@@ -1,8 +1,10 @@
+// Quem usa: menu lateral (AppSidebar), FeatureGate (bloqueio de página), cadastro de empresas (TenantsManager) e tela do Instagram.
 // Catálogo dos itens do menu que o super admin liga/desliga por empresa (Configurações > Empresas > Editar).
 // Três itens continuam usando as colunas antigas da empresa (enable_live, enable_loja_live, enable_sendflow),
 // porque elas também controlam outras coisas (ex.: link público da vitrine). O resto fica em tenants.menu_flags.
 // Item que não aparece em menu_flags usa o padrão: ligado, exceto os de DEFAULT_OFF.
 
+/** Chaves de todos os itens de menu que podem ser ligados/desligados. */
 export type MenuKey =
   | 'pedidos'
   | 'checkout'
@@ -27,8 +29,10 @@ export type MenuKey =
   | 'etiquetas'
   | 'configuracoes';
 
+/** Colunas antigas da tabela tenants que ainda controlam três itens. */
 type ColumnFlag = 'enable_live' | 'enable_loja_live' | 'enable_sendflow';
 
+/** Definição de um item: chave, nome, grupo do menu, rota e (se houver) coluna antiga que o controla. */
 export interface MenuItemDef {
   key: MenuKey;
   label: string;
@@ -37,6 +41,7 @@ export interface MenuItemDef {
   column?: ColumnFlag;
 }
 
+/** Lista de todos os itens do menu, na ordem em que aparecem. */
 export const MENU_ITEMS: MenuItemDef[] = [
   { key: 'pedidos', label: 'Pedidos', group: 'Principal', path: '/pedidos' },
   { key: 'checkout', label: 'Checkout', group: 'Principal', path: '/checkout' },
@@ -62,12 +67,15 @@ export const MENU_ITEMS: MenuItemDef[] = [
   { key: 'configuracoes', label: 'Configurações', group: 'Sistema', path: '/config' },
 ];
 
+/** Grupos do menu, na ordem de exibição. */
 export const MENU_GROUPS = ['Principal', 'Live', 'Grupo VIP', 'Gestão', 'Comunicação', 'Sistema'];
 
 // Desligados por padrão (empresa nova ou que nunca teve o item configurado).
 export const DEFAULT_OFF_MENUS: MenuKey[] = ['live_tiktok', 'tiktok_automacao', 'instagram_vendas'];
+/** Mapa salvo em tenants.menu_flags (chave -> ligado/desligado). */
 
 export type MenuFlags = Partial<Record<MenuKey, boolean>>;
+/** Campos da empresa necessários para saber se um item está ligado. */
 
 export interface TenantMenuSource {
   enable_live?: boolean | null;
@@ -75,6 +83,10 @@ export interface TenantMenuSource {
   enable_sendflow?: boolean | null;
   menu_flags?: MenuFlags | Record<string, boolean> | null;
 }
+/**
+ * Diz se o item de menu está ligado para a empresa.
+ * Ordem: sem empresa = padrão; item com coluna antiga = valor da coluna; senão menu_flags; senão padrão.
+ */
 
 export function isMenuEnabled(tenant: TenantMenuSource | null | undefined, key: MenuKey): boolean {
   if (!tenant) return !DEFAULT_OFF_MENUS.includes(key);

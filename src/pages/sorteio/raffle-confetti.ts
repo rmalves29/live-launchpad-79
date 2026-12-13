@@ -1,18 +1,22 @@
 // Chuva de confetes do sorteio. Não depende do React nem da janela do sorteio:
 // cria o próprio canvas direto no <body>, por cima de tudo, e some sozinha ao terminar.
 // Por isso funciona igual em todo sorteio, inclusive nos repetidos.
+// Quem usa: a janela do sorteio de eventos (EventRaffleModal), no instante em que o ganhador é revelado.
 
+// Configuração da chuva: cores das peças, tempos e limite de peças na tela
 const CORES = ['#facc15', '#f97316', '#ef4444', '#ec4899', '#a855f7', '#6366f1', '#38bdf8', '#14b8a6', '#22c55e', '#ffffff'];
 const TEMPO_CHUVA_MS = 4200; // enquanto novas peças nascem
 const TEMPO_SUMINDO_MS = 800; // depois a tela inteira esmaece
 const MAX_PECAS = 1100;
 
+/** Tipo de peça do confete e os dados de cada peça (posição, velocidade, tamanho, giro, cor e balanço). */
 type Forma = 0 | 1 | 2; // retângulo, círculo, serpentina
 interface Peca { x: number; y: number; vx: number; vy: number; t: number; giro: number; vgiro: number; vira: number; vvira: number; cor: string; forma: Forma; balanco: number }
 
 /** Solta os confetes pela tela toda por cerca de 5 segundos. Devolve a função que para e limpa na hora. */
 export function soltarConfetes(): () => void {
   if (typeof document === 'undefined' || !document.body) return () => {};
+  // Cria o canvas fixo por cima da página inteira, sem bloquear cliques
   const cv = document.createElement('canvas');
   cv.setAttribute('data-testid', 'confetes');
   cv.setAttribute('aria-hidden', 'true');
@@ -23,6 +27,7 @@ export function soltarConfetes(): () => void {
   if (!ctx) return () => {};
   document.body.appendChild(cv);
 
+  // Ajusta o tamanho do canvas à janela (e à densidade de pixels da tela); refaz quando a janela muda
   let w = 0, h = 0;
   const ajustar = () => {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -35,8 +40,10 @@ export function soltarConfetes(): () => void {
   ajustar();
   window.addEventListener('resize', ajustar);
 
+  /** Sorteia um número entre min e max. */
   const sorte = (min: number, max: number) => min + Math.random() * (max - min);
   const pecas: Peca[] = [];
+  /** Cria uma peça nova na posição/velocidade dadas, respeitando o limite máximo de peças. */
   const nova = (x: number, y: number, vx: number, vy: number) => {
     if (pecas.length >= MAX_PECAS) return;
     pecas.push({
@@ -56,12 +63,14 @@ export function soltarConfetes(): () => void {
   }
   const porSegundo = Math.min(260, Math.max(90, w / 5)); // chuva contínua, proporcional à largura
 
+  // Controle da animação: hora de início, último quadro, peças "devidas" e identificador do quadro
   const inicio = performance.now();
   let antes = inicio;
   let devendo = 0;
   let raf = 0;
   let parado = false;
 
+  /** Para a animação na hora: cancela o próximo quadro e remove o canvas da página. */
   const parar = () => {
     if (parado) return;
     parado = true;
@@ -70,6 +79,7 @@ export function soltarConfetes(): () => void {
     cv.remove();
   };
 
+  /** Desenha um quadro: cria peças novas durante a chuva, move cada peça e desenha; esmaece no fim. */
   const quadro = (agoraRaf: number) => {
     const agora = Math.max(agoraRaf, antes);
     const dt = Math.min(64, agora - antes);
@@ -77,12 +87,14 @@ export function soltarConfetes(): () => void {
     const k = dt / 16.67;
     const idade = agora - inicio;
     if (idade >= TEMPO_CHUVA_MS + TEMPO_SUMINDO_MS) { parar(); return; }
+    // Durante a chuva, cria novas peças no topo na proporção do tempo passado
     if (idade < TEMPO_CHUVA_MS) {
       devendo += (porSegundo * dt) / 1000;
       while (devendo >= 1) { devendo -= 1; nova(sorte(-20, w + 20), -20, sorte(-1.5, 1.5), sorte(2.5, 6.5)); }
     }
     ctx.clearRect(0, 0, w, h);
     ctx.globalAlpha = idade < TEMPO_CHUVA_MS ? 1 : Math.max(0, 1 - (idade - TEMPO_CHUVA_MS) / TEMPO_SUMINDO_MS);
+    // Move cada peça (gravidade, atrito, balanço) e apaga as que saíram por baixo da tela
     for (let i = pecas.length - 1; i >= 0; i--) {
       const p = pecas[i];
       p.vy = Math.min(p.vy + 0.16 * k, 9); // gravidade com velocidade limite: cai como papel
@@ -98,6 +110,7 @@ export function soltarConfetes(): () => void {
       ctx.rotate(p.giro);
       ctx.fillStyle = p.cor;
       const achatado = 0.35 + 0.65 * Math.abs(Math.cos(p.vira)); // gira no ar sem nunca sumir de lado
+      // Desenha a peça conforme a forma: retângulo, círculo ou serpentina
       if (p.forma === 0) ctx.fillRect(-p.t / 2, (-p.t * 0.6 * achatado) / 2, p.t, p.t * 0.6 * achatado);
       else if (p.forma === 1) { ctx.beginPath(); ctx.ellipse(0, 0, p.t * 0.42, p.t * 0.42 * achatado, 0, 0, Math.PI * 2); ctx.fill(); }
       else ctx.fillRect(-p.t * 0.9, -p.t * 0.14, p.t * 1.8, p.t * 0.28);

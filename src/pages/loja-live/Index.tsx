@@ -1,3 +1,17 @@
+/**
+ * Tela "Loja da Live" (menu interno da empresa).
+ * - Aba "Link e ajustes": mostra o link público da vitrine da live, liga/desliga a loja,
+ *   agenda a desativação automática (horário de Brasília), checklist "Pronta para a live?",
+ *   pedido aberto ao adicionar no carrinho e regra de reserva de estoque (pedido x carrinho).
+ * - Demais abas só montam os gerenciadores desta pasta (produtos, pré-cadastro, roleta,
+ *   preço por quantidade, recursos da vitrine, selos, kits, cupons/brindes/frete do canal "live",
+ *   afiliadas, pedidos, mensagens de WhatsApp) e, para o super admin, os links de todas as empresas.
+ * Banco: tabela `tenants` (live_shop_enabled, live_shop_close_at, live_reserve_mode,
+ *   live_cart_minutes, live_open_order, enable_afiliados) e contagens em `products`, `coupons`,
+ *   `gifts`, `custom_shipping_options`. Quem lê essas configurações é a função `live-shop` (vitrine pública).
+ */
+
+// ===== Seção: Imports =====
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
@@ -29,8 +43,10 @@ import { AlertTriangle, CalendarClock, CheckCircle2, Copy, ExternalLink, Store }
 import { liveShopUrl } from '@/lib/live-shop';
 
 
+// ===== Seção: Ajudantes de data/hora (fuso de Brasília) =====
 // Agendamento em horário de Brasília (UTC-3, sem horário de verão)
 const BR_TZ = 'America/Sao_Paulo';
+/** Converte data ISO (UTC) para o formato do campo datetime-local ("AAAA-MM-DDTHH:MM") no horário de Brasília. */
 function isoToInput(iso: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -38,16 +54,20 @@ function isoToInput(iso: string | null): string {
   const p = new Intl.DateTimeFormat('sv-SE', { timeZone: BR_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
   return p.replace(' ', 'T');
 }
+/** Faz o caminho inverso: valor do campo datetime-local (Brasília, -03:00) para ISO em UTC; devolve null se vazio/inválido. */
 function inputToIso(v: string): string | null {
   if (!v) return null;
   const d = new Date(`${v}:00-03:00`);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
+/** Texto amigável da data em português (ex.: "sexta-feira, 12 de dezembro de 2026 às 23:59"). */
 function brLabel(iso: string | null): string {
   if (!iso) return '';
   return new Intl.DateTimeFormat('pt-BR', { timeZone: BR_TZ, dateStyle: 'full', timeStyle: 'short' }).format(new Date(iso));
 }
 
+// ===== Seção: Tipos =====
+/** Configurações da Loja da Live salvas na tabela `tenants`. */
 type Settings = {
   live_shop_enabled: boolean;
   live_shop_close_at: string | null;
@@ -56,8 +76,10 @@ type Settings = {
   live_open_order: boolean;
 };
 
+/** Contagens usadas no checklist "Pronta para a live?". */
 type Readiness = { products: number; coupons: number; gifts: number; shipping: number };
 
+/** Copia um texto para a área de transferência e avisa com toast (se falhar, mostra o texto para copiar à mão). */
 async function copy(text: string, label: string) {
   try {
     await navigator.clipboard.writeText(text);
@@ -67,6 +89,8 @@ async function copy(text: string, label: string) {
   }
 }
 
+// ===== Seção: Componente principal =====
+/** Tela da Loja da Live. `settings` = o que está salvo no banco; `draft` = o que a pessoa está editando (só grava ao clicar em Salvar). */
 export default function LojaDaLive() {
   const { tenant } = useTenant();
   // Afiliadas: função liberada por empresa (tenants.enable_afiliados)
@@ -80,6 +104,7 @@ export default function LojaDaLive() {
   const previewingTenant = (() => { try { return !!localStorage.getItem('previewTenantId'); } catch { return false; } })();
   const isSuperAdmin = profile?.role === 'super_admin' && !previewingTenant;
 
+  // Estado: configuração salva x rascunho em edição, checklist e diálogos de confirmação
   const [settings, setSettings] = useState<Settings>({ live_shop_enabled: true, live_shop_close_at: null, live_reserve_mode: 'order', live_cart_minutes: 15, live_open_order: false });
   const [draft, setDraft] = useState<Settings>({ live_shop_enabled: true, live_shop_close_at: null, live_reserve_mode: 'order', live_cart_minutes: 15, live_open_order: false });
   const [ready, setReady] = useState<Readiness | null>(null);
@@ -91,6 +116,8 @@ export default function LojaDaLive() {
   const slug = tenant?.slug || '';
   const link = slug ? liveShopUrl(slug) : '';
 
+  // ===== Seção: Carregar dados =====
+  /** Busca a configuração da loja e as contagens do checklist (produtos LIVE/AMBOS com estoque, cupons, brindes e fretes do canal live). */
   const load = useCallback(async () => {
     if (!tenant?.id) return;
     const [t, prods, coupons, gifts, ship] = await Promise.all([
@@ -100,6 +127,7 @@ export default function LojaDaLive() {
       supabase.from('gifts').select('id', { count: 'exact', head: true }).eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true),
       supabase.from('custom_shipping_options').select('id', { count: 'exact', head: true }).eq('tenant_id', tenant.id).eq('channel', 'live').eq('is_active', true),
     ]);
+    // Preenche a configuração salva e o rascunho com os mesmos valores (com padrões seguros)
     const d: any = t.data;
     if (d) {
       setSettings({
@@ -119,6 +147,7 @@ export default function LojaDaLive() {
     }
     setReady({ products: prods.count || 0, coupons: coupons.count || 0, gifts: gifts.count || 0, shipping: ship.count || 0 });
 
+    // Super admin: lista todas as empresas ativas com slug para a aba "Links de todas as empresas"
     if (isSuperAdmin) {
       const { data: all } = await supabase.from('tenants').select('id, name, slug, live_shop_enabled').eq('is_active', true).order('name');
       setAllTenants(((all as any[]) || []).filter((x) => x.slug));
@@ -127,8 +156,10 @@ export default function LojaDaLive() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Há alterações não salvas quando o rascunho difere do que está no banco
   const dirty = JSON.stringify(settings) !== JSON.stringify(draft);
 
+  // ===== Seção: Salvar / desativar =====
   // Clique em "Salvar": se há agendamento novo, pede confirmação antes
   function requestSave() {
     if (draft.live_shop_close_at && draft.live_shop_close_at !== settings.live_shop_close_at) {
@@ -158,6 +189,7 @@ export default function LojaDaLive() {
     toast({ title: 'Loja da Live desativada', description: 'O link já mostra "indisponível" para os clientes.' });
   }
 
+  /** Grava o rascunho em `tenants`. Tempo de carrinho limitado entre 1 e 240 min; se a loja estiver desligada, o agendamento é apagado. */
   async function save() {
     if (!tenant?.id) return;
     setSaving(true);
@@ -178,6 +210,7 @@ export default function LojaDaLive() {
     toast({ title: 'Configuração salva', description: saved.live_shop_close_at ? `A página será desativada em ${brLabel(saved.live_shop_close_at)}.` : undefined });
   }
 
+  /** (Super admin) Liga/desliga a Loja da Live de qualquer empresa direto na lista; se for a empresa atual, atualiza a tela também. */
   async function toggleTenant(id: string, enabled: boolean) {
     const { error } = await supabase.from('tenants').update({ live_shop_enabled: enabled } as any).eq('id', id);
     if (error) {
@@ -191,6 +224,8 @@ export default function LojaDaLive() {
     }
   }
 
+  // ===== Seção: Tela =====
+  /** Desenha uma linha do checklist: ícone verde (ok) ou alerta amarelo com dica e link "abrir". */
   const check = (ok: boolean, text: string, hint?: string, to?: string) => (
     <div className="flex items-start gap-2 text-sm">
       {ok ? <CheckCircle2 className="h-4 w-4 mt-0.5 text-emerald-600 shrink-0" /> : <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 shrink-0" />}
@@ -215,6 +250,7 @@ export default function LojaDaLive() {
         </div>
       </div>
 
+      {/* Abas da Loja da Live (Afiliadas só aparece se a empresa tiver a função; "todas as empresas" só para super admin) */}
       <Tabs defaultValue="link">
         <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="link">Link e ajustes</TabsTrigger>
@@ -234,6 +270,8 @@ export default function LojaDaLive() {
           {isSuperAdmin && <TabsTrigger value="tenants">Links de todas as empresas</TabsTrigger>}
         </TabsList>
 
+        {/* Aba "Link e ajustes" */}
+        {/* Card: link da loja + interruptor ativar/desativar */}
         <TabsContent value="link" className="space-y-4 mt-4">
           <Card className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -260,6 +298,7 @@ export default function LojaDaLive() {
             {!draft.live_shop_enabled && <Badge variant="secondary">O link mostra "indisponível" enquanto estiver desativada</Badge>}
           </Card>
 
+          {/* Card: desativação automática agendada */}
           <Card className="p-4 space-y-3">
             <div className="flex items-start gap-2">
               <CalendarClock className="h-5 w-5 mt-0.5 text-primary shrink-0" />
@@ -302,6 +341,7 @@ export default function LojaDaLive() {
             )}
           </Card>
 
+          {/* Card: checklist "Pronta para a live?" */}
           <Card className="p-4 space-y-2">
             <h3 className="font-semibold">Pronta para a live?</h3>
             {ready ? (
@@ -314,6 +354,7 @@ export default function LojaDaLive() {
             ) : <p className="text-sm text-muted-foreground">Verificando…</p>}
           </Card>
 
+          {/* Card: criar pedido já ao adicionar no carrinho (live_open_order) */}
           <Card className="p-4 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -328,6 +369,7 @@ export default function LojaDaLive() {
             {draft.live_open_order && <p className="text-xs text-amber-700">Com isso ligado, a opção "Quando reservar a peça" abaixo deixa de valer: a peça fica reservada pelo próprio pedido aberto.</p>}
           </Card>
 
+          {/* Card: quando reservar a peça no estoque (pedido x carrinho) */}
           <Card className="p-4 space-y-3">
             <div>
               <h3 className="font-semibold">Quando reservar a peça no estoque</h3>
@@ -358,6 +400,7 @@ export default function LojaDaLive() {
             </p>
           </Card>
 
+          {/* Barra fixa no rodapé com Descartar / Salvar alterações */}
           <div className="sticky bottom-0 -mx-1 flex items-center justify-end gap-2 border-t bg-background/95 px-1 py-3 backdrop-blur">
             {dirty && <span className="text-xs text-amber-700 mr-auto">Alterações não salvas</span>}
             <Button variant="outline" disabled={!dirty || saving} onClick={() => setDraft(settings)}>Descartar</Button>
@@ -365,6 +408,7 @@ export default function LojaDaLive() {
           </div>
         </TabsContent>
 
+        {/* Demais abas: cada uma monta seu gerenciador */}
         <TabsContent value="products" className="mt-4">
           <LiveProductsManager onChanged={load} />
         </TabsContent>
@@ -376,6 +420,7 @@ export default function LojaDaLive() {
         <TabsContent value="badges" className="mt-4"><BadgesManager /></TabsContent>
         <TabsContent value="kits" className="mt-4"><KitsManager /></TabsContent>
 
+        {/* Cupons, brindes e fretes exclusivos do canal "live" */}
         <TabsContent value="coupons" className="mt-4">
           <p className="text-xs text-muted-foreground mb-3">Cupons criados aqui valem <b>somente na Loja da Live</b>. Eles não aparecem nem funcionam nas compras do bazar.</p>
           <CouponsManager channel="live" />
@@ -398,6 +443,7 @@ export default function LojaDaLive() {
         <TabsContent value="whatsapp" className="mt-4"><WhatsAppMessages /></TabsContent>
 
 
+        {/* Aba só do super admin: link e interruptor de cada empresa */}
         {isSuperAdmin && (
           <TabsContent value="tenants" className="mt-4">
             <Card className="p-4">
@@ -419,6 +465,7 @@ export default function LojaDaLive() {
         )}
       </Tabs>
 
+      {/* Diálogo: confirmar desativação imediata */}
       <AlertDialog open={confirmOff} onOpenChange={setConfirmOff}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -435,6 +482,7 @@ export default function LojaDaLive() {
       </AlertDialog>
 
       <AlertDialog open={confirmSchedule} onOpenChange={setConfirmSchedule}>
+        {/* Diálogo: confirmar desativação programada antes de salvar */}
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Confirmar a desativação programada?</AlertDialogTitle>

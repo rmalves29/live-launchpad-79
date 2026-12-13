@@ -1,6 +1,11 @@
+/**
+ * Testes (bun test) das regras do @ (social-handle.ts): limpeza do @, escape do LIKE
+ * e campos obrigatórios do checkout aberto pelo @.
+ */
 import { describe, expect, test } from 'bun:test';
 import { cleanHandle, escapeLike, missingFieldsForHandleCheckout } from './social-handle';
 
+/** Contato completo usado como base nos testes. */
 const complete = {
   phone: '(31) 99999-8888',
   email: 'maria@exemplo.com',

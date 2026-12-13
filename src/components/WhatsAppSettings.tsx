@@ -7,6 +7,11 @@ import { MessageSquare, QrCode, CheckCircle2, AlertCircle } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
 
+/*
+ * Quem usa: src/pages/config/Index.tsx.
+ * Banco: lê a tabela `integration_whatsapp` da loja (connected_phone) só para mostrar se está conectado.
+ * O botão leva para /whatsapp/conexao.
+ */
 /**
  * Configurações > WhatsApp (04/12/2026).
  * Antes havia aqui o campo manual "URL do Servidor WhatsApp" (servidor antigo). Lojas novas colavam
@@ -18,6 +23,7 @@ export function WhatsAppSettings() {
   const navigate = useNavigate();
   const [status, setStatus] = useState<{ conectado: boolean; numero: string | null } | null>(null);
 
+  // Busca o status da conexão da loja; "conectado" = existe número conectado salvo.
   useEffect(() => {
     if (!tenant?.id) return;
     supabase
@@ -50,6 +56,7 @@ export function WhatsAppSettings() {
         </CardDescription>
       </CardHeader>
       <CardContent>
+        {/* Botão que leva à tela de conexão do WhatsApp */}
         <Button onClick={() => navigate('/whatsapp/conexao')} className="gap-2">
           <QrCode className="h-4 w-4" />
           {status?.conectado ? 'Ver conexão do WhatsApp' : 'Conectar WhatsApp (gerar QR Code)'}

@@ -1,7 +1,16 @@
+/**
+ * Edge function "superfrete-shipping" — calcula o frete (cotação) no SuperFrete para o checkout/carrinho.
+ * Quem chama: src/lib/shipping-utils.ts (cálculo de frete do pedido/checkout).
+ * Recebe: loja, CEP de destino e produtos (peso, medidas, valor). Devolve as opções de frete (PAC, SEDEX, Mini Envios,
+ * Jadlog .Package) só com os serviços que a loja deixou ligados.
+ * Tabela: shipping_integrations (token, CEP de origem, sandbox, serviços ligados). API externa: SuperFrete (calculadora).
+ * A resposta passa pelo cache de cotações (_shared/shipping-quote-cache.ts). Erros voltam com status 200 e success false.
+ */
 import { withQuoteCache } from "../_shared/shipping-quote-cache.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/** Cabeçalhos CORS: chamada direto do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -15,6 +24,7 @@ const SERVICE_NAMES: Record<number, string> = {
   17: "Mini Envios",
 };
 
+/** Transforma a resposta de erro do SuperFrete numa frase legível (CEP inválido tem mensagem própria). */
 function parseSuperFreteError(responseText: string): string {
   try {
     const parsed = JSON.parse(responseText);
@@ -34,6 +44,7 @@ function parseSuperFreteError(responseText: string): string {
   return "Erro ao calcular frete com SuperFrete";
 }
 
+// ===== Seção: Entrada da função (com cache de cotação) =====
 serve(withQuoteCache("superfrete", async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -61,6 +72,7 @@ serve(withQuoteCache("superfrete", async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
+    // Integração da loja: precisa estar ativa e ter token e CEP de origem
     const { data: integration, error: integrationError } = await supabase
       .from("shipping_integrations")
       .select("*")
@@ -138,6 +150,7 @@ serve(withQuoteCache("superfrete", async (req) => {
     const fromCep = integration.from_cep.replace(/\D/g, "");
     const toCep = to_postal_code.replace(/\D/g, "");
 
+    // Só declara valor para seguro a partir de R$ 25,63 (mínimo aceito pelo SuperFrete)
     const shouldUseInsurance = totalValue >= 25.63;
 
     const requestBody = {
@@ -155,6 +168,7 @@ serve(withQuoteCache("superfrete", async (req) => {
 
     console.log("[superfrete-shipping] API request:", JSON.stringify(requestBody));
 
+    // Chama a calculadora do SuperFrete
     const response = await fetch(`${baseUrl}/calculator`, {
       method: "POST",
       headers: {
@@ -181,6 +195,7 @@ serve(withQuoteCache("superfrete", async (req) => {
       );
     }
 
+    // Monta as opções válidas (com preço, sem erro e com o serviço ligado) no formato usado pelo checkout
     const data = JSON.parse(responseText);
     const services = Array.isArray(data) ? data : [];
 

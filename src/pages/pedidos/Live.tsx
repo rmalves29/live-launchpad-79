@@ -1,3 +1,17 @@
+/**
+ * Tela "Vendas Live" (menu Pedidos): lançamento de vendas durante a live pelo @ da cliente.
+ * Componente padrão exportado: Live. Serve para as duas plataformas: recebe a plataforma "instagram" (padrão) ou "tiktok".
+ * Três abas:
+ * - Lançar Vendas: lista os produtos ativos LIVE ou AMBOS (com paginação); a equipe digita o @ e a quantidade e clica em
+ *   "Lançar". O sistema acha a cliente pelo @, reaproveita o pedido LIVE em aberto do dia (ou cria um), grava o item,
+ *   baixa o estoque e mostra o pop-up no OBS (se ligado em Integrações > OBS Studio).
+ * - Pedidos Live: lista os pedidos LIVE, com filtro por data e busca; permite editar, excluir e remover itens.
+ * - Cadastrar Cliente: cadastra telefone, nome e @ (Instagram ou TikTok).
+ * Tabelas: products, customers, orders, carts, cart_items e integration_whatsapp. Função do banco: restore_order_stock.
+ * Edge functions: zapi-send-message (cliente bloqueada e limite por cliente) e bagy-sync (devolver estoque na Bagy).
+ * A mensagem de "item adicionado" no WhatsApp NÃO sai daqui: quem manda é o gatilho do banco send_whatsapp_on_item_added.
+ * Tela parecida para venda avulsa pelo telefone: Manual.tsx.
+ */
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
@@ -29,6 +43,8 @@ import { formatCurrency } from '@/lib/utils';
 import { cleanHandle, escapeLike, type HandlePlatform } from '@/lib/social-handle';
 
 
+// ===== Seção: Tipos =====
+/** Produto como vem da tabela products (só os campos usados nesta tela). */
 interface Product {
   id: number;
   code: string;
@@ -43,6 +59,7 @@ interface Product {
   size?: string;
 }
 
+/** Pedido como vem da tabela orders (campos mostrados na aba Pedidos Live). */
 interface Order {
   id: number;
   customer_phone: string;
@@ -57,6 +74,7 @@ interface Order {
   cart_id: number | null;
 }
 
+/** Item do carrinho (tabela cart_items), com cópia de nome, código e foto do produto. */
 interface CartItem {
   id: number;
   cart_id: number;
@@ -68,11 +86,14 @@ interface CartItem {
   unit_price: number;
 }
 
+// ATENÇÃO: este tipo não é usado em nenhum lugar do arquivo (código morto).
 interface Customer {
   phone: string;
   instagram: string;
 }
 
+// ===== Seção: Componente da tela =====
+/** Tela de vendas da live. Usa o cliente supabaseTenant, que já filtra os dados pela empresa logada. */
 const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
   const isTikTok = platform === 'tiktok';
   const platformLabel = isTikTok ? 'TikTok' : 'Instagram';
@@ -100,6 +121,8 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
     return true;
   };
+  // Estados da tela: produtos, pedidos, buscas (com espera de 300 ms), @ e quantidade por produto, paginação,
+  // edição de pedido, pedidos expandidos, itens sendo removidos e alerta de cliente bloqueada.
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -132,6 +155,8 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
   const [newClientInstagram, setNewClientInstagram] = useState('');
   const [savingClient, setSavingClient] = useState(false);
 
+  // ===== Seção: Cadastrar cliente =====
+  /** Cadastra cliente com telefone, nome e @. Recusa telefone já cadastrado e, no TikTok, @ já usado por outra cliente. */
   const handleCreateClient = async () => {
     if (!newClientPhone.trim()) {
       toast({ title: 'Informe o telefone', variant: 'destructive' });
@@ -160,10 +185,12 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         return;
       }
 
+      // Valor do @: no TikTok usa a limpeza padrão de @; no Instagram só tira o @ do começo.
       const instagramValue = isTikTok
         ? (cleanHandle(newClientInstagram) || null)
         : (newClientInstagram.trim().replace(/^@/, '') || null);
 
+      // TikTok: não deixa cadastrar duas clientes com o mesmo @ (comparação sem diferenciar maiúsculas).
       if (isTikTok && instagramValue) {
         const { data: existingTikTok } = await supabaseTenant
           .from('customers')
@@ -177,6 +204,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         }
       }
 
+      // Grava a cliente com o @ na coluna do TikTok ou do Instagram, conforme a tela.
       const { error } = await supabaseTenant
         .from('customers')
         .insert([{
@@ -199,12 +227,15 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  // ===== Seção: Lista de produtos =====
+  /** Carrega uma página de produtos ativos LIVE ou AMBOS (mais novos primeiro), com busca por nome ou código (com ou sem "C"). */
   const loadProducts = async () => {
     try {
       setLoading(true);
       const limit = parseInt(itemsPerPage);
       const offset = (currentPage - 1) * limit;
 
+      // 1) Conta quantos produtos batem com a busca (para a paginação).
       // First, get total count
       let countQuery = supabaseTenant
         .from('products')
@@ -229,6 +260,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
       if (countError) throw countError;
       setTotalProducts(count || 0);
 
+      // 2) Busca só os produtos da página atual (a mesma busca é montada de novo aqui).
       // Then get paginated data
       let query = supabaseTenant
         .from('products')
@@ -267,12 +299,20 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  // Total de páginas da lista de produtos.
   const totalPages = Math.ceil(totalProducts / parseInt(itemsPerPage));
 
+  /** Troca a página da lista de produtos. */
   const handlePageChange = (page: number) => {
     setCurrentPage(page);
   };
 
+   // ===== Seção: Pedidos da live =====
+   /**
+    * Carrega os pedidos LIVE (mais novos primeiro), filtrando pelas datas escolhidas, e os itens do carrinho de cada um.
+    * A busca por telefone, número do pedido ou produto é feita aqui na tela, depois de trazer os pedidos.
+    */
+   // ATENÇÃO: sem filtro de data traz todos os pedidos LIVE da empresa numa consulta só (o Supabase limita a quantidade de linhas devolvidas).
    const loadOrders = async () => {
     try {
       setOrdersLoading(true);
@@ -300,6 +340,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
       const cartIds = filteredOrders.filter(o => o.cart_id).map(o => o.cart_id as number);
       let allCartItems: CartItem[] = [];
       if (cartIds.length > 0) {
+        // Itens dos carrinhos: usa a consulta "raw" (sem o filtro automático da empresa), buscando pelos ids dos carrinhos.
         const { data: items } = await supabaseTenant.raw
           .from('cart_items')
           .select('*')
@@ -346,12 +387,14 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  // Carrega os produtos quando mudam a empresa, a busca, os itens por página ou a página.
   useEffect(() => {
     if (tenant?.id) {
       loadProducts();
     }
   }, [tenant?.id, debouncedSearchQuery, itemsPerPage, currentPage]);
 
+  // Carrega os pedidos quando mudam a empresa, a busca de pedidos ou as datas do filtro.
   useEffect(() => {
     if (tenant?.id) {
       loadOrders();
@@ -363,11 +406,18 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     setCurrentPage(1);
   }, [debouncedSearchQuery, itemsPerPage]);
 
+  // ===== Seção: Achar a cliente pelo @ =====
+  /** Tira o @ do texto digitado (usado no Instagram e nas mensagens). */
   const normalizeInstagram = (instagram: string): string => {
     // Remove @ if present
     return instagram.replace('@', '').trim();
   };
 
+  /**
+   * Busca a cliente pelo @ (TikTok: sem diferenciar maiúsculas; Instagram: igual exato).
+   * Devolve telefone, nome e endereço; devolve o marcador de "bloqueada" se a cliente estiver bloqueada
+   * (e manda a mensagem de restrição no WhatsApp); ou vazio se não achar ou der erro.
+   */
   const getPhoneFromInstagram = async (instagram: string): Promise<{ phone: string; name: string | null; cep: string | null; street: string | null; number: string | null; complement: string | null; neighborhood: string | null; city: string | null; state: string | null } | '__BLOCKED__' | null> => {
     const normalized = isTikTok ? cleanHandle(instagram) : normalizeInstagram(instagram);
     
@@ -384,6 +434,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
       return null;
     }
 
+    // Cliente bloqueada: abre o alerta na tela e manda a mensagem de restrição pelo WhatsApp da loja (se ativo).
     if (data?.is_blocked) {
       setBlockedCustomerName(normalized);
       
@@ -416,19 +467,29 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     return data ? { phone: data.phone, name: data.name, cep: data.cep, street: data.street, number: data.number, complement: data.complement, neighborhood: data.neighborhood, city: data.city, state: data.state } : null;
   };
 
+  // ===== Seção: Campos das linhas de produto =====
+  /** Guarda o @ digitado na linha de um produto. */
   const handleInstagramChange = (productId: number, value: string) => {
     setInstagrams(prev => ({ ...prev, [productId]: value }));
   };
 
+  /** Guarda a quantidade digitada na linha de um produto (vazio ou inválido vira 1). */
   const handleQuantityChange = (productId: number, value: string) => {
     const qty = parseInt(value) || 1;
     setQuantities(prev => ({ ...prev, [productId]: qty }));
   };
 
+  // ===== Seção: Lançar venda =====
+  /**
+   * Lança a venda de um produto para o @ da linha (ou o @ padrão).
+   * Passos: valida, acha a cliente pelo @, acha ou cria o pedido LIVE do dia, cria o carrinho, grava ou soma o item,
+   * baixa o estoque (com conferência), avisa o OBS e recarrega os pedidos.
+   */
   const handleLancarVenda = async (product: Product) => {
     const instagram = instagrams[product.id] || defaultInstagram;
     const qty = quantities[product.id] || 1;
 
+    // Validações antes de gravar: @ preenchido e estoque suficiente (pelo valor da tela).
     if (!instagram) {
       toast({
         title: 'Erro',
@@ -447,12 +508,14 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
       return;
     }
 
+    // Marca o produto como "lançando" (desabilita o botão da linha).
     setProcessingIds(prev => new Set(prev).add(product.id));
 
     try {
       // Buscar telefone do cliente pelo Instagram
       const customerResult = await getPhoneFromInstagram(instagram);
       
+      // Bloqueada: o alerta e a mensagem já foram tratados na busca; só libera o botão e para.
       if (customerResult === '__BLOCKED__') {
         setProcessingIds(prev => {
           const newSet = new Set(prev);
@@ -462,6 +525,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         return;
       }
       
+      // Não achou cliente com esse @: avisa e para.
       if (!customerResult) {
         toast({
           title: 'Erro',
@@ -480,12 +544,19 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
 
       // Normalizar para armazenamento (sempre com 11 dígitos)
       const normalizedPhone = normalizeForStorage(phone);
+      // Preço que vale: o promocional (se maior que zero) ou o normal; subtotal = preço vezes quantidade. Data de hoje em Brasília.
       const effectivePrice = (product.promotional_price && product.promotional_price > 0)
         ? product.promotional_price
         : product.price;
       const subtotal = effectivePrice * qty;
       const today = getBrasiliaDateISO();
       
+      /**
+       * Acha o pedido LIVE em aberto (não pago) da cliente no dia e recalcula o total (itens do carrinho + este item);
+       * se não houver, cria um pedido LIVE com nome e endereço do cadastro (origem "live_admin").
+       * Se dois lançamentos criarem ao mesmo tempo (erro 23505 de duplicidade), busca de novo e usa o que já existe.
+       */
+      // ATENÇÃO: diferente da tela Manual, esta busca não exclui pedidos cancelados.
       // Function to get or create order with retry logic
       const getOrCreateOrder = async (): Promise<{ orderId: number; cartId: number | null; isNew: boolean }> => {
         // First attempt: Check for existing unpaid order
@@ -506,6 +577,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         if (existingOrders && existingOrders.length > 0) {
           const existingOrder = existingOrders[0];
           
+          // ATENÇÃO: o total já é gravado aqui, antes de o item entrar no carrinho; se o item for recusado depois (limite ou estoque), o total fica maior que os itens.
           // Recalculate total from cart_items for accuracy (handles promotional prices)
           const { data: cartItemsData } = await supabaseTenant
             .from('cart_items')
@@ -607,9 +679,11 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         }
       };
 
+      // Guarda o pedido; o carrinho pode ainda não existir.
       const { orderId, cartId: initialCartId, isNew } = await getOrCreateOrder();
       let cartId = initialCartId;
 
+      // Pedido sem carrinho: cria o carrinho LIVE (guardando o @ do TikTok ou do Instagram) e liga o carrinho ao pedido.
       // Create cart if needed
       if (!cartId) {
         const { data: newCart, error: cartError } = await supabaseTenant
@@ -636,6 +710,8 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
           .eq('id', orderId);
       }
 
+      // Item no carrinho: se o produto já está lá, soma a quantidade; senão insere uma linha nova.
+      // Nos dois casos grava nome, código e foto do produto. Se o banco recusar por limite por cliente, avisa a cliente e para.
       // Add product to cart
       const { data: existingCartItem, error: cartItemSearchError } = await supabaseTenant
         .from('cart_items')
@@ -692,6 +768,9 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         }
       }
 
+      // Baixa do estoque: relê o estoque atual; se não houver o suficiente, desfaz o item e avisa.
+      // Depois grava (estoque lido menos quantidade); se a gravação falhar, também desfaz o item.
+      // ATENÇÃO: a gravação só confere se o estoque ainda é maior que zero (não se continua igual ao lido); não é totalmente atômica.
       // ATOMIC stock decrement: fresh read + conditional update to prevent overselling
       const { data: freshProduct, error: freshError } = await supabaseTenant
         .from('products')
@@ -765,6 +844,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
       // Reload orders to show the new one
       loadOrders();
 
+    // Erro geral: mostra aviso. No fim, sempre libera o botão da linha.
     } catch (error) {
       console.error('Error launching sale:', error);
       toast({
@@ -781,12 +861,15 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  // ===== Seção: Editar e excluir pedidos =====
+  /** Abre o diálogo de edição com o telefone e o total do pedido. */
   const handleEditOrder = (order: Order) => {
     setEditingOrder(order);
     setEditPhone(order.customer_phone);
     setEditAmount(order.total_amount.toString());
   };
 
+  /** Grava o telefone e o total digitados no diálogo (o total é sobrescrito à mão, sem recalcular pelos itens). */
   const handleUpdateOrder = async () => {
     if (!editingOrder) return;
 
@@ -818,6 +901,11 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  /**
+   * Exclui o pedido depois de confirmar (avisa se ele já foi enviado ao Bling, onde o estoque não volta sozinho).
+   * Se não pago e com carrinho: devolve o estoque pela função do banco restore_order_stock e, se o pedido
+   * foi exportado para a Bagy, devolve o estoque lá pela edge function bagy-sync.
+   */
   const handleDeleteOrder = async (orderId: number) => {
     const { data: ord } = await supabaseTenant
       .from('orders')
@@ -873,6 +961,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  /** Abre ou fecha a linha de produtos de um pedido na tabela. */
   const toggleOrderExpand = (orderId: number) => {
     setExpandedOrders(prev => {
       const newSet = new Set(prev);
@@ -882,6 +971,10 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     });
   };
 
+  /**
+   * Remove um item do pedido: apaga a linha do carrinho, devolve o estoque (se o pedido não está pago),
+   * recalcula o total com os itens restantes e, se não sobrar nenhum, apaga o carrinho e o pedido.
+   */
   const handleDeleteCartItem = async (order: Order, item: CartItem) => {
     if (!confirm(`Remover "${item.product_name || item.product_code}" deste pedido?`)) return;
     
@@ -894,6 +987,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
         .eq('id', item.id);
       if (deleteError) throw deleteError;
 
+      // ATENÇÃO: aqui o estoque volta lendo e gravando (não atômico), diferente da exclusão do pedido, que usa a função do banco.
       // Restore stock if product still exists and order is not paid
       if (item.product_id && !order.is_paid) {
         const { data: prod } = await supabaseTenant
@@ -940,6 +1034,8 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     }
   };
 
+  // ===== Seção: @ padrão =====
+  /** Copia o @ padrão para o campo de @ de todos os produtos da lista. */
   const fillDefaultInstagram = () => {
     if (!defaultInstagram) return;
     const newInstagrams: {[key: number]: string} = {};
@@ -949,10 +1045,12 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     setInstagrams(newInstagrams);
   };
 
+  // ===== Seção: Tela (JSX) =====
   return (
     <div className="min-h-screen bg-[#f9fafb]">
       <div className="p-6">
         <div className="container mx-auto space-y-6">
+          {/* Título e nome da loja */}
           <div>
             <h1 className="text-3xl font-bold text-foreground">Vendas Live</h1>
             <p className="text-sm text-muted-foreground mt-1">
@@ -960,6 +1058,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
             </p>
           </div>
 
+          {/* Três abas: Lançar Vendas, Pedidos Live e Cadastrar Cliente */}
           <Tabs defaultValue="vendas" className="w-full">
             <TabsList className="grid w-full grid-cols-3 bg-muted/60 p-1 h-12 rounded-xl">
               <TabsTrigger value="vendas" className="flex items-center gap-2 data-[state=active]:bg-white data-[state=active]:shadow-sm rounded-lg">
@@ -976,6 +1075,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
               </TabsTrigger>
             </TabsList>
 
+            {/* Aba Lançar Vendas: @ padrão e tabela de produtos com paginação */}
             <TabsContent value="vendas" className="space-y-4">
               <Card>
                 <CardHeader>
@@ -993,6 +1093,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
                 </CardContent>
               </Card>
 
+              {/* Produtos: busca, itens por página e tabela */}
               <Card>
                 <CardHeader>
                   <div className="flex justify-between items-center">
@@ -1084,6 +1185,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
                                   <span className="text-muted-foreground">—</span>
                                 )}
                               </TableCell>
+                              {/* Estoque: vermelho se zero, amarelo até 3 e azul acima disso */}
                               <TableCell>
                                 <span
                                   className={cn(
@@ -1152,6 +1254,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
                         </Button>
                         <div className="flex items-center gap-1">
                           {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
+                            // Mostra até 5 botões de página, centralizando na página atual quando possível.
                             let pageNum;
                             if (totalPages <= 5) {
                               pageNum = i + 1;
@@ -1190,6 +1293,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
               </Card>
             </TabsContent>
 
+            {/* Aba Pedidos Live: busca, filtro por data e tabela com produtos expansíveis */}
             <TabsContent value="pedidos" className="space-y-4">
               <Card>
                 <CardHeader>
@@ -1269,6 +1373,8 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
+                          {/* Cada pedido: linha principal (o clique expande) e, se expandido, a linha com os produtos */}
+                          {/* ATENÇÃO: o fragmento de cada pedido não tem chave (key); o React reclama no console */}
                           {orders.map((order) => (
                             <>
                               <TableRow key={order.id} className="cursor-pointer" onClick={() => toggleOrderExpand(order.id)}>
@@ -1309,6 +1415,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
                                 <TableCell>{formatPhoneForDisplay(order.customer_phone)}</TableCell>
                                 <TableCell>{formatBrasiliaDate(order.created_at)}</TableCell>
                                 <TableCell>{formatCurrency(order.total_amount)}</TableCell>
+                                {/* Situação: "pagar na retirada" ainda não recebido aparece como "Pago" em destaque amarelo/vermelho; senão Pago ou Pendente */}
                                 <TableCell>
                                   {!order.is_paid && !order.is_cancelled && order.payment_method === 'pay_on_pickup' ? (
                                     <Badge title="Pagar na retirada: o pagamento ainda não foi recebido" className="bg-[#fef9c3] text-[#dc2626] ring-2 ring-[#eab308] hover:bg-[#fef9c3] border-0">
@@ -1331,6 +1438,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
                                   </div>
                                 </TableCell>
                               </TableRow>
+                              {/* Produtos do pedido, com botão para remover cada um */}
                               {expandedOrders.has(order.id) && (
                                 <TableRow key={`${order.id}-items`}>
                                   <TableCell colSpan={9} className="bg-muted/30 p-0">
@@ -1386,6 +1494,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
               </Card>
             </TabsContent>
 
+            {/* Aba Cadastrar Cliente: telefone, nome e @ (TikTok ou Instagram) */}
             <TabsContent value="cadastrar" className="space-y-4">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <Card>

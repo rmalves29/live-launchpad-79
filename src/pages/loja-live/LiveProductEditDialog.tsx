@@ -1,3 +1,8 @@
+/**
+ * Diálogo "Editar produto" aberto pela lista de produtos da Loja da Live (./LiveProductsManager.tsx).
+ * Lê e grava direto na tabela `products` (nome, código, preço, promocional, estoque, cor, tamanho, foto,
+ * observação) — a mudança vale também no cadastro de Produtos e no bazar.
+ */
 import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -9,11 +14,13 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/hooks/use-toast';
 import { Loader2 } from 'lucide-react';
 
+/** Campos do formulário, todos como texto (do jeito que a pessoa digita). */
 type Form = {
   name: string; code: string; price: string; promotional_price: string;
   stock: string; color: string; size: string; image_url: string; observation: string;
 };
 
+/** Formulário vazio (usado ao fechar o diálogo). */
 const EMPTY: Form = { name: '', code: '', price: '', promotional_price: '', stock: '', color: '', size: '', image_url: '', observation: '' };
 
 // Número digitado em pt-BR ("49,90") ou com ponto -> number; vazio -> null
@@ -24,6 +31,7 @@ function num(v: string): number | null {
   return Number.isFinite(n) ? n : NaN;
 }
 
+/** Diálogo de edição rápida de um produto. Recebe o id do produto, controle de abrir/fechar e `onSaved` (recarrega a lista). */
 export function LiveProductEditDialog({ productId, open, onOpenChange, onSaved }: {
   productId: number | null;
   open: boolean;
@@ -35,9 +43,11 @@ export function LiveProductEditDialog({ productId, open, onOpenChange, onSaved }
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // Guarda o onOpenChange mais recente para usar dentro do carregamento sem refazer o efeito
   const onOpenChangeRef = useRef(onOpenChange);
   useEffect(() => { onOpenChangeRef.current = onOpenChange; }, [onOpenChange]);
 
+  // Ao abrir: busca o produto no banco e preenche o formulário (preços com vírgula). Ao fechar: limpa.
   useEffect(() => {
     if (!open) { setForm(EMPTY); return; }
     if (!productId || !tenant?.id) return;
@@ -68,8 +78,10 @@ export function LiveProductEditDialog({ productId, open, onOpenChange, onSaved }
     return () => { cancelled = true; };
   }, [open, productId, tenant?.id]);
 
+  /** Cria o handler de onChange de um campo do formulário. */
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  /** Valida os campos (nome, código, preço, promocional, estoque inteiro ≥ 0) e grava em `products`. */
   async function save() {
     if (!tenant?.id || !productId) return;
     const price = num(form.price);
@@ -81,6 +93,7 @@ export function LiveProductEditDialog({ productId, open, onOpenChange, onSaved }
     if (promo !== null && (Number.isNaN(promo) || promo < 0)) return toast({ title: 'Preço promocional inválido', variant: 'destructive' });
     if (!Number.isInteger(stock) || stock < 0) return toast({ title: 'Estoque inválido', description: 'Use um número inteiro, sem negativo.', variant: 'destructive' });
 
+    // Grava no banco (campos de texto vazios viram null)
     setSaving(true);
     const { error } = await supabase
       .from('products')

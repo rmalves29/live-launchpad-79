@@ -1,3 +1,7 @@
+/**
+ * Testes (bun test) da mensagem com botão do Fluxo de Envio (fe-carousel.ts):
+ * validação do texto/botão/link e montagem do cartão.
+ */
 import { describe, it, expect } from 'bun:test';
 
 import { buildButtonCard, validateButtonMessage } from './fe-carousel';

@@ -1,3 +1,52 @@
+/**
+ * Tela SendFlow (rota /sendflow) — envio automático de produtos para os grupos de WhatsApp da loja.
+ *
+ * O lojista escolhe GRUPOS (só onde o número conectado é administrador), PRODUTOS (com estoque),
+ * a ORDEM de envio (arrastando), o TEXTO (template com variáveis {{nome}}, {{codigo}}, {{valor}}...)
+ * e as PAUSAS anti-bloqueio. Ao clicar em "Enviar", o trabalho vai para o servidor: a tela pode
+ * ser fechada que o envio continua.
+ *
+ * Quem usa: rota /sendflow em src/App.tsx (precisa de login da loja e do recurso "sendflow" liberado).
+ * Tabelas lidas aqui: products, fe_groups, sendflow_tasks (último envio por grupo), integration_whatsapp,
+ * modelos de mensagem (via src/lib/whatsapp-templates, tipo "SENDFLOW").
+ * Funções do servidor chamadas daqui: uazapi-instance-manager / zapi-proxy (status da conexão),
+ * fe-list-groups (sincronizar grupos) e, pelo hook useBackendSendFlow, sendflow-runner.
+ *
+ * ==================== FLUXO COMPLETO DO SENDFLOW (da tela até o grupo) ====================
+ *
+ *  [ESTA TELA]
+ *    1. Ao abrir: loadProducts (products), loadGroups (fe_groups), loadTemplate e checkWhatsAppConnection.
+ *    2. Lojista marca grupos e produtos; os produtos marcados entram em "Ordem de Envio" (prioritizedProductIds).
+ *    3. Clica em "Enviar" (ou "Agendar Envio") -> handleSendMessages():
+ *         valida a seleção, monta a lista de produtos na ordem e de grupos, e chama
+ *         backendSendFlow.startSendFlowJob(...).
+ *
+ *  [Hook src/hooks/useBackendSendFlow.ts — startSendFlowJob]
+ *    4. Confere a conexão do WhatsApp (zapi-proxy, action "status").
+ *    5. Cria o envio em sending_jobs (status "running" ou "scheduled") com template e pausas em job_data.
+ *    6. Cria a fila em sendflow_tasks: 1 tarefa "pending" por (produto x grupo), em ordem ("sequence").
+ *    7. Envio imediato: chama a função sendflow-runner.  Agendado: não chama nada agora;
+ *       o pg_cron roda sendflow-check-scheduled a cada minuto e, na hora marcada, chama sendflow-runner.
+ *
+ *  [Servidor]
+ *    8. sendflow-runner repassa para sendflow-process (o motor).
+ *    9. sendflow-process percorre a fila: para cada tarefa monta o texto do produto, envia pelo
+ *       WhatsApp DA LOJA (Z-API ou uazapi), marca a tarefa "completed"/"error", grava em sendflow_history,
+ *       atualiza o progresso em sending_jobs e faz as pausas entre grupos e entre produtos.
+ *       Detalhes passo a passo: cabeçalho de supabase/functions/sendflow-process/index.ts.
+ *   10. sendflow-watchdog reanima envios que ficaram 10 min sem andar.
+ *
+ *  [De volta nesta tela]
+ *   11. SendingProgressLive: mostra o envio em andamento (lê sending_jobs + sendflow_tasks) com
+ *       Pausar / Cancelar / Retomar. Retomar -> handleResumeJob -> useBackendSendFlow.resumeSendFlowJob
+ *       -> sendflow-runner de novo.
+ *   12. SendingControl: cartão de envio pausado/agendado com "Continuar" ou "Cancelar".
+ *   13. ScheduledSendsList: envios agendados (pausar, editar horário/texto, cancelar).
+ *   14. SendflowTodayHistory: o que já foi enviado hoje (sendflow_history).
+ * ==========================================================================================
+ */
+
+// ===== Seção: Importações =====
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useToast } from '@/hooks/use-toast';
@@ -41,6 +90,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
+// ===== Seção: Tipos e componente da lista "Ordem de Envio" =====
+/** Produto como aparece na tela (linha de products). */
 interface Product {
   id: number;
   code: string;
@@ -52,6 +103,7 @@ interface Product {
   stock?: number;
 }
 
+/** Grupo de WhatsApp listado na tela (vem de fe_groups). */
 interface WhatsAppGroup {
   id: string;
   name: string;
@@ -59,6 +111,11 @@ interface WhatsAppGroup {
 }
 
 // Componente Sortable para cada produto na lista de priorização
+/**
+ * Linha arrastável da lista "Ordem de Envio": mostra posição, foto, código e nome.
+ * Dá para arrastar pela alça ou clicar no número e digitar a nova posição.
+ * Recebe o produto, a posição atual (index), o total e onPositionChange(productId, novaPosição).
+ */
 function SortableProductItem({ 
   product, 
   index, 
@@ -73,6 +130,7 @@ function SortableProductItem({
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState(String(index + 1));
   
+  // Liga o item ao arrastar-e-soltar (@dnd-kit).
   const {
     attributes,
     listeners,
@@ -88,6 +146,7 @@ function SortableProductItem({
     zIndex: isDragging ? 50 : undefined,
   };
 
+  /** Confirma a posição digitada (se for válida e diferente) e volta a mostrar o selo. */
   const handlePositionSubmit = () => {
     const newPos = parseInt(editValue, 10);
     if (!isNaN(newPos) && newPos >= 1 && newPos <= totalItems && newPos !== index + 1) {
@@ -97,6 +156,7 @@ function SortableProductItem({
     setEditValue(String(index + 1));
   };
 
+  /** Enter confirma a posição; Esc cancela a edição. */
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       handlePositionSubmit();
@@ -115,6 +175,7 @@ function SortableProductItem({
       }`}
     >
       <div className="flex items-center gap-3">
+        {/* Alça de arrastar */}
         <div
           {...attributes}
           {...listeners}
@@ -123,6 +184,7 @@ function SortableProductItem({
         >
           <GripVertical className="h-4 w-4 text-muted-foreground" />
         </div>
+        {/* Posição: campo editável ou selo clicável */}
         {isEditing ? (
           <Input
             type="number"
@@ -148,6 +210,7 @@ function SortableProductItem({
             {index + 1}º
           </Badge>
         )}
+        {/* Foto do produto (ou ícone, se não tiver) */}
         {product.image_url ? (
           <img
             src={product.image_url}
@@ -166,8 +229,11 @@ function SortableProductItem({
   );
 }
 
+/** Variáveis que o lojista pode clicar para inserir no template (o servidor troca pelos dados do produto). */
 const TEMPLATE_VARIABLES = ['codigo', 'nome', 'cor', 'tamanho', 'valor', 'valor_original', 'valor_promo', 'observacao', 'variacoes'];
 
+// ===== Seção: Tela principal do SendFlow =====
+/** Componente da tela /sendflow. */
 export default function SendFlow() {
   const { toast } = useToast();
   const { tenant } = useTenant();
@@ -194,6 +260,7 @@ export default function SendFlow() {
       el?.setSelectionRange(start + token.length, start + token.length);
     });
   };
+  // Pausas escolhidas na tela; vão para job_data e são usadas pelo sendflow-process.
   const [perGroupDelaySeconds, setPerGroupDelaySeconds] = useState(10);
   const [perProductDelayMinutes, setPerProductDelayMinutes] = useState(3);
   
@@ -235,6 +302,7 @@ export default function SendFlow() {
   };
   
   // Filtros
+  // Grupos: filtra pela busca e ordena por nome (A-Z) ou pelos que receberam envio mais recente.
   const filteredGroups = groups
     .filter(group => group.name.toLowerCase().includes(debouncedGroupSearch.toLowerCase()))
     .sort((a, b) => {
@@ -246,6 +314,8 @@ export default function SendFlow() {
       return a.name.localeCompare(b.name);
     });
   
+  // Produtos da tabela: só produtos-pai com estoque (somando as variações), filtrados pela busca
+  // (a busca também acha pelo código/nome da variação) e ordenados pelo número do código.
   const filteredProducts = (() => {
     const term = debouncedProductSearch.toLowerCase().trim();
     const parents = products.filter((p: any) => !p.parent_product_id);
@@ -296,6 +366,7 @@ export default function SendFlow() {
     .map(id => products.find(p => p.id === id))
     .filter((p): p is Product => p !== undefined);
 
+  // ===== Seção: Carregamento de dados (produtos, template, grupos e conexão) =====
   // Carregar dados iniciais
   useEffect(() => {
     if (tenant?.id) {
@@ -306,6 +377,10 @@ export default function SendFlow() {
     }
   }, [tenant?.id, saleTypeFilter]);
 
+  /**
+   * Confere se o WhatsApp da loja está conectado DE VERDADE: lê integration_whatsapp e pergunta
+   * ao provedor (uazapi-instance-manager ou zapi-proxy). Atualiza whatsappConnected.
+   */
   const checkWhatsAppConnection = async () => {
     if (!tenant?.id) return;
 
@@ -360,6 +435,10 @@ export default function SendFlow() {
   };
 
 
+  /**
+   * Carrega os produtos ativos da loja (filtrando por Bazar/Live se escolhido), em páginas de 1000
+   * até 9999, e também os produtos-pai inativos que têm variações ativas. Limpa a seleção.
+   */
   const loadProducts = async () => {
     try {
       setLoading(true);
@@ -433,6 +512,7 @@ export default function SendFlow() {
     }
   };
 
+  /** Carrega o último template "SENDFLOW" salvo pela loja; se não houver, usa um modelo padrão. */
   const loadTemplate = async () => {
     try {
       const data = await getLatestWhatsAppTemplate('SENDFLOW', tenant?.id);
@@ -453,6 +533,10 @@ export default function SendFlow() {
     }
   };
 
+  /**
+   * Carrega os grupos onde o número é administrador (fe_groups.is_admin) e a data do último envio
+   * de cada grupo (sendflow_tasks concluídas). Com forceSync=true, antes sincroniza com o WhatsApp (fe-list-groups).
+   */
   const loadGroups = async (forceSync = false) => {
     if (!tenant?.id) return;
 
@@ -523,6 +607,8 @@ export default function SendFlow() {
     }
   };
 
+  // ===== Seção: Ações do lojista (template, seleção e ordem) =====
+  /** Salva o template atual como modelo "SENDFLOW" da loja e recarrega. */
   const saveTemplate = async () => {
     if (!messageTemplate.trim()) {
       toast({
@@ -557,6 +643,7 @@ export default function SendFlow() {
     }
   };
 
+  /** Marca/desmarca um produto; ao marcar entra no fim da "Ordem de Envio", ao desmarcar sai dela. */
   const toggleProduct = (productId: number) => {
     const newSelection = new Set(selectedProducts);
     if (newSelection.has(productId)) {
@@ -575,6 +662,7 @@ export default function SendFlow() {
     setSelectedProducts(newSelection);
   };
 
+  /** Marca todos os produtos visíveis (na ordem do código) ou desmarca todos. */
   const toggleAllProducts = () => {
     if (selectedProducts.size === filteredProducts.length) {
       setSelectedProducts(new Set());
@@ -628,6 +716,7 @@ export default function SendFlow() {
     });
   };
 
+  /** Marca/desmarca um grupo. */
   const toggleGroup = (groupId: string) => {
     const newSelection = new Set(selectedGroups);
     if (newSelection.has(groupId)) {
@@ -651,12 +740,20 @@ export default function SendFlow() {
     setSelectedGroups(newSelection);
   };
 
+  /** Formata preço: 59.9 -> "R$ 59,90". */
   const formatPrice = (price: number) => {
     return `R$ ${price.toFixed(2).replace('.', ',')}`;
   };
 
+  // ===== Seção: Enviar (começo do fluxo SendFlow) =====
   // Handler principal para iniciar envio (processado no backend)
+  /**
+   * Clique em "Enviar"/"Agendar Envio": valida a seleção, calcula o horário agendado (horário de Brasília)
+   * e chama useBackendSendFlow.startSendFlowJob, que cria o job + a fila e dispara o servidor.
+   * Se deu certo, guarda os grupos para a confirmação e limpa a seleção.
+   */
   const handleSendMessages = async () => {
+    // Validações antes de enviar.
     if (selectedProducts.size === 0) {
       toast({ title: 'Erro', description: 'Selecione pelo menos um produto', variant: 'destructive' });
       return;
@@ -750,6 +847,7 @@ export default function SendFlow() {
     await backendSendFlow.resumeSendFlowJob(job.id);
   }, [backendSendFlow]);
 
+  // ===== Seção: Tela (JSX) =====
   return (
     <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* Header */}
@@ -803,6 +901,7 @@ export default function SendFlow() {
         />
       )}
 
+      {/* Aviso de WhatsApp desconectado */}
       {!whatsappConnected && (
         <Card className="border-destructive">
           <CardHeader>
@@ -814,7 +913,9 @@ export default function SendFlow() {
         </Card>
       )}
 
+      {/* Duas colunas: Grupos (esquerda) e Produtos (direita) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Grupos do WhatsApp */}
         <Card className="rounded-2xl border-border/60 bg-card/70 backdrop-blur-xl shadow-sm">
         <CardHeader>
           <div className="flex justify-between items-center">
@@ -911,6 +1012,7 @@ export default function SendFlow() {
             </Select>
           </div>
           
+          {/* Lista de grupos (carregando / vazia / lista com caixas de marcar) */}
           {loadingGroups ? (
             <div className="flex justify-center items-center py-8">
               <Loader2 className="h-8 w-8 animate-spin" />
@@ -974,6 +1076,7 @@ export default function SendFlow() {
                   <SelectItem value="LIVE">Live</SelectItem>
                 </SelectContent>
               </Select>
+              {/* ATENÇÃO: o texto do botão compara com products.length (todos, inclusive variações e sem estoque), mas a ação usa só os produtos visíveis; o texto pode não mudar para "Desmarcar Todos". */}
               <Button
                 variant="outline"
                 size="sm"
@@ -1000,6 +1103,7 @@ export default function SendFlow() {
             />
           </div>
           
+          {/* Tabela de produtos (clique na linha marca/desmarca) */}
           {loading ? (
             <div className="flex justify-center items-center py-8">
               <Loader2 className="h-8 w-8 animate-spin" />
@@ -1248,6 +1352,7 @@ export default function SendFlow() {
 
           <Separator />
 
+          {/* Pausa entre produtos (minutos) */}
           <div>
             <Label>Delay entre produtos (minutos)</Label>
             <Input
@@ -1285,6 +1390,7 @@ export default function SendFlow() {
             />
           </div>
 
+          {/* Campos de data e hora do agendamento */}
           {scheduleEnabled && (
             <div className="flex gap-3 items-end p-3 rounded-xl border bg-muted/30">
               <div className="flex-1">
@@ -1312,6 +1418,8 @@ export default function SendFlow() {
             </div>
           )}
 
+          {/* Estimativa de tempo total do envio */}
+          {/* ATENÇÃO: a estimativa usa sempre a pausa fixa (perGroupDelaySeconds), mesmo com o Modo Anti-Bloqueio (pausa aleatória) ligado. */}
           {selectedProducts.size > 0 && selectedGroups.size > 0 && (
             <div className="text-center text-sm text-muted-foreground bg-muted/50 px-4 py-2 rounded-xl">
               <Clock className="inline h-4 w-4 mr-1" />
@@ -1335,6 +1443,7 @@ export default function SendFlow() {
             </div>
           )}
 
+          {/* Botão principal: Enviar / Agendar -> handleSendMessages */}
           <Button
             onClick={() => handleSendMessages()}
             disabled={
@@ -1408,8 +1517,10 @@ export default function SendFlow() {
         </Card>
       )}
 
+      {/* Envios agendados (a key muda depois de cada envio para recarregar a lista) */}
       <ScheduledSendsList key={String(lastJobWasScheduled) + (lastJobGroups?.length ?? 0)} />
 
+      {/* Histórico do que foi enviado hoje */}
       <SendflowTodayHistory />
     </div>
   );

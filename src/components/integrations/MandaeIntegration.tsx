@@ -1,3 +1,11 @@
+/**
+ * MandaeIntegration — cartão de configuração da transportadora Mandaê (tela de Integrações, TenantIntegrationsPage).
+ * Salva token, CEP de origem, sandbox, Customer ID e os IDs dos serviços Econômico/Rápido na tabela
+ * shipping_integrations (provider 'mandae'). Liga/desliga a integração (is_active).
+ * "Consultar Catálogo" chama a API da Mandaê direto do navegador (sandbox.api.mandae.com.br ou api.mandae.com.br)
+ * com um CEP de destino fixo (01310-100) para listar os serviços do contrato.
+ * Valida o CEP de origem consultando o ViaCEP (viacep.com.br).
+ */
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -10,10 +18,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, CheckCircle2, AlertCircle, Package, Truck, Search } from 'lucide-react';
 
+/** Props: loja (tenantId). */
 interface MandaeIntegrationProps {
   tenantId: string;
 }
 
+/** Linha da tabela shipping_integrations para a Mandaê. */
 interface IntegrationData {
   id: string;
   tenant_id: string | null;
@@ -31,6 +41,7 @@ interface IntegrationData {
   updated_at: string | null;
 }
 
+/** Serviço devolvido pela cotação da Mandaê (o id pode vir null). */
 interface CatalogService {
   id: string | number | null;
   name: string;
@@ -38,9 +49,12 @@ interface CatalogService {
   price: number;
 }
 
+// ===== Seção: Componente principal =====
+/** Cartão da integração Mandaê. Mostra o resumo (se já configurada) ou o formulário. */
 export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  // ATENÇÃO: os IDs dos serviços Econômico/Rápido são guardados nas colunas client_secret e webhook_secret (reaproveitadas), não em colunas próprias.
   const [formData, setFormData] = useState({
     access_token: '',
     from_cep: '',
@@ -53,6 +67,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
   const [catalogServices, setCatalogServices] = useState<CatalogService[]>([]);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
 
+  // ===== Seção: Carregamento =====
   // Buscar integração existente
   const { data: integration, isLoading } = useQuery({
     queryKey: ['mandae-integration', tenantId],
@@ -87,6 +102,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
     }
   }, [integration]);
 
+  // ===== Seção: Ações =====
   // Buscar CEP
   const searchCEP = async (cep: string) => {
     try {
@@ -114,6 +130,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
   };
 
   // Consultar catálogo de serviços Mandae
+  /** Consulta a cotação na API da Mandaê para listar os serviços disponíveis (precisa de token e CEP de origem). */
   const fetchCatalog = async () => {
     if (!formData.access_token || !formData.from_cep) {
       toast({
@@ -181,6 +198,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
     }
   };
 
+  /** Salva a configuração: atualiza a linha existente ou cria uma nova (sempre ativa). */
   // Salvar integração
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -231,6 +249,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
     },
   });
 
+  /** Desliga a integração (is_active = false). */
   // Desativar integração
   const deactivateMutation = useMutation({
     mutationFn: async () => {
@@ -260,6 +279,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
     },
   });
 
+  /** Liga a integração (is_active = true). */
   // Ativar integração
   const activateMutation = useMutation({
     mutationFn: async () => {
@@ -289,6 +309,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
     },
   });
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return (
       <Card>
@@ -302,6 +323,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
   return (
     <Card>
       <CardHeader>
+        {/* Título + chave liga/desliga */}
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
@@ -333,6 +355,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Integração já configurada: resumo e botão Editar; senão, formulário */}
         {integration && !isEditing ? (
           <div className="space-y-4">
             <Alert>
@@ -388,6 +411,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
             }}
             className="space-y-4"
           >
+            {/* Token da API */}
             <div className="space-y-2">
               <Label htmlFor="mandae_token">API Token *</Label>
               <Input
@@ -405,6 +429,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
               </p>
             </div>
 
+            {/* CEP de origem com botão Validar */}
             <div className="space-y-2">
               <Label htmlFor="mandae_cep">CEP de Origem *</Label>
               <div className="flex gap-2">
@@ -430,6 +455,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
               </p>
             </div>
 
+            {/* Customer ID (opcional) */}
             <div className="space-y-2">
               <Label htmlFor="mandae_customer_id">Customer ID (opcional)</Label>
               <Input
@@ -445,6 +471,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
               </p>
             </div>
 
+            {/* IDs dos serviços Econômico e Rápido */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="mandae_service_economico">ID Serviço Econômico</Label>
@@ -560,6 +587,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
               </div>
             )}
 
+            {/* Chave do modo Sandbox e aviso */}
             <div className="flex items-center space-x-2">
               <Switch
                 id="mandae_sandbox"
@@ -578,6 +606,7 @@ export default function MandaeIntegration({ tenantId }: MandaeIntegrationProps) 
               </AlertDescription>
             </Alert>
 
+            {/* Botões Salvar / Cancelar */}
             <div className="flex gap-2">
               <Button
                 type="submit"

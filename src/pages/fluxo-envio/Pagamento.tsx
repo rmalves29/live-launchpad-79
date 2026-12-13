@@ -1,3 +1,8 @@
+/**
+ * Fluxo de Envio — tela de assinatura (paywall) depois do período grátis.
+ * Mostra os 3 planos mensais e abre o PagarmeSubscribeDialog (cobrança recorrente no cartão pela Pagar.me).
+ * Lê da tabela `tenants` o plano e as datas (assinatura/teste); se a assinatura já está ativa, manda para /fluxo-envio/app.
+ */
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -9,8 +14,10 @@ import { Check, Loader2, LogOut, Sparkles } from "lucide-react";
 import { PagarmeSubscribeDialog } from "@/components/billing/PagarmeSubscribeDialog";
 import { FuturisticFX } from "@/components/landing/FuturisticFX";
 
+/** Identificador do plano enviado para a assinatura. */
 type PlanId = "basic" | "pro" | "enterprise";
 
+/** Dados de um plano mostrado no cartão (nome, preço mensal, chamada, recursos e se é o destaque). */
 interface Plan {
   id: PlanId;
   name: string;
@@ -20,6 +27,7 @@ interface Plan {
   highlight?: boolean;
 }
 
+/** Planos oferecidos e seus preços mensais (R$). */
 const PLANS: Plan[] = [
   {
     id: "basic",
@@ -60,6 +68,7 @@ const PLANS: Plan[] = [
     features: [
       "Envios em Grupo",
       "Gestão Ilimitada de Grupos",
+      // ATENÇÃO: os outros planos falam em "campanhas" nesta linha; aqui o texto diz "Grupos" (provável erro de texto).
       "Criação Ilimitada de Grupos",
       "Relatórios de entradas e saídas",
       "Automação de retorno ao grupo",
@@ -72,6 +81,7 @@ const PLANS: Plan[] = [
   },
 ];
 
+/** Tela de escolha do plano. Ao concluir a assinatura volta para o app do Fluxo de Envio. */
 export default function FluxoEnvioPagamento() {
   const { user, profile, signOut } = useAuth();
   const navigate = useNavigate();
@@ -83,6 +93,7 @@ export default function FluxoEnvioPagamento() {
     endsAt: null,
   });
 
+  // Ao abrir: busca a empresa do usuário, vê se o teste/assinatura venceu e, se já tem plano pago válido, pula esta tela.
   useEffect(() => {
     (async () => {
       if (!profile?.tenant_id) {
@@ -121,6 +132,7 @@ export default function FluxoEnvioPagamento() {
     <div className="relative min-h-screen bg-[#07080F] text-white overflow-hidden">
       <FuturisticFX />
 
+      {/* Cabeçalho: nome do produto, e-mail e botão Sair */}
       <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b border-white/5">
         <div className="flex items-center gap-2">
           <Sparkles className="h-5 w-5 text-cyan-400" />
@@ -144,6 +156,7 @@ export default function FluxoEnvioPagamento() {
       </header>
 
       <main className="relative z-10 max-w-6xl mx-auto px-6 py-12">
+        {/* Título (muda se o período grátis acabou) */}
         <div className="text-center mb-10">
           <Badge className="bg-cyan-500/15 text-cyan-300 border-cyan-400/30 mb-4">
             {trialInfo.expired ? "Seu período grátis acabou" : "Escolha seu plano"}
@@ -159,6 +172,7 @@ export default function FluxoEnvioPagamento() {
           </p>
         </div>
 
+        {/* Cartões dos planos */}
         <div className="grid md:grid-cols-3 gap-6">
           {PLANS.map((plan) => (
             <Card
@@ -218,6 +232,7 @@ export default function FluxoEnvioPagamento() {
         </p>
       </main>
 
+      {/* Janela de assinatura da Pagar.me para o plano escolhido */}
       {selected && tenantId && user?.email && (
         <PagarmeSubscribeDialog
           open={!!selected}

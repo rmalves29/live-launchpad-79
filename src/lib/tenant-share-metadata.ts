@@ -1,3 +1,10 @@
+/**
+ * Arquivo: tenant-share-metadata.ts
+ * Troca as tags de compartilhamento (título, og:*, twitter:*) da página para mostrar o nome e o logo da LOJA
+ * quando o link de cadastro é compartilhado (WhatsApp, Instagram...).
+ * Quem usa: página de cadastro pelo Instagram (src/pages/tenant/CadastroInstagram.tsx). Não acessa banco.
+ */
+/** Dados da loja usados no compartilhamento. */
 interface ShareTenant {
   name: string;
   slug: string;
@@ -5,16 +12,21 @@ interface ShareTenant {
 }
 
 /** Lovable pre-renders these tags for verified social-preview crawlers. */
+/**
+ * Aplica as tags da loja no documento e devolve uma função que desfaz tudo (volta as tags originais).
+ */
 export function applyTenantShareMetadata(doc: Document, tenant: ShareTenant | null) {
   const previousTitle = doc.title;
   const changed: Array<{ selector: string; originals: Element[] }> = [];
   const title = tenant?.name || 'Cadastro';
   let image: string | null = null;
+  // Só usa o logo se for um link https válido
   try {
     const url = new URL(tenant?.logo_url || '');
     if (url.protocol === 'https:') image = url.href;
   } catch { /* A store without a logo must never inherit the platform image. */ }
 
+  /** Remove a meta tag atual (guardando a original) e, se "content" não for null, cria a nova. */
   function meta(attribute: 'name' | 'property', key: string, content: string | null) {
     const selector = `meta[${attribute}="${key}"]`;
     const originals = Array.from(doc.head.querySelectorAll(selector));
@@ -27,6 +39,7 @@ export function applyTenantShareMetadata(doc: Document, tenant: ShareTenant | nu
     doc.head.appendChild(node);
   }
 
+  // ===== Seção: tags trocadas =====
   doc.title = title;
   meta('name', 'description', '');
   meta('name', 'author', null);
@@ -48,6 +61,7 @@ export function applyTenantShareMetadata(doc: Document, tenant: ShareTenant | nu
   meta('name', 'twitter:description', '');
   meta('name', 'twitter:image', image);
 
+  // Função de limpeza: restaura o título e as tags originais
   return () => {
     doc.title = previousTitle;
     for (const { selector, originals } of changed) {

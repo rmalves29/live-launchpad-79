@@ -1,3 +1,11 @@
+/**
+ * CorreiosBulkLabels — cartão "Gerar Etiquetas em Massa" (integração MeusCorreios).
+ * Usado por: MeusCorreiosIntegration.tsx.
+ * O que faz: lista os pedidos pagos do período (tabela `orders`) que ainda não têm rastreio (melhor_envio_tracking_code vazio),
+ * deixa marcar vários e chama a Edge Function `process-meus-correios`, que cria a pré-postagem, devolve a etiqueta em PDF
+ * (base64) e avisa o cliente por WhatsApp. Se o código de serviço for recusado (error_type 'invalid_service'),
+ * a tela deixa escolher outro serviço por pedido e reprocessar só esses.
+ */
 import { useState, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -13,10 +21,12 @@ import { useQuery } from '@tanstack/react-query';
 import { Loader2, Printer, CheckCircle2, XCircle, AlertTriangle, Download, Send, RefreshCw } from 'lucide-react';
 import { format, startOfDay, endOfDay, parseISO } from 'date-fns';
 
+/** Propriedades: id da loja (tenant). */
 interface CorreiosBulkLabelsProps {
   tenantId: string;
 }
 
+/** Resultado de um pedido devolvido por `process-meus-correios` (sucesso, erro ou ignorado; etiqueta e envio do WhatsApp). */
 interface OrderResult {
   order_id: number;
   status: 'success' | 'error' | 'skipped';
@@ -33,6 +43,8 @@ interface OrderResult {
   service_code?: string;
 }
 
+// ===== Seção: Componente e estado =====
+/** Cartão com filtro de datas, lista de pedidos sem rastreio, botão de gerar etiquetas e quadro de resultados. */
 export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps) {
   const { toast } = useToast();
   const today = format(new Date(), 'yyyy-MM-dd');
@@ -45,6 +57,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
   // Manual service overrides per order_id
   const [serviceOverrides, setServiceOverrides] = useState<Record<string, string>>({});
 
+  // Busca os pedidos PAGOS da loja criados entre as datas escolhidas (do início do dia inicial ao fim do dia final).
   const { data: orders, isLoading, refetch } = useQuery({
     queryKey: ['correios-bulk-orders', tenantId, dateFrom, dateTo],
     queryFn: async () => {
@@ -66,6 +79,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     enabled: !!tenantId && !!dateFrom && !!dateTo,
   });
 
+  // Só os pedidos que ainda não têm código de rastreio.
   const pendingOrders = useMemo(() =>
     (orders || []).filter(o => !o.melhor_envio_tracking_code),
     [orders]
@@ -77,6 +91,9 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     return new Set(results.filter(r => r.error_type === 'invalid_service').map(r => r.order_id));
   }, [results]);
 
+  // ===== Seção: Seleção de pedidos e troca de serviço =====
+  /** Marca ou desmarca todos os pedidos sem rastreio.
+   * ATENÇÃO: inclui também os pedidos sem endereço completo, cujo checkbox individual fica desabilitado. */
   const handleToggleAll = () => {
     if (selectedIds.size === pendingOrders.length) {
       setSelectedIds(new Set());
@@ -85,6 +102,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     }
   };
 
+  /** Marca/desmarca um pedido. */
   const handleToggleOrder = (id: number) => {
     const next = new Set(selectedIds);
     if (next.has(id)) next.delete(id);
@@ -92,6 +110,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     setSelectedIds(next);
   };
 
+  /** Guarda o serviço escolhido à mão para um pedido ('__auto__' = voltar ao automático). */
   const handleSetServiceOverride = (orderId: number, serviceCode: string) => {
     setServiceOverrides(prev => ({
       ...prev,
@@ -99,6 +118,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     }));
   };
 
+  /** Adivinha o serviço pelo texto da observação do pedido: SEDEX 12, SEDEX, MINI ENVIOS ou PAC (padrão). */
   const getDetectedService = (obs: string | null) => {
     if (!obs) return 'PAC';
     const upper = obs.toUpperCase();
@@ -108,6 +128,8 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     return 'PAC';
   };
 
+  // ===== Seção: Processamento =====
+  /** Envia os pedidos marcados para `process-meus-correios` (com as trocas de serviço, se houver) e mostra o resumo. */
   const handleProcess = async () => {
     if (selectedIds.size === 0) {
       toast({ title: 'Selecione pedidos', description: 'Nenhum pedido selecionado.', variant: 'destructive' });
@@ -155,6 +177,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     }
   };
 
+  /** Reprocessa só os pedidos que falharam por serviço inválido, exigindo que todos tenham um serviço alternativo escolhido. */
   const handleRetryWithOverrides = async () => {
     if (!results) return;
     const errorIds = results.filter(r => r.error_type === 'invalid_service').map(r => r.order_id);
@@ -200,6 +223,8 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     }
   };
 
+  // ===== Seção: Download das etiquetas =====
+  /** Converte a etiqueta (PDF em base64) em arquivo e baixa como etiqueta_<rastreio ou pedido>.pdf. */
   const handleDownloadLabel = (result: OrderResult) => {
     if (!result.label_base64) return;
     const byteChars = atob(result.label_base64);
@@ -214,13 +239,16 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
     URL.revokeObjectURL(url);
   };
 
+  /** Baixa todas as etiquetas do resultado, uma a uma. */
   const handleDownloadAll = () => {
     if (!results) return;
     results.filter(r => r.label_base64).forEach(r => handleDownloadLabel(r));
   };
 
+  // Lista [nome, código] dos serviços que o cartão de postagem aceita (vem da última resposta da função).
   const serviceOptions = Object.entries(availableServices);
 
+  // ===== Seção: Tela =====
   return (
     <Card>
       <CardHeader>
@@ -387,6 +415,7 @@ export default function CorreiosBulkLabels({ tenantId }: CorreiosBulkLabelsProps
               </Alert>
             )}
 
+            {/* Lista do resultado por pedido */}
             <div className="border rounded-md max-h-60 overflow-y-auto divide-y">
               {results.map((r, i) => (
                 <div key={i} className={`flex items-center gap-3 px-3 py-2 text-sm ${r.error_type === 'invalid_service' ? 'bg-amber-50 dark:bg-amber-950/20' : ''}`}>

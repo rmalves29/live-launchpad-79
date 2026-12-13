@@ -1,3 +1,9 @@
+/**
+ * Envio das boas-vindas para uma empresa (loja) nova ou já criada, pela atendente "Manuela" no WhatsApp.
+ * Quem usa: a tela de Empresas (src/pages/empresas/Index.tsx) — ao criar a empresa e no botão de reenviar.
+ * Chama a Edge Function `tenant-welcome`, que manda a 1ª mensagem com o acesso e agenda o link de pagamento
+ * do produto escolhido para 5 minutos depois. A senha só passa direto para a mensagem; não é gravada aqui.
+ */
 // Boas-vindas pela Manuela: 1ª mensagem com o acesso na hora e o link de pagamento do produto 5 min depois.
 import { useEffect, useState } from 'react';
 import { Loader2, Send } from 'lucide-react';
@@ -8,14 +14,17 @@ import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
+/** Produtos que podem ir no link de pagamento das boas-vindas (o valor é a chave do plano). */
 export const WELCOME_PRODUCTS = [
   { value: 'live', label: 'Sistema Live (R$ 299)' },
   { value: 'grupos_vip', label: 'Sistema de Grupos VIP (R$ 299)' },
   { value: 'completo', label: 'Pacote Completo (R$ 499)' },
 ] as const;
 
+/** Resultado do envio para mostrar na tela: deu certo ou não + texto explicando. */
 export type WelcomeResult = { ok: boolean; text: string };
 
+// Formata um horário ISO como "HH:MM" no fuso de Brasília.
 const hora = (iso: string) =>
   new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
 
@@ -24,6 +33,7 @@ export async function sendWelcome(body: {
   tenant_id: string; phone: string; contact_name: string; plan_key: string | null;
   password?: string; regenerate?: boolean;
 }): Promise<WelcomeResult> {
+  // Chama a função; se ela devolver erro HTTP, tenta ler a mensagem de erro do corpo da resposta.
   const { data, error } = await supabase.functions.invoke('tenant-welcome', { body });
   let detail: any = data;
   if (error) {
@@ -34,10 +44,12 @@ export async function sendWelcome(body: {
     } catch { /* ignore */ }
     return { ok: false, text: `Boas-vindas não enviadas: ${detail?.error || error.message}` };
   }
+  // Não enviou: avisa e, se a senha já foi trocada, orienta a enviar de novo.
   if (!detail?.sent) {
     const extra = detail?.password_changed ? ' A senha já foi trocada; use "Enviar boas-vindas" de novo.' : '';
     return { ok: false, text: `Boas-vindas não enviadas: ${detail?.error || 'erro desconhecido'}.${extra}` };
   }
+  // Enviou a mensagem, mas o link de pagamento falhou ou não foi pedido.
   if (detail.payment_error) return { ok: false, text: `Boas-vindas enviadas pela Manuela, mas o link de pagamento não foi agendado: ${detail.payment_error}` };
   return {
     ok: true,
@@ -48,6 +60,7 @@ export async function sendWelcome(body: {
 }
 
 /** Reenvio para empresa já criada: gera senha nova no padrão e manda as duas mensagens. */
+/** Janela "Enviar boas-vindas" para empresa já existente. Recebe a empresa (ou null = fechada) e onClose. */
 export function WelcomeResendDialog({ tenant, onClose }: {
   tenant: { id: string; name: string; billing_phone?: string | null } | null; onClose: () => void;
 }) {
@@ -57,6 +70,7 @@ export function WelcomeResendDialog({ tenant, onClose }: {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<WelcomeResult | null>(null);
 
+  // Ao abrir para uma empresa, limpa o formulário e preenche o WhatsApp de cobrança dela.
   useEffect(() => {
     if (!tenant) return;
     setContactName('');
@@ -65,6 +79,7 @@ export function WelcomeResendDialog({ tenant, onClose }: {
     setResult(null);
   }, [tenant]);
 
+  // Botão Enviar: sempre gera senha nova (regenerate: true) e manda as boas-vindas.
   const enviar = async () => {
     if (!tenant) return;
     setSending(true);

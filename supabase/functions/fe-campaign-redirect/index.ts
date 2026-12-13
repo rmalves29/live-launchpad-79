@@ -1,21 +1,38 @@
+/**
+ * fe-campaign-redirect — link público de campanha do Fluxo de Envio (grupos VIP).
+ *
+ * Quem usa: a pessoa que clica no link da campanha (anúncio, bio, story). O link traz o código da loja
+ * e o código (slug) da campanha. Não exige login.
+ * O que faz: acha a loja (função do banco get_tenant_by_slug) e a campanha ativa (fe_campaigns), escolhe um grupo
+ * de WhatsApp com vaga entre os grupos da campanha (fe_campaign_groups + fe_groups), sorteando pelo peso (%) de cada
+ * grupo, grava o clique em fe_link_clicks (com o IP embaralhado/hash, nunca o IP puro) e redireciona (302) para o
+ * convite do grupo.
+ * Extras: se a auto-clonagem estiver ligada e as vagas estiverem acabando, chama fe-spawn-group em segundo plano;
+ * se a campanha tiver Pixel do Facebook, dispara o evento Lead do lado do servidor (sem tela intermediária).
+ * Regra: o clique NÃO soma participante; quem conta entradas é o webhook do grupo.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// ===== Seção: Entrada da função (clique no link da campanha) =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Cliente do banco com a chave de serviço (o link é público, sem login)
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Lê da URL o código da campanha e o código da loja
     const url = new URL(req.url);
     const slug = url.searchParams.get("slug");
     const tenantSlug = url.searchParams.get("tenant");
@@ -65,6 +82,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Escolha do grupo de destino =====
     // Fetch campaign groups with their group details + weight
     const { data: campaignGroups } = await supabase
       .from("fe_campaign_groups")
@@ -95,6 +113,7 @@ serve(async (req) => {
       );
     }
 
+    // ===== Seção: Sorteio ponderado pelo peso de cada grupo =====
     // Weighted random pick. Groups sem weight_percent explícito recebem peso
     // igual (distribuição uniforme). Se todos têm peso 0/null, cai para uniforme.
     const weighted = availableGroups.map((g: any) => ({
@@ -120,11 +139,13 @@ serve(async (req) => {
     }
 
 
+    // ===== Seção: Auto-clonagem de grupo =====
     // Auto-clonagem (equivalente ao "group spawn" do SendFlow): soma de vagas
     // restantes entre os grupos abertos da campanha. Se estiver perto de lotar,
     // dispara a criação do próximo grupo em background — sem bloquear o redirect
     // do visitante atual.
     if (campaign.auto_spawn_enabled) {
+      // ATENÇÃO: grupo sem limite de participantes conta 0 vagas aqui; se todos forem sem limite, a soma fica 0 e a criação de grupo é disparada a cada clique.
       const remainingSlots = availableGroups.reduce((sum: number, g: any) => {
         const cap = g.max_participants ? g.max_participants - (g.participant_count || 0) : Infinity;
         return sum + (Number.isFinite(cap) ? cap : 0);
@@ -138,7 +159,9 @@ serve(async (req) => {
       }
     }
 
+    // ===== Seção: Registro do clique =====
     // Record click
+    // Embaralha o IP (hash SHA-256 com sal, só os 16 primeiros caracteres) para não guardar o IP puro
     const userAgent = req.headers.get("user-agent") || "";
     const forwarded = req.headers.get("x-forwarded-for") || req.headers.get("cf-connecting-ip") || "unknown";
     const encoder = new TextEncoder();
@@ -159,6 +182,7 @@ serve(async (req) => {
     // Somar no clique inflava a contagem (cliques sem entrada + entrada contada de novo pelo webhook),
     // e o grupo "enchia" antes da hora e saía da distribuição do link.
 
+    // ===== Seção: Pixel do Facebook e redirecionamento =====
     const pixelId = campaign.facebook_pixel_id?.trim();
     const redirectUrl = selectedGroup.invite_link;
     const groupName = selectedGroup.group_name || "";
@@ -182,6 +206,7 @@ serve(async (req) => {
       if (typeof EdgeRuntime !== "undefined" && EdgeRuntime.waitUntil) EdgeRuntime.waitUntil(pixelFetch);
     }
 
+    // ATENÇÃO: o comentário abaixo diz "sem pixel", mas este redirecionamento 302 vale para os dois casos (com e sem pixel).
     // No pixel — direct 302 redirect
     return new Response(null, {
       status: 302,
@@ -190,6 +215,7 @@ serve(async (req) => {
         "Cache-Control": "no-cache, no-store, must-revalidate",
       },
     });
+  // Erro inesperado: devolve uma página simples de erro
   } catch (error: any) {
     console.error("[fe-campaign-redirect] Error:", error.message);
     return new Response(`<h1>Erro interno</h1><p>${error.message}</p>`, {

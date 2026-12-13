@@ -2,10 +2,13 @@
  * Declaração de conteúdo para postagem: gera o documento em HTML e abre a impressão do navegador
  * (o usuário imprime ou escolhe "Salvar como PDF"). Dois formatos: folha A4 e etiqueta térmica 10x15 cm.
  * Tudo que vem do pedido é escapado: o nome do cliente ou o produto nunca viram HTML.
+ * Quem usa: src/components/integrations/CorreiosDeclaration.tsx. Não acessa banco nem API.
  */
 
+/** Formato do papel: A4 ou etiqueta térmica 10x15 cm. */
 export type DeclarationFormat = 'a4' | 'thermal';
 
+/** Remetente ou destinatário: nome, CPF/CNPJ e endereço. */
 export interface DeclarationParty {
   name: string;
   document?: string | null;
@@ -18,12 +21,14 @@ export interface DeclarationParty {
   cep: string;
 }
 
+/** Um item declarado: descrição, quantidade e valor unitário. */
 export interface DeclarationItem {
   description: string;
   quantity: number;
   unitValue: number;
 }
 
+/** Dados de uma declaração (um pedido). */
 export interface DeclarationData {
   orderId: number | string;
   sender: DeclarationParty;
@@ -32,17 +37,21 @@ export interface DeclarationData {
   weightKg: number;
 }
 
+/** Escapa caracteres especiais para o texto do pedido nunca virar HTML. */
 const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
+/** Dinheiro no padrão brasileiro (1.234,56) e "só números". */
 const money = (v: number) => (Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const digits = (v: string | null | undefined) => String(v || '').replace(/\D/g, '');
 
+/** CEP com hífen (00000-000). */
 export function formatCepBr(cep: string | null | undefined) {
   const d = digits(cep);
   return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : String(cep || '');
 }
 
+/** CPF (000.000.000-00) ou CNPJ (00.000.000/0000-00) formatado; outro tamanho fica como veio. */
 export function formatDocumentBr(doc: string | null | undefined) {
   const d = digits(doc);
   if (d.length === 14) return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
@@ -50,6 +59,7 @@ export function formatDocumentBr(doc: string | null | undefined) {
   return String(doc || '');
 }
 
+/** Endereço numa linha só: rua, número · complemento · bairro · cidade/UF · CEP. */
 function addressLine(p: DeclarationParty) {
   const parts = [
     [p.street, p.number].filter(Boolean).join(', '),
@@ -61,6 +71,7 @@ function addressLine(p: DeclarationParty) {
   return parts.join(' · ');
 }
 
+/** Bloco HTML (tabela) do remetente ou do destinatário. */
 function partyBlock(title: string, p: DeclarationParty, docLabel: string) {
   return `<table>
     <colgroup><col style="width:56%"><col style="width:44%"></colgroup>
@@ -70,6 +81,7 @@ function partyBlock(title: string, p: DeclarationParty, docLabel: string) {
   </table>`;
 }
 
+/** HTML de uma declaração (uma página): partes, tabela dos bens com totais, peso, nº do pedido e assinatura. */
 function oneDeclaration(d: DeclarationData, dateLabel: string) {
   const totalQty = d.items.reduce((s, i) => s + i.quantity, 0);
   const totalValue = d.items.reduce((s, i) => s + i.quantity * i.unitValue, 0);
@@ -96,6 +108,7 @@ function oneDeclaration(d: DeclarationData, dateLabel: string) {
   </section>`;
 }
 
+// Estilo de impressão da folha A4
 const CSS_A4 = `
   @page { size: A4; margin: 14mm; }
   body { font: 12px/1.45 Arial, Helvetica, sans-serif; color: #111; margin: 0; }
@@ -114,6 +127,7 @@ const CSS_A4 = `
   .sign div { flex: 1; border-top: 1px solid #333; text-align: center; padding-top: 4px; font-size: 11px; }
 `;
 
+// Estilo de impressão da etiqueta térmica 10x15 cm
 const CSS_THERMAL = `
   @page { size: 100mm 150mm; margin: 4mm; }
   body { font: 9px/1.3 Arial, Helvetica, sans-serif; color: #000; margin: 0; }
@@ -132,6 +146,7 @@ const CSS_THERMAL = `
   .sign div { flex: 1; border-top: 0.6px solid #000; text-align: center; padding-top: 2px; font-size: 7.5px; }
 `;
 
+/** Documento HTML completo com todas as declarações (uma por página), no formato escolhido. */
 export function declarationsHtml(list: DeclarationData[], format: DeclarationFormat, date = new Date()) {
   const dateLabel = date.toLocaleDateString('pt-BR');
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Declaração de conteúdo</title><style>${
@@ -142,6 +157,7 @@ export function declarationsHtml(list: DeclarationData[], format: DeclarationFor
 /** Abre a impressão do navegador com as declarações. Usa um quadro invisível para não esbarrar em bloqueio de pop-up. */
 export function printDeclarations(list: DeclarationData[], format: DeclarationFormat) {
   const html = declarationsHtml(list, format);
+  // Cria um iframe invisível, escreve o HTML e chama a impressão; remove o iframe depois
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';

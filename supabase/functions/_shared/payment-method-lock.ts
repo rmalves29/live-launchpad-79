@@ -29,12 +29,17 @@
 // 4. Validar manualmente: cliente escolhe PIX → gateway mostra só PIX;
 //    cliente escolhe Cartão → gateway mostra só cartão.
 // =============================================================================
+// Quem usa: Edge Function create-payment (Mercado Pago e Pagar.me pelo payload; InfinitePay pela URL).
+// Não acessa banco nem rede.
+
+/** Gateways que já têm trava implementada. */
 
 export type PaymentProvider =
   | "mercado_pago"
   | "pagarme"
   | "infinitepay";
 
+/** Escolha da cliente no checkout: Pix, cartão ou nenhuma. */
 export type PaymentMethodChoice = "pix" | "card" | null | undefined;
 
 /**
@@ -78,6 +83,7 @@ export function applyPaymentMethodLock(
   payload: Record<string, any>,
   choice: PaymentMethodChoice | string | null | undefined,
 ): void {
+  // Sem escolha reconhecida: não trava nada (gateway mostra todos os métodos)
   const normalized = normalizePaymentMethodChoice(choice);
   if (!normalized) {
     console.log(

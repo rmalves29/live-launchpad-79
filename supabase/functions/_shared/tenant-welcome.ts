@@ -1,10 +1,15 @@
 // Boas-vindas automáticas da nova empresa pelo WhatsApp da Manuela (01/12/2026).
 // Regras puras (senha no padrão, texto do link de pagamento, número com DDI).
+// Quem usa: Edge Function tenant-welcome (que envia pelo WhatsApp da Manuela via _shared/manuela-send.ts).
+// Não acessa banco nem rede.
 
+/** Espera de 5 minutos entre a mensagem de boas-vindas e a do link de pagamento. */
 export const PAYMENT_DELAY_MS = 5 * 60 * 1000;
 
+/** Símbolos usados na senha no padrão. */
 const SYMBOLS = "@#$%*+";
 
+/** Número aleatório seguro de 0 até n−1. */
 function secureInt(n: number): number {
   const b = new Uint32Array(1);
   crypto.getRandomValues(b);
@@ -29,10 +34,12 @@ export function patternPassword(
   return base + SYMBOLS[rand(SYMBOLS.length)] + SYMBOLS[rand(SYMBOLS.length)] + String(rand(10)) + String(rand(10));
 }
 
+/** Primeiro nome (primeira palavra) ou vazio. */
 export function firstName(name: string | null | undefined): string {
   return String(name || "").trim().split(/\s+/)[0] || "";
 }
 
+/** Formata o preço com 2 casas e vírgula (ex.: 299,00). */
 export function formatPrice(price: number): string {
   return Number(price).toFixed(2).replace(".", ",");
 }
@@ -50,6 +57,7 @@ Pra ativar o seu *${p.planName}*, é só fazer o pagamento do primeiro mês:
 Assim que o pagamento cair, eu te confirmo por aqui e a gente já marca a integração. Qualquer dúvida, é só me chamar!`;
 }
 
+/** Deixa só os dígitos do telefone. */
 export function onlyDigits(phone: string | null | undefined): string {
   return String(phone || "").replace(/\D/g, "");
 }

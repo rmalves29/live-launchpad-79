@@ -1,6 +1,11 @@
+/**
+ * Testes (bun test) das contas do zoom da foto ampliada (zoom-math.ts):
+ * ponto fixo ao ampliar, limites de 1x a 4x, pinça com dois dedos e limite de arraste.
+ */
 import { describe, expect, test } from 'bun:test';
 import { clampPan, MAX_ZOOM, pinchView, zoomAt } from './zoom-math';
 
+/** Converte um ponto da foto para a posição na tela, dado o zoom/deslocamento atual. */
 const screenOf = (v: { s: number; x: number; y: number }, q: { x: number; y: number }) => ({ x: v.x + v.s * q.x, y: v.y + v.s * q.y });
 
 describe('zoom da foto ampliada', () => {

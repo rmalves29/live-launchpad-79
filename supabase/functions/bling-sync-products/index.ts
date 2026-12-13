@@ -1,20 +1,35 @@
+/**
+ * Edge Function bling-sync-products — envia produtos do Cartzy para o Bling (cadastro, fotos e saldo inicial).
+ * Quem chama: painel de sincronização de produtos do Bling (components/integrations/BlingProductsSyncPanel.tsx).
+ * Ações (campo action): send_product (um produto), force_resync (reenvia um produto já ligado), sync_all (todos os
+ * ativos ainda não ligados), update_photos (fotos dos já ligados, em lotes), fetch_products (lista do Bling),
+ * count_pending (quantos faltam / já foram).
+ * Usa: tabelas integration_bling (token, loja virtual, depósito, dados fiscais padrão) e products; API v3 do Bling.
+ * Ritmo: pausas de ~350 ms entre chamadas (o Bling aceita cerca de 3 por segundo).
+ * ATENÇÃO: não confere login nem permissão de quem chama; basta enviar o tenant_id.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { blingAppCreds } from "../_shared/bling-app.ts";
 
+// ===== Seção: Configuração =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+/** Endereço base da API v3 do Bling. */
 const BLING_API_URL = 'https://api.bling.com.br/Api/v3';
 
 // Helper to delay between requests (Bling limit: 3 req/second)
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+// ===== Seção: Busca e atualização de produto que já existe no Bling =====
 /**
  * Check if error is due to duplicate product code
  */
+// Diz se a resposta de erro do Bling significa "código já cadastrado" (texto ou lista de campos com erro).
 function isDuplicateCodigoError(payloadText: string): boolean {
   // Check plain text patterns
   const plainMatch = (
@@ -58,6 +73,7 @@ function isDuplicateCodigoError(payloadText: string): boolean {
 /**
  * Update existing product in Bling via PUT /produtos/{id}
  */
+// Regrava no Bling um produto que já existia (mesmo cadastro enviado na criação). Só registra o resultado no log.
 async function updateExistingBlingProduct(
   blingProductId: number,
   productData: any,
@@ -85,6 +101,7 @@ async function updateExistingBlingProduct(
  * Coloca a foto do Cartzy num produto que JÁ existe no Bling, sem mexer no resto do cadastro de lá.
  * 1) tenta PATCH só com a mídia; 2) se o Bling não aceitar, lê o produto (GET) e devolve inteiro (PUT) com a foto.
  */
+// Devolve se deu certo e como: PATCH, PUT ou "já tinha foto" (nesse caso não mexe).
 async function setBlingProductPhoto(
   blingProductId: number,
   link: string,
@@ -134,6 +151,8 @@ async function setBlingProductPhoto(
 /**
  * Find existing Bling product by code
  */
+// Tenta 3 jeitos, um depois do outro: filtro por código, busca por texto e varredura das 5 primeiras páginas.
+// Devolve o id do produto no Bling ou null.
 async function findExistingBlingProductByCodigo(accessToken: string, codigo: string): Promise<number | null> {
   // Strategy 1: search by codigo param
   const trySearch = async (url: string): Promise<number | null> => {
@@ -193,6 +212,8 @@ async function findExistingBlingProductByCodigo(accessToken: string, codigo: str
   return null;
 }
 
+/** Lê a resposta de busca do Bling e devolve o id do produto com o código exato. */
+// ATENÇÃO: se nenhum tiver o código exato, devolve o primeiro da lista (pode ligar ao produto errado).
 function extractBlingIdFromSearch(text: string, codigo: string): number | null {
   try {
     const parsed = JSON.parse(text);
@@ -209,9 +230,11 @@ function extractBlingIdFromSearch(text: string, codigo: string): number | null {
   }
 }
 
+// ===== Seção: Token de acesso do Bling =====
 /**
  * Refresh Bling OAuth token
  */
+// Renova o token no Bling com o refresh_token e salva em integration_bling. Devolve o token novo ou null.
 async function refreshBlingToken(supabase: any, integration: any): Promise<string | null> {
   if (!integration.refresh_token || !blingAppCreds(integration)) {
     console.error('[bling-sync-products] Missing credentials for token refresh');
@@ -263,6 +286,8 @@ async function refreshBlingToken(supabase: any, integration: any): Promise<strin
 /**
  * Get valid access token, refreshing if needed
  */
+// Devolve o token salvo; se vence em menos de 5 minutos, renova antes.
+// ATENÇÃO: lógica de token parecida existe em _shared/bling-product-sync.ts e em bling-webhook (duplicada).
 async function getValidAccessToken(supabase: any, integration: any): Promise<string | null> {
   if (integration.token_expires_at) {
     const expiresAt = new Date(integration.token_expires_at);
@@ -278,6 +303,8 @@ async function getValidAccessToken(supabase: any, integration: any): Promise<str
   return integration.access_token;
 }
 
+// ===== Seção: Envio de produto, estoque e loja virtual =====
+/** Resultado do envio de um produto: criado agora ou já existia, id no Bling, se ligou à loja virtual e o estoque. */
 type SendProductResult =
   | { kind: 'created'; blingProductId: number; linkedToStore: boolean; stock: StockResult; raw: any }
   | { kind: 'already_exists'; blingProductId: number; linkedToStore: boolean; stock: StockResult; raw: any };
@@ -289,10 +316,12 @@ type StockResult = { sent: boolean; quantity?: number; reason?: string };
  * Lança no Bling o estoque do Cartzy de um produto NOVO (balanço no depósito escolhido na integração).
  * Só roda para produto criado agora: produto que já existia no Bling mantém o saldo que ele tem.
  */
+// Devolve se o saldo foi enviado e, se não, o motivo (sem depósito, sem estoque, recusa ou limite do Bling).
 async function sendInitialStock(product: any, blingProductId: number, depositId: number | null | undefined, accessToken: string): Promise<StockResult> {
   const quantity = Math.max(0, Math.floor(Number(product.stock) || 0));
   if (!depositId) return { sent: false, reason: 'Escolha o depósito do estoque na integração do Bling para enviar o saldo.' };
   if (quantity <= 0) return { sent: false, reason: 'Produto sem estoque no Cartzy.' };
+  // Até 3 tentativas; se o Bling responder 429 (muitas chamadas), espera mais a cada tentativa
   for (let attempt = 1; attempt <= 3; attempt++) {
     await delay(400);
     const res = await fetch(`${BLING_API_URL}/estoques`, {
@@ -321,6 +350,7 @@ async function sendInitialStock(product: any, blingProductId: number, depositId:
  * This is required because Bling API v3 doesn't accept store in POST /produtos
  * Required fields: idProduto, loja.id, preco, codigo
  */
+// Devolve true se ligou (ou já estava ligado) e false se falhou (ex.: falta a permissão de Lojas Virtuais).
 async function linkProductToStore(
   blingProductId: number, 
   blingStoreId: number, 
@@ -381,9 +411,11 @@ async function linkProductToStore(
   }
 }
 
+// ===== Seção: Envio do produto ao Bling =====
 /**
  * Fiscal data interface
  */
+// Dados fiscais padrão da loja (NCM, ICMS, IPI, PIS/COFINS e unidade) que vão em todo produto enviado.
 interface FiscalData {
   default_ncm?: string | null;
   default_icms_situacao?: string | null;
@@ -396,6 +428,8 @@ interface FiscalData {
 /**
  * Send a single product to Bling API v3
  */
+// Cria o produto no Bling; se o código já existe, acha o produto de lá e atualiza. Depois liga à loja virtual
+// (se configurada) e manda o saldo inicial (só se foi criado agora). Devolve o resultado ou lança erro com mensagem amigável.
 async function sendProductToBling(
   product: any, 
   accessToken: string, 
@@ -495,6 +529,7 @@ async function sendProductToBling(
 
   console.log('[bling-sync-products] Sending product to Bling:', JSON.stringify(blingProduct, null, 2));
 
+  // Cria o produto no Bling
   const response = await fetch(`${BLING_API_URL}/produtos`, {
     method: 'POST',
     headers: {
@@ -509,6 +544,7 @@ async function sendProductToBling(
   console.log('[bling-sync-products] Bling API response status:', response.status);
   console.log('[bling-sync-products] Bling API response:', responseText);
 
+  // Trata a resposta: erro de permissão, código duplicado (procura e atualiza o existente) ou outro erro
   let blingProductId: number;
   let kind: 'created' | 'already_exists';
 
@@ -568,6 +604,7 @@ async function sendProductToBling(
     kind = 'created';
   }
 
+  // Liga o produto à loja virtual do Bling, se a integração tiver uma escolhida
   // Link product to store if configured
   let linkedToStore = false;
   if (blingStoreId) {
@@ -581,6 +618,7 @@ async function sendProductToBling(
     );
   }
 
+  // Saldo inicial: só para produto criado agora (o que já existia mantém o saldo do Bling)
   let stock: StockResult = { sent: false, reason: 'Produto já existia no Bling: o saldo de lá foi mantido.' };
   if (kind === 'created') {
     try { stock = await sendInitialStock(product, blingProductId, depositId, accessToken); }
@@ -593,6 +631,7 @@ async function sendProductToBling(
 /**
  * Fetch products from Bling (for reference/future use)
  */
+// Lista uma página de produtos do Bling (usada pela ação fetch_products). Devolve a resposta da API.
 async function fetchProductsFromBling(accessToken: string, page = 1, limit = 100): Promise<any> {
   const response = await fetch(
     `${BLING_API_URL}/produtos?pagina=${page}&limite=${limit}`,
@@ -612,6 +651,7 @@ async function fetchProductsFromBling(accessToken: string, page = 1, limit = 100
   return await response.json();
 }
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -633,6 +673,7 @@ serve(async (req) => {
       );
     }
 
+    // Carrega a integração da loja e exige que esteja ativa e com sincronização de produtos ligada
     // Get integration settings
     const { data: integration, error: integrationError } = await supabase
       .from('integration_bling')
@@ -671,6 +712,7 @@ serve(async (req) => {
       );
     }
 
+    // Dados fiscais padrão cadastrados na integração
     // Extract fiscal data from integration
     const fiscalData: FiscalData = {
       default_ncm: integration.default_ncm,
@@ -682,9 +724,11 @@ serve(async (req) => {
     };
     console.log('[bling-sync-products] Fiscal data from integration:', JSON.stringify(fiscalData, null, 2));
 
+    // ===== Seção: Ações =====
     let result;
 
     switch (action) {
+      // Envia um produto (se ainda não estiver ligado ao Bling) e grava o id do Bling no produto
       case 'send_product': {
         if (!product_id) {
           return new Response(
@@ -742,6 +786,7 @@ serve(async (req) => {
         break;
       }
 
+      // Reenvia um produto mesmo já ligado: limpa o id antigo, envia de novo e grava o novo id
       case 'force_resync': {
         // Force re-sync a single product even if already marked as synced
         // Clears bling_product_id and re-sends to Bling
@@ -798,6 +843,7 @@ serve(async (req) => {
         break;
       }
 
+      // Envia todos os produtos ativos ainda sem id do Bling, um por vez, e registra a data da última sincronização
       case 'sync_all': {
         // Get ALL active products without bling_product_id (no limit - process everything)
         const { data: products, error: productsError } = await supabase
@@ -889,6 +935,7 @@ serve(async (req) => {
         break;
       }
 
+      // Envia as fotos (link https) dos produtos já ligados, em lotes de até 60; devolve onde continuar (next_offset)
       case 'update_photos': {
         // Fotos do Cartzy para produtos JÁ vinculados ao Bling, em lotes (limite de tempo da função).
         const limit = Math.min(Math.max(Number(limitIn) || 40, 1), 60);
@@ -950,6 +997,7 @@ serve(async (req) => {
         break;
       }
 
+      // Lista a primeira página de produtos do Bling
       case 'fetch_products': {
         const blingProducts = await fetchProductsFromBling(accessToken);
         result = {
@@ -959,6 +1007,7 @@ serve(async (req) => {
         break;
       }
 
+      // Conta produtos ativos pendentes e produtos já ligados ao Bling
       case 'count_pending': {
         // Count products pending sync
         const { count: pending, error: countError1 } = await supabase
@@ -999,6 +1048,7 @@ serve(async (req) => {
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
 
+  // Erro geral: responde 500 com a mensagem
   } catch (error: any) {
     console.error('[bling-sync-products] Error:', error);
     return new Response(

@@ -1,7 +1,18 @@
+/**
+ * fe-process-scheduled — agendador do Fluxo de Envio (grupos VIP): envia as mensagens agendadas que venceram.
+ *
+ * Quem chama: o cron do banco (tarefa "fe-process-scheduled"), a cada minuto.
+ * O que faz: busca até 200 mensagens "pending" em fe_messages que vencem agora ou nos próximos ~55 s, "trava" cada uma
+ * (muda para "sending" só se ainda estiver "pending", para duas execuções não mandarem a mesma) e chama a função
+ * fe-send-message para enviá-la ao grupo. Respeita sequências: uma etapa que depende de outra só sai depois que a
+ * anterior foi enviada, mais o atraso configurado; se a anterior falhou, esta é marcada como falha.
+ * Responde 202 na hora e continua trabalhando em segundo plano por até ~55 s.
+ */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// Cabeçalhos CORS (permite chamada a partir do navegador).
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -12,6 +23,7 @@ const corsHeaders = {
 const LOOP_SECONDS = 55;
 const LOOKAHEAD_MS = LOOP_SECONDS * 1000;
 
+/** Uma mensagem agendada (linha de fe_messages) com os campos usados no envio e na sequência. */
 type Msg = {
   id: string;
   tenant_id: string;
@@ -27,8 +39,10 @@ type Msg = {
   delay_seconds: number | null;
 };
 
+/** Espera o tempo pedido (em milissegundos). */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// ===== Seção: Entrada da função (chamada pelo cron) =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -68,6 +82,7 @@ serve(async (req) => {
 
     console.log(`[fe-process-scheduled] ${candidates.length} candidate message(s)`);
 
+    /** Marca a mensagem como falha (só se ainda estiver "pending"), guardando o motivo. */
     const markFailed = async (id: string, reason: string) => {
       await supabase
         .from("fe_messages")
@@ -76,12 +91,17 @@ serve(async (req) => {
         .eq("status", "pending");
     };
 
+    /**
+     * Envia uma mensagem: trava a linha (pending para sending), chama fe-send-message e, se der erro, marca "failed".
+     * Devolve "sent", "failed" ou "skipped" (quando outra execução já pegou a mensagem).
+     */
     const sendOne = async (msg: Msg): Promise<"sent" | "failed" | "skipped"> => {
       if (!msg.group_id) {
         await markFailed(msg.id, "Mensagem sem grupo de destino");
         return "failed";
       }
 
+      // Trava: só passa para "sending" se ainda estiver "pending"
       const { data: locked, error: lockError } = await supabase
         .from("fe_messages")
         .update({ status: "sending" })
@@ -96,6 +116,7 @@ serve(async (req) => {
       }
       if (!locked) return "skipped"; // outra execução já pegou
 
+      // Chama fe-send-message com a chave de serviço (é ela quem envia e marca "sent" na linha)
       try {
         const sendRes = await fetch(`${supabaseUrl}/functions/v1/fe-send-message`, {
           method: "POST",
@@ -136,6 +157,7 @@ serve(async (req) => {
       }
     };
 
+    /** Laço de plantão: até ~55 s, envia o que vence e espera as etapas seguintes das sequências. */
     const run = async () => {
       const deadline = startedAt + LOOP_SECONDS * 1000;
       const waiting = new Map<string, Msg>((candidates as Msg[]).map((m) => [m.id, m]));
@@ -150,6 +172,7 @@ serve(async (req) => {
           for (const p of data || []) preds.set(p.id, { status: p.status, sent_at: p.sent_at });
         }
 
+        // Calcula o horário de cada mensagem, levando em conta a etapa anterior da sequência
         const now = Date.now();
         const ready: Array<{ msg: Msg; due: number }> = [];
 
@@ -175,6 +198,7 @@ serve(async (req) => {
           ready.push({ msg, due });
         }
 
+        // Envia o que já venceu, na ordem do horário
         const due = ready.filter((r) => r.due <= now).sort((a, b) => a.due - b.due);
         if (due.length) {
           for (const r of due) {
@@ -194,6 +218,7 @@ serve(async (req) => {
       console.log(`[fe-process-scheduled] done: sent=${sent} failed=${failed} left=${waiting.size}`);
     };
 
+    // Roda o laço em segundo plano e responde 202 na hora para o cron
     EdgeRuntime.waitUntil(run().catch((e) => console.error("[fe-process-scheduled] run error:", e?.message || e)));
 
     return new Response(JSON.stringify({ queued: candidates.length }), {

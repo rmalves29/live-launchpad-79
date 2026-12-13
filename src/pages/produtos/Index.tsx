@@ -1,3 +1,12 @@
+/**
+ * Tela "Produtos" do painel da loja (rota /produtos, recurso produtos).
+ * Faz o cadastro completo do catálogo: listar, buscar e filtrar, criar/editar (com variações de cor e tamanho),
+ * duplicar, excluir (um ou vários), atribuir categoria em massa, exportar e importar planilha Excel,
+ * abrir o gerenciador de categorias e a impressão de etiquetas.
+ * Banco: tabelas products (pai e variações: a variação aponta para o pai pelo campo parent_product_id)
+ * e product_categories; imagens vão para o storage "product-images".
+ * Tudo passa pelo cliente supabaseTenant, que já limita os dados à loja atual.
+ */
 import { useState, useEffect } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { Textarea } from '@/components/ui/textarea';
@@ -23,12 +32,14 @@ import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { formatCurrency } from '@/lib/utils';
 import * as XLSX from 'xlsx';
 
+/** Categoria de produto (tabela product_categories). */
 interface Categoria {
   id: string;
   name: string;
   is_active: boolean;
 }
 
+/** Produto como vem da tabela products; tipo de venda LIVE, BAZAR ou AMBOS; parent_product_id preenchido = é uma variação. */
 interface Product {
   id: number;
   code: string;
@@ -48,6 +59,7 @@ interface Product {
   parent_product_id?: number | null;
 }
 
+/** Uma linha de variação no formulário (valores em texto, como digitados); id existe quando a variação já está salva. */
 interface VariationRow {
   id?: number;
   color: string;
@@ -58,13 +70,18 @@ interface VariationRow {
   stock: string;
 }
 
+// Tamanhos prontos para adicionar variação com um clique
 const PRESET_SIZES = ['PP', 'P', 'M', 'G', 'GG'] as const;
+/** Completa número com zero à esquerda (1 vira 01). */
 const padVar = (n: number) => String(n).padStart(2, '0');
+/** Gera o código automático da variação: código do pai + "-01", "-02"... */
 const buildVariationCode = (parentCode: string, index: number) =>
   `${(parentCode || '').trim()}-${padVar(index + 1)}`;
+/** Texto da variação para mostrar ("Prata / M"). */
 const variationLabel = (v: { color?: string; size?: string }) =>
   [v.color?.trim(), v.size?.trim()].filter(Boolean).join(' / ');
 
+/** Uma linha da planilha de importação, já com os nomes de coluna padronizados. */
 interface ImportRow {
   codigo: string;
   nome: string;
@@ -79,6 +96,7 @@ interface ImportRow {
   imagem_url?: string;
 }
 
+/** Tela de produtos: estado, carregamento, ações e a interface completa. */
 const Produtos = () => {
   const { toast } = useToast();
   const { confirm, confirmDialogElement } = useConfirmDialog();
@@ -96,6 +114,7 @@ const Produtos = () => {
   const [isLabelsOpen, setIsLabelsOpen] = useState(false);
   const [isCategoriasOpen, setIsCategoriasOpen] = useState(false);
   
+  // ===== Seção: Estado da tela =====
   // Paginação
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -116,6 +135,7 @@ const Produtos = () => {
     skippedDetails: string[];
   } | null>(null);
 
+  // Dados do formulário de criar/editar produto
   const [formData, setFormData] = useState({
     code: '',
     sku_erp: '',
@@ -138,6 +158,7 @@ const Produtos = () => {
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
+  // ===== Seção: Carregamento de produtos e categorias =====
   // Aguarda o tenant estar definido antes de carregar produtos
   useEffect(() => {
     const currentTenantId = (supabaseTenant as any).getTenantId?.();
@@ -170,6 +191,7 @@ const Produtos = () => {
     setPage(1);
   }, [debouncedSearchTerm, saleTypeFilter, categoriaFilter]);
 
+  /** Carrega as categorias da loja (ordem alfabética). */
   const loadCategorias = async () => {
     try {
       const { data, error } = await (supabaseTenant as any)
@@ -183,6 +205,10 @@ const Produtos = () => {
     }
   };
 
+  /**
+   * Carrega todos os produtos da loja em páginas de 1000 (até 9999), do mais novo para o mais antigo.
+   * Mostra só os produtos "pai" na lista; o estoque do pai vira a soma das variações.
+   */
   const loadProducts = async () => {
     const currentTenantId = (supabaseTenant as any).getTenantId?.();
     console.log('🔍 [Produtos] Carregando produtos para tenant:', currentTenantId);
@@ -228,6 +254,7 @@ const Produtos = () => {
         pageSize
       );
 
+      // Separa variações dos pais, conta quantas variações cada pai tem e soma o estoque delas
       // Separa filhos (variações) dos pais para exibir só os pais na lista
       const parents = all.filter((p) => !p.parent_product_id);
       const counts: Record<number, number> = {};
@@ -259,7 +286,13 @@ const Produtos = () => {
     }
   };
 
+  // ===== Seção: Salvar produto (criar/editar) e variações =====
+  /**
+   * Salva o produto do formulário: valida campos, envia imagem, grava o pai e depois
+   * sincroniza as variações (apaga as removidas, atualiza as existentes e cria as novas).
+   */
   const handleSave = async () => {
+    // Validação dos campos obrigatórios e do tipo de venda
     if (!formData.code || !formData.name || !formData.price) {
       toast({
         title: 'Erro',
@@ -289,6 +322,7 @@ const Produtos = () => {
       return;
     }
 
+    // Envia a imagem nova (se escolhida) e decide o tipo de venda pelos dois checkboxes
     try {
       setUploading(true);
       
@@ -309,6 +343,7 @@ const Produtos = () => {
         saleType = 'BAZAR';
       }
 
+      // Confere variações: cor/tamanho, código e preço preenchidos, sem repetição de cor+tamanho nem de código
       // Validar variações
       const cleanVariations = variations
         .map((v) => ({ ...v, color: v.color.trim(), size: v.size.trim(), code: v.code.trim() }))
@@ -334,6 +369,7 @@ const Produtos = () => {
         throw new Error('Há códigos de variação duplicados.');
       }
 
+      // Dados do produto pai
       const productData = {
         code: formData.code,
         sku_erp: formData.sku_erp.trim() || null,
@@ -353,6 +389,7 @@ const Produtos = () => {
         sale_type: saleType
       };
 
+      // Atualiza o pai (edição) ou cria e pega o id novo (cadastro)
       let parentId: number | null = editingProduct?.id ?? null;
 
       if (editingProduct) {
@@ -371,6 +408,7 @@ const Produtos = () => {
         parentId = (inserted as any)?.id ?? null;
       }
 
+      // Variações: cada uma é um produto filho com código, preço e estoque próprios
       // Sincronizar variações (produtos-filhos)
       if (parentId) {
         // Buscar filhos existentes
@@ -393,6 +431,7 @@ const Produtos = () => {
           if (delErr) throw delErr;
         }
 
+        // Grava cada variação: atualiza se já existe, cria se é nova (herdando nome, imagem e tipo de venda do pai)
         for (const v of cleanVariations) {
           const childData: any = {
             tenant_id: currentTenantId,
@@ -426,6 +465,7 @@ const Produtos = () => {
         }
       }
 
+      // Sucesso: avisa, fecha o formulário, limpa os campos e recarrega a lista
       toast({
         title: editingProduct ? 'Produto atualizado' : 'Produto cadastrado',
         description: hasVars
@@ -466,6 +506,7 @@ const Produtos = () => {
     }
   };
 
+  /** Valida a imagem escolhida no formulário (até 5MB e só imagem) e guarda para enviar ao salvar. */
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -493,6 +534,7 @@ const Produtos = () => {
     }
   };
 
+  /** Envia a imagem para o storage "product-images" e devolve o link público. */
   const uploadImage = async (file: File): Promise<string | null> => {
     try {
       const fileExt = file.name.split('.').pop();
@@ -516,6 +558,7 @@ const Produtos = () => {
     }
   };
 
+  /** Abre o formulário de edição com os dados do produto e carrega as variações dele. */
   const handleEdit = async (product: Product) => {
     setEditingProduct(product);
     const saleType = product.sale_type || 'BAZAR';
@@ -566,7 +609,9 @@ const Produtos = () => {
     setIsDialogOpen(true);
   };
 
+  // ===== Seção: Ações de variações no formulário =====
   // Helpers de variações
+  /** Adiciona uma variação (tamanho e/ou cor), com código automático e preço do pai; recusa repetida. */
   const addVariation = (size: string = '', color: string = '') => {
     const trimmed = size.trim().toUpperCase();
     const trimmedColor = color.trim();
@@ -593,10 +638,12 @@ const Produtos = () => {
     ]);
   };
 
+  /** Altera um campo de uma variação do formulário. */
   const updateVariation = (index: number, patch: Partial<VariationRow>) => {
     setVariations((prev) => prev.map((v, i) => (i === index ? { ...v, ...patch } : v)));
   };
 
+  /** Remove uma variação do formulário (só some do banco ao salvar). */
   const removeVariation = (index: number) => {
     setVariations((prev) => prev.filter((_, i) => i !== index));
   };
@@ -611,6 +658,8 @@ const Produtos = () => {
   }, [formData.code]);
 
 
+  // ===== Seção: Excluir, duplicar, seleção e categoria em massa =====
+  /** Exclui um produto depois de confirmar. */
   const handleDelete = async (id: number) => {
     const confirmed = await confirm({
       description: 'Deseja excluir este produto?',
@@ -643,6 +692,10 @@ const Produtos = () => {
     }
   };
 
+  /**
+   * Duplica o produto com o próximo código livre da mesma série (ex.: C010 vira C011) e nome "(Cópia)".
+   * Copia só o produto pai, não as variações.
+   */
   const handleDuplicate = async (product: Product) => {
     const currentTenantId = (supabaseTenant as any).getTenantId?.();
     if (!currentTenantId) {
@@ -654,6 +707,7 @@ const Produtos = () => {
       return;
     }
 
+    // Descobre o prefixo e o número do código e procura o maior número já usado com o mesmo prefixo
     try {
       const match = (product.code || '').match(/^(.*?)(\d+)$/);
       const prefix = match ? match[1] : (product.code || '');
@@ -671,6 +725,7 @@ const Produtos = () => {
       const nextNum = Math.max(maxNum, originalNum) + 1;
       const newCode = `${prefix}${String(nextNum).padStart(padLen, '0')}`;
 
+      // ATENÇÃO: para produto com variações, o estoque copiado é a soma das variações (o pai na lista guarda essa soma), e a cópia sai sem variações.
       const newProduct: any = {
         tenant_id: currentTenantId,
         code: newCode,
@@ -707,6 +762,7 @@ const Produtos = () => {
     }
   };
 
+  /** Exclui todos os produtos marcados, depois de confirmar. */
   const handleDeleteSelected = async () => {
     if (selectedProducts.length === 0) {
       toast({
@@ -749,6 +805,7 @@ const Produtos = () => {
     }
   };
 
+  /** Marca/desmarca todos os produtos da página atual. */
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
       setSelectedProducts(paginatedProducts.map(p => p.id));
@@ -757,6 +814,7 @@ const Produtos = () => {
     }
   };
 
+  /** Marca/desmarca um produto. */
   const handleSelectProduct = (productId: number, checked: boolean) => {
     if (checked) {
       setSelectedProducts([...selectedProducts, productId]);
@@ -765,6 +823,10 @@ const Produtos = () => {
     }
   };
 
+  /**
+   * Aplica (ou remove) uma categoria em todos os produtos marcados.
+   * ATENÇÃO: altera só os produtos pai marcados; as variações deles continuam com a categoria antiga.
+   */
   const handleAssignCategory = async (categoryIdValue: string) => {
     if (selectedProducts.length === 0) return;
     // "__none__" significa remover categoria (set null)
@@ -807,6 +869,8 @@ const Produtos = () => {
     }
   };
 
+  // ===== Seção: Filtros, paginação e formatação =====
+  // Filtra por busca (nome, código, SKU do ERP, inclusive das variações), tipo de venda e categoria
   const filteredProducts = products.filter(product => {
     const term = debouncedSearchTerm.toLowerCase().trim();
     const matchesSearch =
@@ -834,6 +898,7 @@ const Produtos = () => {
   const safePage = Math.min(page, totalPages);
   const paginatedProducts = filteredProducts.slice((safePage - 1) * pageSize, safePage * pageSize);
 
+  /** Formata valor em reais (R$). */
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('pt-BR', {
       style: 'currency',
@@ -841,6 +906,7 @@ const Produtos = () => {
     }).format(value);
   };
 
+  // ===== Seção: Exportar, modelo e importar planilha =====
   // Exportar produtos para Excel
   const handleExportProducts = () => {
     const dataToExport = (filteredProducts.length > 0 ? filteredProducts : products).map(p => ({
@@ -951,6 +1017,11 @@ const Produtos = () => {
   };
 
   // Import products from Excel
+  /**
+   * Importa produtos de uma planilha Excel: lê a aba ativa, padroniza nomes de colunas,
+   * mostra uma prévia para confirmar e grava linha a linha (atualiza pelo código ou cria novo).
+   * No "modo somente atualização" códigos não encontrados não são criados.
+   */
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -970,6 +1041,7 @@ const Produtos = () => {
     setImportResults(null);
 
     try {
+      // Lê o arquivo e escolhe a aba ativa (confirma se houver mais de uma aba)
       const data = await file.arrayBuffer();
       const workbook = XLSX.read(data);
       // Usa a aba que estava aberta quando o arquivo foi salvo (não sempre a primeira).
@@ -1025,6 +1097,7 @@ const Produtos = () => {
         return;
       }
 
+      // Listas para o relatório final da importação
       const errors: string[] = [];
       const skippedDetails: string[] = [];
       const insertedCodes: string[] = [];
@@ -1068,6 +1141,7 @@ const Produtos = () => {
       let insertedCount = 0;
       let skippedCount = 0;
 
+      // Grava linha a linha, atualizando a barra de progresso
       for (let i = 0; i < jsonData.length; i++) {
         const row = jsonData[i];
         setImportProgress(Math.round(((i + 1) / jsonData.length) * 100));
@@ -1097,6 +1171,7 @@ const Produtos = () => {
           ? parseFloat(String(row.preco_promocional).replace(',', '.'))
           : null;
 
+        // ATENÇÃO: toda linha importada grava o produto como ativo, então um produto inativo atualizado pela planilha volta a ficar ativo.
         const productData = {
           code: String(row.codigo).trim(),
           name: String(row.nome).trim(),
@@ -1162,6 +1237,7 @@ const Produtos = () => {
         }
       }
 
+      // Mostra o resultado da importação e recarrega a lista
       setImportResults({
         updated: updatedCount,
         inserted: insertedCount,
@@ -1206,9 +1282,11 @@ const Produtos = () => {
     }
   };
 
+  // ===== Seção: Tela =====
   return (
     <div className="min-h-screen bg-background">
       <div className="container mx-auto px-4 py-8">
+        {/* Cabeçalho: título e botões (categorias, etiquetas, exportar, importar, novo produto) */}
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-3xl font-bold flex items-center">
@@ -1249,6 +1327,7 @@ const Produtos = () => {
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
+                  {/* Passo 1: baixar o modelo */}
                   <div className="p-4 bg-muted rounded-lg">
                     <h4 className="font-medium mb-2">Passo 1: Baixe o modelo</h4>
                     <p className="text-sm text-muted-foreground mb-3">
@@ -1260,6 +1339,7 @@ const Produtos = () => {
                     </Button>
                   </div>
 
+                  {/* Passo 2: modo somente atualização e escolha do arquivo */}
                   <div className="p-4 bg-muted rounded-lg">
                     <h4 className="font-medium mb-2">Passo 2: Importe a planilha</h4>
                     <p className="text-sm text-muted-foreground mb-3">
@@ -1300,6 +1380,7 @@ const Produtos = () => {
                     </div>
                   </div>
 
+                  {/* Resultado da última importação (contadores e detalhes) */}
                   {importResults && (
                     <div className="p-4 rounded-lg border">
                       <h4 className="font-medium mb-2">Resultado da Importação</h4>
@@ -1363,6 +1444,7 @@ const Produtos = () => {
                     </div>
                   )}
 
+                  {/* Ajuda sobre as colunas da planilha */}
                   <div className="text-sm text-muted-foreground">
                     <p><strong>Colunas obrigatórias:</strong> codigo, nome, preco</p>
                     <p><strong>Colunas opcionais:</strong> estoque, cor, tamanho, tipo_venda, imagem_url</p>
@@ -1399,6 +1481,7 @@ const Produtos = () => {
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-3 overflow-y-auto flex-1 min-h-0 px-6 pb-6">
+                {/* Campos do formulário: código, SKU ERP, nome, preço, estoque, promoção, observação, tipo de venda */}
                 <div>
                   <Label htmlFor="code">Código *</Label>
                   <Input
@@ -1511,6 +1594,7 @@ const Produtos = () => {
                   )}
                 </div>
 
+                {/* Cor e tamanho do próprio produto (só quando não há variações) */}
                 {variations.length === 0 && (
                 <div className="grid grid-cols-2 gap-4">
                   <div>
@@ -1541,10 +1625,12 @@ const Produtos = () => {
                     <Layers className="h-4 w-4 text-primary" />
                     <Label className="text-sm font-semibold">Variações (cor e tamanho)</Label>
                   </div>
+                  {/* ATENÇÃO: a frase abaixo termina incompleta ("... preço individuais, e"). */}
                   <p className="text-xs text-muted-foreground">
                     Cada variação vira um SKU próprio (ex: <code className="font-mono">{formData.code || 'P001'}-01</code>) com estoque e preço individuais, e pode ter cor, tamanho ou os dois. Preços são pré-preenchidos a partir do produto principal.
                   </p>
 
+                  {/* Botões para adicionar variação (livre ou tamanhos prontos) */}
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="default" onClick={() => addVariation()}>
                       + Adicionar variação
@@ -1566,6 +1652,7 @@ const Produtos = () => {
                     })}
                   </div>
 
+                  {/* Tabela editável de variações */}
                   {variations.length > 0 && (
                     <div className="space-y-2">
                       <div className="grid grid-cols-12 gap-2 text-[11px] font-medium text-muted-foreground px-1">
@@ -1635,6 +1722,7 @@ const Produtos = () => {
                 </div>
 
 
+                {/* Imagem do produto */}
                 <div>
                   <Label htmlFor="image">Imagem do Produto</Label>
                   <div className="space-y-2">
@@ -1675,6 +1763,7 @@ const Produtos = () => {
                   </div>
                 </div>
 
+                {/* Chaves: produto ativo e mostrar na vitrine da live */}
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center space-x-2">
                     <Switch
@@ -1695,6 +1784,7 @@ const Produtos = () => {
                   </div>
                 </div>
 
+                {/* Botões cancelar e salvar */}
                 <div className="flex justify-end space-x-2">
                   <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                     Cancelar
@@ -1716,11 +1806,13 @@ const Produtos = () => {
           </div>
         </div>
 
+        {/* Cartão da lista de produtos */}
         <Card>
           <CardHeader>
             <CardTitle className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex flex-wrap items-center gap-3">
                 <span>Lista de Produtos ({filteredProducts.length})</span>
+                {/* Ações em massa (aparecem com produtos marcados): atribuir categoria e deletar */}
                 {selectedProducts.length > 0 && (
                   <>
                     <Select
@@ -1767,6 +1859,7 @@ const Produtos = () => {
                   </>
                 )}
               </div>
+              {/* Itens por página, filtros de categoria e tipo, e busca */}
               <div className="flex items-center space-x-2">
                 <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(Number(v)); setPage(1); }}>
                   <SelectTrigger className="w-[100px]">
@@ -1813,6 +1906,7 @@ const Produtos = () => {
             </CardTitle>
           </CardHeader>
           <CardContent>
+            {/* Carregando / nenhum produto / tabela de produtos */}
             {loading ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-6 w-6 animate-spin mr-2" />
@@ -1847,6 +1941,7 @@ const Produtos = () => {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
+                      {/* Uma linha por produto pai da página atual */}
                       {paginatedProducts.map((product) => (
                         <TableRow key={product.id}>
                           <TableCell>
@@ -2019,6 +2114,7 @@ const Produtos = () => {
           </CardContent>
         </Card>
       </div>
+      {/* Diálogos: confirmação, impressão de etiquetas e gerenciador de categorias */}
       {confirmDialogElement}
       <PrintLabelsDialog open={isLabelsOpen} onOpenChange={setIsLabelsOpen} products={products} preSelectedIds={selectedProducts} />
       <CategoriasManagerDialog

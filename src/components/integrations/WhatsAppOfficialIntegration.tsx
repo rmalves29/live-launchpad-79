@@ -1,3 +1,11 @@
+/**
+ * Integração com a API Oficial do WhatsApp (Meta / WhatsApp Business) da loja.
+ * Usado pela tela /whatsapp/oficial (pages/whatsapp/Oficial.tsx) e pela página de Integrações.
+ * - Conectar: chama a Edge Function `whatsapp-official-oauth-url` e manda o usuário para o login da Meta;
+ *   a volta (whatsapp-official-auth-callback) retorna com ?whatsapp_success ou ?whatsapp_error na URL.
+ * - Banco: lê/grava `integration_whatsapp_official` (token, número, nome verificado) e `tenants.whatsapp_provider`.
+ * - Regra: a API Oficial só troca o canal de envio individual (1:1); grupos continuam pela conexão Z-API/uazapi.
+ */
 import { useEffect } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,12 +19,14 @@ import { useTenantContext } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 
+/** Tela da API Oficial: status da conexão, botão conectar/desconectar e escolha do canal 1:1 (Z-API ou Oficial). */
 export default function WhatsAppOfficialIntegration() {
   const { tenant } = useTenantContext();
   const tenantId = tenant?.id;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  // ===== Seção: Retorno do login da Meta (lê e limpa os parâmetros da URL) =====
   // Trata retorno do OAuth
   useEffect(() => {
     const success = searchParams.get("whatsapp_success");
@@ -44,6 +54,8 @@ export default function WhatsAppOfficialIntegration() {
     }
   }, [searchParams, setSearchParams, queryClient, tenantId]);
 
+  // ===== Seção: Dados do banco =====
+  // Configuração da API Oficial desta loja
   const { data: config, isLoading } = useQuery({
     queryKey: ["whatsapp-official", tenantId],
     queryFn: async () => {
@@ -58,6 +70,7 @@ export default function WhatsAppOfficialIntegration() {
     enabled: !!tenantId,
   });
 
+  // Canal de envio 1:1 escolhido pela loja (tenants.whatsapp_provider)
   const { data: tenantRow } = useQuery({
     queryKey: ["tenant-whatsapp-provider", tenantId],
     queryFn: async () => {
@@ -71,9 +84,12 @@ export default function WhatsAppOfficialIntegration() {
     enabled: !!tenantId,
   });
 
+  // Sem escolha salva, o padrão é Z-API; "conectado" exige estar ativo E ter token
   const provider: "zapi" | "official" = tenantRow?.whatsapp_provider || "zapi";
   const isConnected = !!(config?.is_active && config?.access_token);
 
+  // ===== Seção: Ações =====
+  /** Pede à Edge Function a URL de autorização da Meta e redireciona o navegador para ela. */
   const connect = async () => {
     try {
       const { data, error } = await supabase.functions.invoke("whatsapp-official-oauth-url", {
@@ -90,6 +106,7 @@ export default function WhatsAppOfficialIntegration() {
     }
   };
 
+  // Desconecta: desativa e apaga o token; se o canal 1:1 era o Oficial, volta para Z-API
   const disconnectMutation = useMutation({
     mutationFn: async () => {
       const { error } = await supabase
@@ -110,6 +127,7 @@ export default function WhatsAppOfficialIntegration() {
     onError: () => toast.error("Erro ao desconectar"),
   });
 
+  // Troca o canal de envio 1:1 da loja
   const providerMutation = useMutation({
     mutationFn: async (val: "zapi" | "official") => {
       const { error } = await supabase.from("tenants").update({ whatsapp_provider: val } as any).eq("id", tenantId!);
@@ -122,12 +140,14 @@ export default function WhatsAppOfficialIntegration() {
     onError: () => toast.error("Erro ao alterar canal"),
   });
 
+  // ===== Seção: Tela =====
   if (isLoading) {
     return <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin" /></div>;
   }
 
   return (
     <div className="space-y-6">
+      {/* Aviso: a conexão WhatsApp normal continua ativa para grupos */}
       <Alert>
         <AlertCircle className="h-4 w-4" />
         <AlertDescription>
@@ -136,6 +156,7 @@ export default function WhatsAppOfficialIntegration() {
         </AlertDescription>
       </Alert>
 
+      {/* Card de conexão com a Meta */}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -162,6 +183,7 @@ export default function WhatsAppOfficialIntegration() {
           </div>
         </CardHeader>
         <CardContent>
+          {/* Conectado: número/conta + Desconectar; desconectado: botão Conectar */}
           {isConnected ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
@@ -198,6 +220,7 @@ export default function WhatsAppOfficialIntegration() {
         </CardContent>
       </Card>
 
+      {/* Escolha do canal de envio 1:1 (só quando conectado) */}
       {isConnected && (
         <Card>
           <CardHeader>

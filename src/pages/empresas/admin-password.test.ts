@@ -1,3 +1,8 @@
+/**
+ * Testes (bun test) do gerador de senha do administrador (admin-password.ts).
+ * Confere o padrão "primeiro nome + 2 símbolos + 2 números", o uso do nome da loja quando falta a responsável,
+ * a retirada de acentos e a senha aleatória de 12 caracteres quando não há nome nenhum.
+ */
 import { describe, expect, test } from 'bun:test';
 import { generateAdminPassword } from './admin-password';
 

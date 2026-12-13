@@ -1,6 +1,9 @@
 // Edge Function: bling-deposits
 // Lista e cria depósitos de estoque no Bling da empresa (API v3: GET/POST /depositos).
 // Ações: list | create (name). Só o usuário da própria empresa (ou super admin) pode chamar.
+// Quem chama: a tela de configuração do Bling (escolha do depósito de estoque) pelo painel da loja.
+// Banco: lê o token da tabela integration_bling. API externa: Bling v3, rota de depósitos.
+
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -37,12 +40,15 @@ serve(async (req) => {
 
   try {
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    /** Cabeçalhos CORS para a função poder ser chamada pelo navegador. */
     const body = await req.json().catch(() => ({}));
     const tenantId = String(body.tenant_id || "");
     const action = String(body.action || "list");
     if (!tenantId) return json({ error: "tenant_id obrigatório" }, 400);
+    /** Endereço base da API v3 do Bling. */
 
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
+    /** Monta uma resposta JSON já com os cabeçalhos CORS. */
     if (!guard.ok) return guardResponse(guard, corsHeaders);
 
     const { data: integ } = await supabase
@@ -63,19 +69,23 @@ serve(async (req) => {
       const existing = (all.ok ? all.items : []).find((d: any) => String(d.descricao || "").trim().toLowerCase() === name.toLowerCase());
       if (existing) return json({ ok: true, existed: true, deposit: { id: existing.id, descricao: existing.descricao } });
 
+      // ===== Seção: Ponto de entrada HTTP =====
       // padrao=false: o depósito padrão do Bling não muda; desconsiderarSaldo=false: o saldo conta normalmente
       const res = await fetch(`${BLING_API}/depositos`, {
         method: "POST",
         headers,
+        // Lê o corpo: tenant_id (obrigatório) e action ("list" por padrão ou "create")
         body: JSON.stringify({ descricao: name, situacao: 1, padrao: false, desconsiderarSaldo: false }),
       });
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
         const msg = data?.error?.description || data?.error?.message || `Erro ${res.status} ao criar o depósito`;
         return json({ error: msg, status: res.status }, res.status === 401 ? 401 : 400);
+      // Segurança: só o usuário da própria empresa (ou super admin) pode seguir
       }
       return json({ ok: true, existed: false, deposit: { id: data?.data?.id, descricao: name } });
     }
+    // Busca o token do Bling da empresa; sem token ou integração inativa, para aqui
 
     // list
     const all = await fetchAllDeposits(headers);
@@ -85,6 +95,7 @@ serve(async (req) => {
     }
     const deposits = all.items
       .filter((d: any) => d.situacao === 1 || d.situacao === undefined)
+      // ===== Seção: Ação "create" (criar depósito) =====
       .map((d: any) => ({
         id: d.id,
         descricao: d.descricao,

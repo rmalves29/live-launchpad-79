@@ -3,14 +3,20 @@
 import { useMemo, useState } from 'react';
 import { brl, type LiveProduct, type LiveVariant } from '@/lib/live-shop';
 
+/** Kit oferecido na live: nome, nº de peças, preço fechado, produtos que entram (ou todos) e a lista desses produtos. */
 export type KitCard = { id: string; name: string; pieces: number; price: number; product_ids: number[]; all?: boolean; items: LiveProduct[] };
+/** Uma escolha agrupada: produto + variação (se tiver) + quantidade. É o que vai para o carrinho. */
 export type KitPick = { product: LiveProduct; variant: LiveVariant | null; qty: number };
 
+/** kit = kit aberto; onClose = fechar; onConfirm = recebe as escolhas agrupadas; busy = carrinho ocupado. */
 type Props = { kit: KitCard; onClose: () => void; onConfirm: (picks: KitPick[]) => void; busy?: boolean };
 
+/** Janela "Monte seu kit": escolhe peça a peça até completar o kit e confirma tudo de uma vez. */
 export default function KitBuilder({ kit, onClose, onConfirm, busy }: Props) {
+  // picks = peças escolhidas (uma entrada por peça); variantFor = variação marcada em cada produto.
   const [picks, setPicks] = useState<Array<{ product: LiveProduct; variant: LiveVariant | null }>>([]);
   const [variantFor, setVariantFor] = useState<Record<number, number | null>>({});
+  // full = kit completo; normal = soma dos preços normais das peças (para mostrar a economia).
   const full = picks.length >= kit.pieces;
   const normal = picks.reduce((s, x) => s + (x.variant ? x.variant.price : x.product.price), 0);
 
@@ -21,6 +27,7 @@ export default function KitBuilder({ kit, onClose, onConfirm, busy }: Props) {
     return m;
   }, [picks]);
 
+  /** Adiciona uma peça ao kit, se ainda cabe, se a variação foi escolhida e se há estoque. */
   function add(p: LiveProduct) {
     if (full) return;
     let v: LiveVariant | null = null;
@@ -34,6 +41,7 @@ export default function KitBuilder({ kit, onClose, onConfirm, busy }: Props) {
     setPicks([...picks, { product: p, variant: v }]);
   }
 
+  /** Agrupa as peças iguais (mesmo produto/variação) somando quantidade e entrega para quem abriu o kit. */
   function confirm() {
     const agg = new Map<number, KitPick>();
     for (const x of picks) {
@@ -56,6 +64,7 @@ export default function KitBuilder({ kit, onClose, onConfirm, busy }: Props) {
           <button className="x" onClick={onClose} aria-label="Fechar" type="button">×</button>
         </div>
 
+        {/* Peças já escolhidas (toque no chip para tirar) */}
         <div className="kb-picked" aria-live="polite">
           <b>{picks.length} de {kit.pieces}</b>
           <div className="kb-chips">
@@ -67,6 +76,7 @@ export default function KitBuilder({ kit, onClose, onConfirm, busy }: Props) {
           </div>
         </div>
 
+        {/* Lista de produtos do kit, com botões de variação e o "+" para escolher */}
         <div className="kb-list">
           {kit.items.map((p) => {
             const needsVariant = p.variants.length > 0;
@@ -93,6 +103,7 @@ export default function KitBuilder({ kit, onClose, onConfirm, busy }: Props) {
           })}
         </div>
 
+        {/* Economia do kit e botão de adicionar ao carrinho */}
         {full && normal > kit.price && <div className="save" style={{ margin: '8px 0' }}>Você economiza {brl(normal - kit.price)} neste kit</div>}
         <button className="cta block" type="button" onClick={confirm} disabled={!full || busy}>
           {full ? `Adicionar kit ao carrinho · ${brl(kit.price)}` : `Escolha mais ${kit.pieces - picks.length} ${kit.pieces - picks.length > 1 ? 'peças' : 'peça'}`}

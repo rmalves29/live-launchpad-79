@@ -1,3 +1,10 @@
+/**
+ * SelfSignupForm — formulário de "Contratar agora" (contratação direta, sem passar por vendedor), em 3 etapas.
+ * Quem usa: src/pages/afiliados/Indicacao.tsx (página pública /indicacao).
+ * Chama a Edge Function `self-signup` (ação "create"), que cria a loja (inativa até pagar) e o acesso;
+ * depois leva para /contratacao/obrigado?t=<token>. Leva junto o código da afiliada que indicou (ref), se houver.
+ * Anti-robô: campo escondido (honeypot "website") e o horário em que o formulário abriu (started_at).
+ */
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Eye, EyeOff, Check, ChevronLeft, ChevronRight, Building2, LayoutGrid, KeyRound, Radio, Users, Layers } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -8,22 +15,27 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 
+// Siglas dos estados para o seletor de UF.
 const UFS = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' ');
 
+/** Planos que dá para contratar e seus preços mensais (preço padrão se a página não mandar outro). */
 export type SignupPlan = 'live' | 'grupos_vip' | 'completo';
 export type PlanPrices = Record<SignupPlan, number>;
 export const DEFAULT_PRICES: PlanPrices = { live: 299, grupos_vip: 299, completo: 499 };
 
+// Cartões de plano mostrados na etapa 2.
 const PLANS: { id: SignupPlan; nome: string; desc: string; icon: typeof Radio }[] = [
   { id: 'live', nome: 'Sistema de Live', desc: 'Vendas em live no Instagram com carrinho, checkout e frete', icon: Radio },
   { id: 'grupos_vip', nome: 'Sistema de Grupos WhatsApp', desc: 'Vendas e disparos nos seus grupos VIP de WhatsApp', icon: Users },
   { id: 'completo', nome: 'Combo (2 sistemas)', desc: 'Live + Grupos WhatsApp juntos, num acesso só', icon: Layers },
 ];
+// As 3 etapas do formulário (título e ícone na barra de progresso).
 const STEPS = [
   { title: 'Empresa', icon: Building2 },
   { title: 'Sistema', icon: LayoutGrid },
   { title: 'Acesso', icon: KeyRound },
 ];
+// Formata em reais e tira tudo que não é número.
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const digits = (v: string) => v.replace(/\D/g, '');
 
@@ -50,11 +62,13 @@ function validDoc(v: string) {
   }
   return false;
 }
+/** Máscara de CPF (até 11 dígitos) ou CNPJ (até 14) enquanto digita. */
 const maskDoc = (v: string) => {
   const d = digits(v).slice(0, 14);
   if (d.length <= 11) return d.replace(/(\d{3})(\d)/, '$1.$2').replace(/(\d{3})(\d)/, '$1.$2').replace(/(\d{3})(\d{1,2})$/, '$1-$2');
   return d.replace(/^(\d{2})(\d)/, '$1.$2').replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1/$2').replace(/(\d{4})(\d)/, '$1-$2');
 };
+/** Máscara de telefone: (11) 9999-9999 ou (11) 99999-9999. */
 const maskPhone = (v: string) => {
   const d = digits(v).slice(0, 11);
   if (d.length <= 2) return d ? `(${d}` : '';
@@ -74,9 +88,11 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
   const [show, setShow] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Cria o onChange de um campo, aplicando a máscara quando houver.
   const set = (k: keyof typeof f, mask?: (v: string) => string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setF({ ...f, [k]: mask ? mask(e.target.value) : e.target.value });
 
+  // Ao trocar de etapa: limpa o erro e põe o cursor no primeiro campo da nova etapa (só depois que a pessoa já navegou).
   const moved = useRef(false);
   useEffect(() => {
     setError(null);
@@ -85,6 +101,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
     el?.focus({ preventScroll: true });
   }, [step]);
 
+  /** Confere os campos de uma etapa; devolve a mensagem de erro ou null se está tudo certo. */
   const stepError = (i: number): string | null => {
     if (i === 0) {
       if (f.empresa.trim().length < 2) return 'Informe o nome da empresa';
@@ -103,6 +120,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
     return null;
   };
 
+  /** Vai para outra etapa; para avançar, confere as etapas do caminho e para na primeira com erro. */
   const go = (to: number) => {
     if (to > step) {
       for (let i = step; i < to; i++) { const e = stepError(i); if (e) { setStep(i); setError(e); return; } }
@@ -113,6 +131,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
     topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  /** Enviar: nas etapas 1 e 2 só avança; na última confere tudo e cria a conta no servidor. */
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step < 2) return go(step + 1);
@@ -121,6 +140,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
     setSending(true);
     setError(null);
     try {
+      // Manda tudo menos a confirmação de senha.
       const { senha2: _s2, ...payload } = f;
       const { data } = await supabase.functions.invoke('self-signup', { body: { action: 'create', ...payload, terms, ref: refCode || getActiveRef(), started_at: startedAt.current } });
       if (!data?.success) { setError(data?.error || 'Não foi possível cadastrar agora'); return; }
@@ -133,6 +153,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
 
   return (
     <form ref={topRef} onSubmit={submit} noValidate className="scroll-mt-6 rounded-2xl border bg-card p-6 shadow-lg" autoComplete="on">
+      {/* Título e "Etapa X de 3" */}
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>Contratar agora</h2>
         <span className="text-xs text-muted-foreground">Etapa {step + 1} de {STEPS.length}</span>
@@ -143,6 +164,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
         <div className="absolute inset-y-0 left-0 rounded-full bg-primary/20 transition-all duration-500 ease-out" style={{ width: `${(step / STEPS.length) * 100}%` }} />
         <div className="absolute inset-y-0 rounded-full bg-primary transition-all duration-500 ease-out" style={{ left: `${(step / STEPS.length) * 100}%`, width: `${100 / STEPS.length}%` }} />
       </div>
+      {/* Nomes das etapas (clicáveis) */}
       <ol className="mt-3 grid grid-cols-3 gap-1">
         {STEPS.map((s, i) => {
           const done = i < step, active = i === step;
@@ -161,7 +183,9 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
       {/* honeypot anti-robô: invisível para pessoas */}
       <input type="text" name="contact_me_by_fax_only" tabIndex={-1} autoComplete="off" data-lpignore="true" data-1p-ignore="true" data-form-type="other" value={f.website} onChange={set('website')} className="absolute -left-[9999px] h-0 w-0 opacity-0" aria-hidden="true" />
 
+      {/* Conteúdo da etapa atual (anima entrando da direita ao avançar e da esquerda ao voltar) */}
       <div key={step} data-step className={cn('mt-6 space-y-4 animate-in fade-in duration-300', anim)}>
+        {/* Etapa 1: dados da empresa */}
         {step === 0 && (
           <>
             <div>
@@ -182,6 +206,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
           </>
         )}
 
+        {/* Etapa 2: escolha do plano (Combo mostra quanto economiza) */}
         {step === 1 && (
           <>
             <div>
@@ -218,6 +243,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
           </>
         )}
 
+        {/* Etapa 3: responsável, e-mail/senha de login e aceite dos termos */}
         {step === 2 && (
           <>
             <div>
@@ -245,6 +271,7 @@ export function SelfSignupForm({ refCode, prices = DEFAULT_PRICES }: { refCode: 
 
       {error && <p className="mt-4 text-sm text-destructive" role="alert">{error}</p>}
 
+      {/* Botões Voltar e Continuar / Ir para o pagamento */}
       <div className="mt-6 flex items-center justify-between gap-3 border-t pt-5">
         <Button type="button" variant="ghost" onClick={() => go(step - 1)} disabled={step === 0 || sending} className={cn(step === 0 && 'invisible')}>
           <ChevronLeft className="mr-1 h-4 w-4" /> Voltar

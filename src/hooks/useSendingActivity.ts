@@ -3,12 +3,15 @@ import { useRef, useCallback, useEffect } from 'react';
 /**
  * Hook para gerenciar atividade de envio ativa.
  * Quando há envio ativo, o sistema de timeout de sessão não deve deslogar o usuário.
+ * Funciona por marcas no localStorage ('sendingActive' e 'lastSendingUpdate'), lidas por isSendingActive() em useSessionTimeout.
  */
 
 // Chave global para marcar que há envio ativo
 const SENDING_ACTIVE_KEY = 'sendingActive';
 const LAST_SENDING_UPDATE_KEY = 'lastSendingUpdate';
 
+// ATENÇÃO: nenhuma tela usa este hook hoje (só isSendingActive é usado, pelo useSessionTimeout), então a marca de envio ativo nunca é ligada.
+/** Hook com funções para ligar/desligar a marca de envio ativo e renovar o horário da atividade. */
 export const useSendingActivity = () => {
   const isActiveRef = useRef(false);
 
@@ -55,6 +58,7 @@ export const useSendingActivity = () => {
   };
 };
 
+/** Diz se há envio ativo; se a marca não é renovada há mais de 5 minutos, considera que a aba fechou e limpa a marca. */
 // Função utilitária para verificar se há envio ativo (para uso fora de componentes)
 export const isSendingActive = (): boolean => {
   const active = localStorage.getItem(SENDING_ACTIVE_KEY) === 'true';

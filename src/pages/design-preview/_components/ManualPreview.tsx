@@ -1,5 +1,11 @@
+/**
+ * Prévia (mockup) da tela "Pedido Manual", usada só na página /design-preview.
+ * Mostra cliente, busca de produtos, endereço e resumo com dados fixos de exemplo.
+ * Não lê nem grava nada no banco; os botões não fazem nada.
+ */
 import { Search, Plus, Minus, Trash2, User, MapPin, CreditCard, Package } from "lucide-react";
 
+/** Produtos fictícios mostrados na lista "Adicionar produtos". */
 const products = [
   { code: "C101", name: "Biquíni Floral Rosa", price: 89.90, stock: 12 },
   { code: "C102", name: "Saída de Praia Branca", price: 129.00, stock: 8 },
@@ -7,19 +13,23 @@ const products = [
   { code: "C104", name: "Conjunto Tropical Verde", price: 199.00, stock: 15 },
 ];
 
+/** Carrinho fictício mostrado no "Resumo do pedido". */
 const cart = [
   { code: "C101", name: "Biquíni Floral Rosa", price: 89.90, qty: 2 },
   { code: "C104", name: "Conjunto Tropical Verde", price: 199.00, qty: 1 },
 ];
 
+/** Componente da prévia. Calcula subtotal e total só para exibir. */
 export function ManualPreview() {
   const subtotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
+  // ATENÇÃO: desconto e frete são números fixos de exemplo (17,89 não é exatamente 5% do subtotal) — é só mockup.
   const desconto = 17.89;
   const frete = 18.50;
   const total = subtotal - desconto + frete;
 
   return (
     <div className="p-8">
+      {/* Título da página */}
       <div className="mb-6">
         <h1 className="text-[26px] font-semibold text-[#111827] leading-tight">Pedido Manual</h1>
         <p className="text-[14px] text-[#6b7280] mt-1">Crie um novo pedido para o cliente em poucos cliques</p>
@@ -162,6 +172,7 @@ export function ManualPreview() {
               </select>
             </div>
 
+            {/* Botões de ação (sem função no mockup) */}
             <button className="w-full mt-4 py-2.5 rounded-lg bg-[#4f46e5] text-white text-[14px] font-medium hover:bg-[#4338ca]">
               Finalizar pedido
             </button>

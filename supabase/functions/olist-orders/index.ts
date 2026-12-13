@@ -9,6 +9,11 @@
 //   auto_sweep      (só service role / agendamento) faz o envio automático, a nota e o rastreio de todas as empresas que ligaram.
 // Segurança: nada vai à Olist se send_orders estiver desligado; o automático ainda exige auto_send. Pedido nunca é enviado duas vezes:
 // reserva (processing) antes de enviar e confere na Olist pelo número do pedido do e-commerce.
+//   Outras ações: shipping_options (formas de envio do Tiny + fretes já usados), payment_options (formas de recebimento),
+//   status (contadores de pendentes/enviados/erros) e resend_order (cancela o pedido antigo na Olist e envia de novo).
+// Quem chama: a tela Integrações > Olist ERP (com tenant_id) e o agendamento (cron) na ação auto_sweep.
+// Tabelas: integration_olist (configuração), orders (status do envio/nota/rastreio), cart_items, customers, products,
+// custom_shipping_options. API da Olist sempre pela função compartilhada olistRequest (_shared/olist.ts).
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeTenantCaller, guardResponse } from "../_shared/auth-guard.ts";
@@ -19,43 +24,55 @@ import {
 } from "../_shared/olist-map.ts";
 import { linkOrCreateOlistProduct, loadTinyShipping } from "../_shared/olist-push.ts";
 
+/** Cabeçalhos CORS liberados para qualquer origem. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+/** Monta resposta JSON com CORS. */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+// Pequenos ajudantes: número seguro, texto limpo, só dígitos e pausa (ms)
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const norm = (v: unknown) => String(v ?? "").trim();
 const digits = (v: unknown) => norm(v).replace(/\D/g, "");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Máximo de tentativas de envio automático por pedido antes de desistir. */
 const MAX_ATTEMPTS = 5;
+/** Texto do marcador aplicado em todo pedido enviado à Olist. */
 export const OLIST_ORDER_TAG = "Pedido Cartzy";
 // Lojas em que a transportadora vai sempre como Correios PAC/SEDEX (pedido do Rafael, 03/12/2026): Francisca Joias.
 const PAC_SEDEX_TENANTS = new Set(["9a5e66ab-bf83-4ef8-ba8b-cc21109755f6"]);
+/** Colunas de configuração lidas de integration_olist. */
 const SETTINGS_COLS = "is_active, status, deposit_id, send_orders, auto_send, order_situacao, issue_invoice, invoice_model, sync_tracking, send_from, shipping_map, shipping_default, shipping_catalog, payment_map, update_contacts, auto_create_products";
 
+/** Devolve o e-mail em minúsculas se tiver formato válido; senão texto vazio. */
 function validEmail(v: unknown): string {
   const e = norm(v).toLowerCase();
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) ? e : "";
 }
+/** Devolve a sigla do estado (2 letras maiúsculas) ou texto vazio. */
 function uf(v: unknown): string {
   const s = norm(v).toUpperCase();
   return /^[A-Z]{2}$/.test(s) ? s : "";
 }
+/** Monta a mensagem de erro da Olist (com os detalhes por campo), limitada a 400 letras. */
 const errText = (r: { status: number; data: any }, what: string) => {
   const det = Array.isArray(r.data?.detalhes) ? r.data.detalhes.map((d: any) => d?.mensagem || d?.campo).filter(Boolean).join("; ") : "";
   const msg = olistErrorMessage(r.status, r.data, what);
   return (det ? `${msg} (${det})` : msg).slice(0, 400);
 };
 
+/** Lê a configuração da integração Olist da loja. */
 async function loadSettings(supabase: any, tenantId: string) {
   const { data } = await supabase.from("integration_olist").select(SETTINGS_COLS).eq("tenant_id", tenantId).maybeSingle();
   return data as any;
 }
 
+// ===== Seção: Cliente (contato) na Olist =====
 // ---- contato (cliente) na Olist: acha pelo CPF/CNPJ, senão cria ----
+/** Monta o endereço do contato a partir do pedido (ou, na falta, do cadastro do cliente). */
 function contactAddress(order: any, customer: any) {
   return {
     endereco: norm(order.customer_street || customer?.street),
@@ -83,6 +100,10 @@ async function maybeUpdateContact(supabase: any, tenantId: string, contactId: nu
   }
 }
 
+/**
+ * Garante que o cliente exista como contato na Olist e devolve o id dele.
+ * Ordem: id já salvo no cliente; busca pelo CPF/CNPJ; ou cria um contato novo. Salva o id em customers.
+ */
 async function ensureContact(supabase: any, tenantId: string, order: any, customer: any, cfg?: any): Promise<{ id?: number; error?: string }> {
   if (customer?.olist_contact_id) {
     await maybeUpdateContact(supabase, tenantId, Number(customer.olist_contact_id), order, customer, cfg);
@@ -99,6 +120,7 @@ async function ensureContact(supabase: any, tenantId: string, order: any, custom
       return { id: Number(found.id) };
     }
   }
+  // Não achou: cria o contato com nome, documento, telefone, e-mail e endereço
   const phone = digits(order.customer_phone || customer?.phone);
   const body: any = {
     nome: norm(order.customer_name || customer?.name) || "Cliente",
@@ -115,7 +137,9 @@ async function ensureContact(supabase: any, tenantId: string, order: any, custom
   return { id: Number(c.data.id) };
 }
 
+// ===== Seção: Produtos =====
 // ---- id do produto na Olist: vínculo salvo, senão procura pelo código ERP ----
+/** Devolve o id do produto na Olist (vínculo salvo ou busca pelo código ERP, salvando o vínculo). 0 se não achar. */
 async function resolveProductId(supabase: any, tenantId: string, item: any): Promise<number> {
   const linked = num(item.products?.olist_product_id);
   if (linked) return linked;
@@ -127,6 +151,7 @@ async function resolveProductId(supabase: any, tenantId: string, item: any): Pro
   return id;
 }
 
+/** Marca o pedido com erro de envio à Olist (mensagem, número de tentativas e horário). */
 async function markError(supabase: any, tenantId: string, orderId: number, message: string, attempts: number) {
   await supabase.from("orders").update({
     olist_sync_status: "error",
@@ -136,9 +161,16 @@ async function markError(supabase: any, tenantId: string, orderId: number, messa
   }).eq("id", orderId).eq("tenant_id", tenantId);
 }
 
+// ===== Seção: Envio do pedido =====
+/** Resultado do envio de um pedido. */
 type SendResult = { ok: boolean; skipped?: boolean; reason?: string; olist_order_id?: number; error?: string };
 
+/**
+ * Envia UM pedido pago à Olist: reserva o pedido, junta itens, produtos e cliente, calcula totais,
+ * transportadora e pagamento, cria o pedido na Olist e aplica o marcador. Grava o resultado em orders.
+ */
 async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: any): Promise<SendResult> {
+  // Confere se o pedido existe, ainda não foi enviado, está pago e não cancelado
   const { data: order } = await supabase.from("orders").select("*").eq("id", orderId).eq("tenant_id", tenantId).maybeSingle();
   if (!order) return { ok: false, error: "Pedido não encontrado" };
   if (order.olist_order_id) return { ok: true, skipped: true, reason: "ja_enviado", olist_order_id: Number(order.olist_order_id) };
@@ -209,6 +241,7 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
     const contact = await ensureContact(supabase, tenantId, order, customer, cfg);
     if (!contact.id) { await markError(supabase, tenantId, orderId, contact.error || "Não foi possível cadastrar o cliente na Olist", attempts); return { ok: false, error: contact.error }; }
 
+    // Frete do pedido (lido da observação com a marcação de frete)
     const frete = parseFreightNote(order.observation);
     // total igual ao pago: desconto (cupom + Pix + acertos) ou outras despesas fecham a diferença
     const itemsTotal = itens.reduce((s, i) => s + num(i.valorUnitario) * num(i.quantidade), 0);
@@ -229,6 +262,7 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
     // pagamento: forma de recebimento escolhida para o meio do pedido, com as parcelas
     const formaId = formaRecebimentoFor(order.payment_method, cleanPayMap(cfg.payment_map));
     const dataPedido = new Date(order.paid_at || order.created_at || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+    // Corpo do pedido na Olist
     const payload: any = {
       idContato: contact.id,
       // data no horário de Brasília (em UTC um pedido pago às 22h já caía no dia seguinte)
@@ -256,6 +290,7 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
         nomeDestinatario: norm(order.customer_name || customer?.name),
       },
     };
+    // Cria o pedido na Olist e grava o número devolvido
     const r = await olistRequest(supabase, tenantId, "POST", "/pedidos", payload);
     if (!r.ok || !r.data?.id) {
       const msg = errText(r, "o envio do pedido");
@@ -278,6 +313,10 @@ async function sendOrder(supabase: any, tenantId: string, orderId: number, cfg: 
 }
 
 // ---- nota fiscal: gera a partir do pedido e emite ----
+/**
+ * Gera (se ainda não tiver) e emite a nota fiscal do pedido na Olist (modelo 55 ou 65).
+ * Grava o id e a situação da nota em orders. Devolve ok, id da nota e situação.
+ */
 async function issueInvoice(supabase: any, tenantId: string, orderId: number, cfg: any): Promise<{ ok: boolean; invoice_id?: number; status?: string; error?: string }> {
   const { data: order } = await supabase.from("orders").select("id, olist_order_id, olist_invoice_id, olist_invoice_status").eq("id", orderId).eq("tenant_id", tenantId).maybeSingle();
   if (!order?.olist_order_id) return { ok: false, error: "O pedido ainda não foi enviado à Olist" };
@@ -304,7 +343,12 @@ async function issueInvoice(supabase: any, tenantId: string, orderId: number, cf
   return { ok: true, invoice_id: invoiceId, status: "issued" };
 }
 
+// ===== Seção: Rastreio e pendentes =====
 // ---- rastreio de volta ----
+/**
+ * Busca na Olist o código de rastreio dos pedidos enviados que ainda não têm código e grava em orders.
+ * Marca como postado quando a Olist diz Enviada/Entregue e a loja não tem transportadora com API própria.
+ */
 async function syncTrackingFor(supabase: any, tenantId: string, limit = 30): Promise<{ checked: number; updated: number }> {
   const { data: orders } = await supabase.from("orders")
     .select("id, olist_order_id, melhor_envio_tracking_code")
@@ -327,6 +371,7 @@ async function syncTrackingFor(supabase: any, tenantId: string, limit = 30): Pro
   return { checked: orders?.length || 0, updated };
 }
 
+/** Lista os ids dos pedidos pagos ainda não enviados à Olist (respeitando tentativas, reserva vencida e data inicial). */
 async function pendingOrderIds(supabase: any, tenantId: string, cfg: any, limit: number): Promise<number[]> {
   let q = supabase.from("orders").select("id")
     .eq("tenant_id", tenantId).eq("is_paid", true).is("olist_order_id", null)
@@ -339,6 +384,7 @@ async function pendingOrderIds(supabase: any, tenantId: string, cfg: any, limit:
   return (data || []).map((o: any) => Number(o.id));
 }
 
+// ===== Seção: Entrada da função (ações) =====
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -347,6 +393,7 @@ Deno.serve(async (req) => {
     const action = norm(body.action);
 
     // ---------- varredura automática (só service role) ----------
+    // Aceita a chave service role ou o segredo do cron conferido no banco
     if (action === "auto_sweep") {
       const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -362,11 +409,13 @@ Deno.serve(async (req) => {
       // Checks the deployed identity without sending orders, invoices or tracking updates.
       if (body.dry_run === true) return json({ success: true, dry_run: true, authorized: true });
       const started = Date.now();
+      // Lojas com Olist ativa e algo automático ligado, começando pelas varridas há mais tempo
       const { data: tenants, error: tenantsError } = await supabase.from("integration_olist")
         .select("tenant_id").eq("is_active", true).eq("send_orders", true).or("auto_send.eq.true,sync_tracking.eq.true,issue_invoice.eq.true")
         .order("orders_last_sweep_at", { ascending: true, nullsFirst: true }).order("tenant_id", { ascending: true }).limit(50);
       if (tenantsError) throw new Error("Falha ao consultar lojas Olist");
       const out: any[] = [];
+      // Para cada loja: envia pendentes, emite notas e busca rastreio, respeitando ~100s de tempo total
       for (const t of tenants || []) {
         if (Date.now() - started > 100_000) break;
         const cfg = await loadSettings(supabase, t.tenant_id);
@@ -400,6 +449,7 @@ Deno.serve(async (req) => {
       return json({ success: true, tenants: out });
     }
 
+    // Daqui para baixo: ações chamadas pela tela, exigem usuário da própria loja
     const tenantId = norm(body.tenant_id);
     if (!tenantId) return json({ success: false, error: "tenant_id é obrigatório" }, 400);
     const guard = await authorizeTenantCaller(req, supabase, tenantId);
@@ -410,6 +460,7 @@ Deno.serve(async (req) => {
 
     if (action === "settings") return json({ success: true, settings: cfg });
 
+    // Salva as chaves da integração (só os campos enviados)
     if (action === "save_settings") {
       const s = body.settings || {};
       const patch: any = {};
@@ -459,6 +510,7 @@ Deno.serve(async (req) => {
       return json({ success: true, formas: t.formas, cartzy: Array.from(seen.values()).sort((a, b) => b.count - a.count), warning: t.error || null });
     }
 
+    // Lista as formas de recebimento ativas da Olist
     if (action === "payment_options") {
       const r = await olistRequest(supabase, tenantId, "GET", "/formas-recebimento?limit=100");
       if (!r.ok) return json({ success: false, error: errText(r, "a leitura das formas de recebimento") });
@@ -466,6 +518,7 @@ Deno.serve(async (req) => {
       return json({ success: true, formas });
     }
 
+    // Contadores para o painel: pendentes, enviados, com erro e os 5 últimos erros
     if (action === "status") {
       const base = () => supabase.from("orders").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId);
       const [pend, sent, err] = await Promise.all([
@@ -478,8 +531,10 @@ Deno.serve(async (req) => {
       return json({ success: true, pending: pend.count || 0, sent: sent.count || 0, errors_count: err.count || 0, errors: errors || [] });
     }
 
+    // As ações abaixo exigem o envio de pedidos ligado
     if (!cfg.send_orders) return json({ success: false, error: "O envio de pedidos à Olist está desligado. Ligue em Integrações > Olist ERP > Pedidos." });
 
+    // Envia um pedido (e emite a nota se a loja ligou)
     if (action === "send_order") {
       const id = num(body.order_id);
       if (!id) return json({ success: false, error: "order_id é obrigatório" }, 400);
@@ -489,6 +544,7 @@ Deno.serve(async (req) => {
       return json({ success: r.ok, ...r, invoice });
     }
 
+    // Envia até 15 pedidos pendentes de uma vez
     if (action === "send_pending") {
       const ids = await pendingOrderIds(supabase, tenantId, { ...cfg, send_from: body.include_history ? null : cfg.send_from }, 15);
       let sent = 0, failed = 0; const errors: string[] = [];
@@ -524,6 +580,7 @@ Deno.serve(async (req) => {
       return json({ success: r.ok, ...r, invoice, resent: true });
     }
 
+    // Emite a nota de um pedido já enviado
     if (action === "invoice") {
       const id = num(body.order_id);
       if (!id) return json({ success: false, error: "order_id é obrigatório" }, 400);
@@ -531,6 +588,7 @@ Deno.serve(async (req) => {
       return json({ success: r.ok, ...r });
     }
 
+    // Busca o rastreio dos pedidos enviados desta loja
     if (action === "sync_tracking") {
       const r = await syncTrackingFor(supabase, tenantId, 40);
       return json({ success: true, ...r });

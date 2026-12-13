@@ -3,6 +3,7 @@
  * Ligada, o checkout oferece essa forma de pagamento quando o cliente escolhe o frete Retirada.
  * O pedido fica sem pagamento até o dono marcar como pago na retirada.
  */
+// Usa a tabela `tenants`: pay_on_pickup_available (liberado pela plataforma) e pay_on_pickup_enabled (chave do lojista).
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
@@ -12,6 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useTenantContext } from '@/contexts/TenantContext';
 import { supabase } from '@/integrations/supabase/client';
 
+/** Componente do cartão. Não recebe props; usa a empresa atual (tenantId). */
 export function PayOnPickupSettings() {
   const { toast } = useToast();
   const { tenantId } = useTenantContext();
@@ -20,6 +22,7 @@ export function PayOnPickupSettings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Carrega as duas colunas da empresa ao abrir.
   useEffect(() => {
     if (!tenantId) return;
     let alive = true;
@@ -33,6 +36,7 @@ export function PayOnPickupSettings() {
     return () => { alive = false; };
   }, [tenantId]);
 
+  /** Liga/desliga a chave: muda na tela na hora e volta ao valor anterior se gravar der erro. */
   async function toggle(next: boolean) {
     if (!tenantId) return;
     const previous = enabled;

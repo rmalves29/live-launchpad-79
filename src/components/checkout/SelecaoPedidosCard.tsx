@@ -1,5 +1,7 @@
 // Parte da tela do Checkout do sistema (/t/:slug/checkout), separada do PublicCheckout.tsx sem mudar o layout.
 // O que a tela mostra é conferido pelo teste visual tests/visual/checkout.mjs.
+// Cartão "Selecione os Pedidos": lista os pedidos em aberto do cliente para ele escolher quais pagar juntos.
+// Quem usa: src/pages/pedidos/PublicCheckout.tsx (que guarda a seleção e calcula o subtotal).
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +11,7 @@ import { formatBrasiliaDate } from '@/lib/date-utils';
 import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { formatCurrency, type Order } from './tipos';
 
+/** Props: pedidos encontrados, ids selecionados/expandidos e as funções de seleção vindas da página. */
 export interface SelecaoPedidosCardProps {
   orders: Order[];
   selectedOrderIds: number[];
@@ -20,10 +23,12 @@ export interface SelecaoPedidosCardProps {
   proceedToCheckout: () => void;
 }
 
+/** Cartão de seleção de pedidos do checkout público. */
 export function SelecaoPedidosCard({ orders, selectedOrderIds, expandedOrders, setExpandedOrders, toggleOrderSelection, selectAllOrders, combinedSubtotal, proceedToCheckout }: SelecaoPedidosCardProps) {
   return (
     <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
       <CardHeader className="bg-gradient-to-r from-violet-500/10 to-purple-500/10 border-b border-slate-100 dark:border-slate-700/50">
+        {/* Título e botão Selecionar/Desmarcar Todos */}
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="flex items-center gap-2 text-lg">
@@ -45,8 +50,10 @@ export function SelecaoPedidosCard({ orders, selectedOrderIds, expandedOrders, s
         </div>
       </CardHeader>
       <CardContent className="p-6">
+        {/* Um cartão por pedido; pedido cancelado fica apagado e não pode ser selecionado */}
         <div className="space-y-3">
           {orders.map((order) => {
+            // Clicar em qualquer lugar do cartão marca/desmarca o pedido (menos se estiver cancelado).
             const isSelected = selectedOrderIds.includes(order.id);
             const isCancelled = order.is_cancelled;
             return (
@@ -120,6 +127,7 @@ export function SelecaoPedidosCard({ orders, selectedOrderIds, expandedOrders, s
                       )}
                     </div>
                   </div>
+                  {/* Valor do pedido (cancelado mostra R$ 0,00 riscado) */}
                   <div className="text-right shrink-0">
                     <div className={`text-xl font-bold ${isCancelled ? 'text-muted-foreground line-through' : 'text-emerald-600 dark:text-emerald-400'}`}>
                       {isCancelled ? 'R$ 0,00' : formatCurrency(order.total_amount)}

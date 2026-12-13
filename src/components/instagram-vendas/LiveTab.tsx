@@ -1,3 +1,13 @@
+/**
+ * LiveTab — aba "Live" do painel Vendas pelo Instagram.
+ *
+ * O que faz: mostra só a live atual (a que está no ar ou, fora do ar, a última): faixa com horário e botão
+ * "Mandar links", resumo das sacolas, números dos pedidos reais (OrderKpis), mais comentados, top clientes,
+ * produtos e os últimos 150 comentários (verde = vendido, amarelo = tem código mas não virou venda).
+ *
+ * Quem usa: painel src/pages/instagram/Index.tsx.
+ * Edge Function: "instagram-sales-processor" com action 'send_media' (manda o link de pagamento das sacolas abertas).
+ */
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,6 +19,7 @@ import { COMMENT_STATUS, day, isSold, money, summarize } from './data';
 import { OrderKpis } from './OrderKpis';
 import { TopClients, TopCommented, ProductsTable } from './LiveSummary';
 
+/** Aba Live. Recebe os dados do painel (useInstagramVendas) e o id da loja. */
 export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { lives, comments, productsByCode, bags } = data;
   const [sending, setSending] = useState(false);
@@ -17,12 +28,14 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
   // Quando começa uma live nova, a anterior sai daqui e fica guardada em Relatórios.
   const selected = (lives.find((l) => l.isNow) || lives[0])?.media_id || '';
 
+    // Comentários, resumo e sacolas só da live escolhida
   const live = lives.find((l) => l.media_id === selected) || null;
   const liveComments = useMemo(() => comments.filter((c) => c.is_live && (c.media_id || 'sem-id') === selected), [comments, selected]);
   const s = useMemo(() => summarize(liveComments, productsByCode), [liveComments, productsByCode]);
   const liveBags = bags.filter((b) => b.media_id === selected);
   const openBags = liveBags.filter((b) => ['open', 'pending_phone'].includes(b.status));
 
+    /** Botão "Mandar links": pede ao servidor para enviar o link às sacolas abertas/sem WhatsApp desta live. */
   const sendLinks = async () => {
     if (!openBags.length) return;
     setSending(true);
@@ -33,6 +46,7 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
     data.reload();
   };
 
+    // Sem nenhuma live ainda: mostra explicação
   if (!lives.length) {
     return (
       <Card className="border-dashed">
@@ -45,8 +59,10 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
     );
   }
 
+    // ===== Seção: Tela =====
   return (
     <div className="space-y-4">
+            {/* Faixa da live (ao vivo/encerrada, horário, botão de links) e resumo das sacolas */}
       <Card className="overflow-hidden">
         <div className="bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 p-4 text-white flex flex-wrap items-center gap-3 justify-between">
           <div className="flex items-center gap-3">
@@ -72,8 +88,10 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
         </CardContent>
       </Card>
 
+            {/* Números a partir dos pedidos reais */}
       <OrderKpis tenantId={tenantId} codes={s.withCode} from={live?.started_at || null} to={live?.ended_at || null} />
 
+            {/* Resumo (esquerda) e comentários em tempo real (direita) */}
       <div className="grid gap-4 xl:grid-cols-3">
         <div className="xl:col-span-2 space-y-4">
           <div className="grid gap-4 md:grid-cols-2">

@@ -5,10 +5,17 @@ import { useAuth } from '@/hooks/useAuth';
 import { Button } from '@/components/ui/button';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 
+/**
+ * Tela de "falta pagar" da contratação (rota /contratacao/pagamento, exige login).
+ * Quem chega aqui: a loja que se cadastrou mas cujo tenant ainda está com signup_status
+ * 'aguardando_pagamento' ou 'expirado'. Lê a tabela `tenants` (nome, situação, link e token do cadastro).
+ * Se a loja já não estiver nessas situações, manda para a página inicial (/).
+ */
 /** Tela única para quem contratou e ainda não pagou. */
 export default function ContratacaoPagamento() {
   const { profile, signOut } = useAuth() as any;
   const [t, setT] = useState<any>(null);
+  // Busca o tenant da loja logada; se o cadastro já foi pago/liberado, redireciona para a home.
   useEffect(() => {
     if (!profile?.tenant_id) return;
     supabase.from('tenants').select('name, signup_status, signup_payment_url, signup_token').eq('id', profile.tenant_id).maybeSingle()
@@ -22,6 +29,7 @@ export default function ContratacaoPagamento() {
     <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-5">
       <div className="w-full max-w-md rounded-2xl border bg-card p-6 shadow-lg space-y-4 text-center">
         <img src={cartzyLogo} alt="Cartzy" className="mx-auto h-8 w-auto" />
+        {/* Enquanto carrega mostra o ícone girando; depois, o link de pagamento e o atalho "Já paguei" (vai para /contratacao/obrigado) */}
         {!t ? <Loader2 className="mx-auto h-6 w-6 animate-spin text-primary" /> : (
           <>
             <h1 className="text-2xl font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>Falta só o pagamento</h1>

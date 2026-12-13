@@ -1,32 +1,47 @@
+/**
+ * Edge Function correios-shipping — calcula o frete dos Correios (PAC, SEDEX, Mini Envios) para a cliente.
+ * Quem chama: cálculo de frete do checkout (src/lib/shipping-utils.ts) e o teste em Integrações > Correios.
+ * Recebe: tenant_id, to_postal_code (CEP de destino) e products (peso, quantidade, valor). Devolve shipping_options.
+ * Usa: tabela shipping_integrations (contrato da loja, só se ativa), cache shipping_quote_cache e as APIs dos Correios.
+ * Ordem de tentativa: 1) API oficial com contrato (CWS); 2) API pública antiga; 3) preço estimado pela região do CEP.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { parseCodigosServico } from "../_shared/correios-prepostagem.ts";
 
+// ===== Seção: Configuração e tipos =====
+/** Cabeçalhos CORS: liberam a chamada vinda do navegador. */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Códigos padrão dos serviços de contrato (usados quando a loja não cadastrou códigos próprios). */
 const CORREIOS_SERVICES = {
   PAC_CONTRATO: "04669",
   SEDEX_CONTRATO: "04162",
   MINI_ENVIOS: "04227",
 };
 
+/** Guarda em memória o token dos Correios de cada loja, para não autenticar a cada cálculo. */
 const tokenCacheMap: Map<string, { token: string; expiresAt: Date }> = new Map();
 
+/** Dados de acesso da loja à API dos Correios (o cartão de postagem fica salvo na coluna refresh_token). */
 interface CorreiosCredentials {
   clientId: string;
   clientSecret: string;
   cartaoPostagem: string;
 }
 
+// ===== Seção: Chamadas à API oficial dos Correios (CWS) =====
+/** Pega o token dos Correios da loja (reaproveita o da memória se ainda vale por mais de 5 min). Devolve o token. */
 async function getCorreiosToken(credentials: CorreiosCredentials, tenantId: string): Promise<string> {
   const cached = tokenCacheMap.get(tenantId);
   if (cached && new Date(cached.expiresAt) > new Date(Date.now() + 5 * 60 * 1000)) {
     return cached.token;
   }
 
+  // Sem cache: autentica com usuário/senha da API + número do cartão de postagem
   const { clientId, clientSecret, cartaoPostagem } = credentials;
   if (!clientId || !clientSecret) throw new Error("Credenciais dos Correios não configuradas.");
   if (!cartaoPostagem) throw new Error("Cartão de Postagem não configurado.");
@@ -51,11 +66,16 @@ async function getCorreiosToken(credentials: CorreiosCredentials, tenantId: stri
   const tokenData = JSON.parse(responseText);
   if (!tokenData.token) throw new Error("Token não retornado pela API dos Correios");
 
+  // Guarda o token com a validade informada (ou 55 minutos, se a API não disser)
   const expiresAt = tokenData.expiraEm ? new Date(tokenData.expiraEm) : new Date(Date.now() + 55 * 60 * 1000);
   tokenCacheMap.set(tenantId, { token: tokenData.token, expiresAt });
   return tokenData.token;
 }
 
+/**
+ * Consulta o preço de um serviço na API dos Correios. Soma o peso dos produtos (mínimo 300 g; Mini Envios até 300 g)
+ * e usa caixa padrão. Devolve a resposta da API ou null se deu erro.
+ */
 async function calcularPreco(token: string, cepOrigem: string, cepDestino: string, produtos: any[], codigoServico: string, isMiniEnvios = false): Promise<any> {
   let pesoTotal = 0;
   for (const p of produtos) pesoTotal += (p.weight || 0.3) * (p.quantity || 1);
@@ -81,6 +101,7 @@ async function calcularPreco(token: string, cepOrigem: string, cepDestino: strin
   return await response.json();
 }
 
+/** Consulta o prazo de entrega de um serviço na API dos Correios. Devolve a resposta da API ou null se deu erro. */
 async function calcularPrazo(token: string, cepOrigem: string, cepDestino: string, codigoServico: string): Promise<any> {
   const params = new URLSearchParams({
     cepOrigem: cepOrigem.replace(/\D/g, ''), cepDestino: cepDestino.replace(/\D/g, ''),
@@ -95,7 +116,9 @@ async function calcularPrazo(token: string, cepOrigem: string, cepDestino: strin
   return await response.json();
 }
 
+// ===== Seção: Planos B (quando a API oficial não responde) =====
 // Fallback: API pública legada dos Correios
+/** Calcula PAC e SEDEX pela API pública antiga dos Correios (sem contrato). Devolve a lista de opções (pode vir vazia). */
 async function calcPublicShipping(cepO: string, cepD: string, pesoKg: number): Promise<any[]> {
   const results: any[] = [];
   try {
@@ -132,6 +155,7 @@ async function calcPublicShipping(cepO: string, cepD: string, pesoKg: number): P
 }
 
 // Fallback por distância (último recurso)
+/** Último recurso: preços e prazos fixos estimados, mais baratos se origem e destino são da mesma região (1º dígito do CEP). */
 function distanceFallback(cepO: string, cepD: string): any[] {
   const mesmaRegiao = cepO[0] === cepD[0];
   return [
@@ -156,6 +180,8 @@ function distanceFallback(cepO: string, cepD: string): any[] {
   ];
 }
 
+// ===== Seção: Serviços ligados/desligados pela loja =====
+/** Lê a configuração de serviços ligados (texto JSON ou objeto). Devolve o mapa ou null se não houver/for inválido. */
 function parseEnabledServices(raw: any): Record<string, boolean> | null {
   if (!raw) return null;
   try {
@@ -165,15 +191,18 @@ function parseEnabledServices(raw: any): Record<string, boolean> | null {
   return null;
 }
 
+/** Diz se um serviço está ligado: sem configuração, todos valem; só fica fora o que estiver marcado como desligado. */
 function isServiceEnabled(enabledServices: Record<string, boolean> | null, serviceName: string): boolean {
   if (!enabledServices || Object.keys(enabledServices).length === 0) return true;
   return enabledServices[serviceName] !== false;
 }
 
+// ===== Seção: Cache de cotações =====
 // Cache por prefixo de CEP (5 primeiros dígitos): CEPs vizinhos têm preço/prazo praticamente iguais, então a
 // segunda cliente da mesma região recebe o frete na hora, sem esperar os Correios. Vale por 3 horas.
 const QUOTE_TTL_MS = 3 * 60 * 60 * 1000;
 
+/** Busca uma cotação guardada (mesma loja, prefixo de CEP e chave) com menos de 3 horas. Devolve as opções ou null. */
 async function readQuoteCache(supabase: any, tenantId: string, prefix: string, key: string): Promise<any[] | null> {
   try {
     const { data } = await supabase.from("shipping_quote_cache").select("options, created_at")
@@ -183,6 +212,7 @@ async function readQuoteCache(supabase: any, tenantId: string, prefix: string, k
   return null;
 }
 
+/** Salva a cotação no cache; de vez em quando (2% das vezes) apaga as cotações com mais de 24 horas. */
 async function writeQuoteCache(supabase: any, tenantId: string, prefix: string, key: string, options: any[]) {
   try {
     await supabase.from("shipping_quote_cache").upsert(
@@ -193,10 +223,12 @@ async function writeQuoteCache(supabase: any, tenantId: string, prefix: string, 
   } catch (e) { console.error("[correios] cache write:", (e as Error).message); }
 }
 
+// ===== Seção: Rota principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   try {
+    // Lê o pedido de cotação e exige o CEP de destino
     const { tenant_id, to_postal_code, products } = await req.json();
 
     if (!to_postal_code) {
@@ -206,6 +238,7 @@ serve(async (req) => {
 
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
+    // Busca a integração dos Correios ativa da loja
     const { data: integration } = await supabase
       .from("shipping_integrations").select("*")
       .eq("tenant_id", tenant_id).eq("provider", "correios").eq("is_active", true).maybeSingle();
@@ -215,6 +248,7 @@ serve(async (req) => {
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // Valida o CEP de origem (cadastrado na integração)
     const cepOrigem = (integration.from_cep || "").replace(/\D/g, "");
     if (!cepOrigem || cepOrigem.length !== 8) {
       return new Response(JSON.stringify({ success: false, error: "CEP de origem não configurado" }),
@@ -234,6 +268,7 @@ serve(async (req) => {
 
     const hasCWS = !!credentials.clientId && !!credentials.clientSecret && !!credentials.cartaoPostagem;
 
+    // Lista de produtos (sem produtos, usa um pacote padrão de 300 g) e peso total
     const productsList = (products || []).map((p: any) => ({
       weight: p.weight || 0.3, insurance_value: Number(p.insurance_value) || 50, quantity: Number(p.quantity) || 1,
     }));
@@ -256,6 +291,7 @@ serve(async (req) => {
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // ===== Seção: Cálculo do frete (3 estratégias, uma depois da outra) =====
     let shippingOptions: any[] = [];
 
     // ESTRATÉGIA 1: API CWS autenticada
@@ -272,6 +308,7 @@ serve(async (req) => {
         const servicesToCheck = allServices.filter(s => isServiceEnabled(enabledServices, s.name));
         console.log("[correios] CWS services to check:", servicesToCheck.map(s => s.name));
 
+        // Pede preço e prazo de cada serviço ao mesmo tempo; só entra o serviço que respondeu os dois
         const results = await Promise.allSettled(
           servicesToCheck.map(async (service) => {
             const [precoResult, prazoResult] = await Promise.all([
@@ -334,6 +371,7 @@ serve(async (req) => {
     return new Response(JSON.stringify({ success: true, shipping_options: fallback, provider: "correios", fallback: true }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+  // Erro inesperado: responde com sucesso falso (status 200 para a tela tratar a mensagem)
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     console.error("[correios-shipping] Error:", errMsg);

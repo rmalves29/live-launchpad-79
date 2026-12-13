@@ -1,13 +1,23 @@
+/**
+ * melhor-envio-webhook: recebe os avisos do Melhor Envio sobre uma remessa (rastreio, postagem, entrega).
+ *
+ * Quem chama: o próprio Melhor Envio (webhook configurado na conta), a tela de Etiquetas e a função webhook-retry.
+ * Tabelas: orders (achado pela coluna melhor_envio_shipment_id), shipping_integrations (webhook_secret) e webhook_logs.
+ * O que faz: salva o código de rastreio e marca o pedido como postado quando o status é posted, delivered ou undelivered.
+ * O WhatsApp com o rastreio é enviado por um gatilho do banco (trg_send_tracking_whatsapp), não por esta função.
+ */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { createHmac } from "https://deno.land/std@0.168.0/crypto/mod.ts";
 
+/** Cabeçalhos CORS da resposta (aceita também o cabeçalho de assinatura do Melhor Envio). */
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-me-signature",
 };
 
 // Verifica assinatura HMAC-SHA256 do Melhor Envio
+// Devolve true se a assinatura recebida (Base64) bate com o HMAC-SHA256 do corpo usando o segredo da loja.
 async function verifySignature(body: string, signature: string, secret: string): Promise<boolean> {
   try {
     const encoder = new TextEncoder();
@@ -29,6 +39,7 @@ async function verifySignature(body: string, signature: string, secret: string):
   }
 }
 
+// ===== Seção: Entrada principal =====
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -39,6 +50,7 @@ serve(async (req) => {
   const supabase = createClient(supabaseUrl, supabaseKey);
 
   try {
+        // Lê o corpo cru (necessário para conferir a assinatura) e transforma em JSON.
     const bodyText = await req.text();
     const signature = req.headers.get("x-me-signature") || "";
     
@@ -102,6 +114,7 @@ serve(async (req) => {
 
     if (integration?.webhook_secret && signature) {
       const isValid = await verifySignature(bodyText, signature, integration.webhook_secret);
+            // ATENÇÃO: assinatura inválida só gera aviso no log; o pedido é atualizado mesmo assim (e sem assinatura nem confere).
       if (!isValid) {
         console.warn("[melhor-envio-webhook] Assinatura inválida");
         // Não bloquear, apenas logar

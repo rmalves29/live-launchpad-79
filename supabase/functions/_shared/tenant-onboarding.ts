@@ -1,23 +1,31 @@
 // Regras puras do pré-cadastro de empresas + vínculo do login admin (compartilhado com create-tenant-admin).
+//
+// Quem usa: Edge Functions self-signup (autocadastro), tenant-onboarding (aprovação por WhatsApp),
+//   create-tenant-admin (tela Empresas) e tenant-welcome. Tabelas: auth (usuários), profiles e tenants.
 // deno-lint-ignore-file no-explicit-any
 
+/** Caracteres especiais que formam o final da senha inicial, e validade (48 h) do pedido de aprovação. */
 export const SUFFIX_CHARS = ["*", "+", "@", "#", "$", "%"] as const;
 export const OK_EXPIRY_MS = 48 * 3600 * 1000;
 
+/** Sorteia 2 caracteres especiais para o final da senha. */
 export function randomSuffix(rand: (n: number) => number = secureInt): string {
   return SUFFIX_CHARS[rand(SUFFIX_CHARS.length)] + SUFFIX_CHARS[rand(SUFFIX_CHARS.length)];
 }
 
+/** Sorteia o código curto de 4 dígitos usado na aprovação ("OK 1234"). */
 export function randomShortCode(rand: (n: number) => number = secureInt): string {
   return String(rand(10000)).padStart(4, "0");
 }
 
+/** Número aleatório seguro de 0 até n−1. */
 function secureInt(n: number): number {
   const b = new Uint32Array(1);
   crypto.getRandomValues(b);
   return b[0] % n;
 }
 
+/** Confere se o sufixo tem exatamente 2 caracteres da lista permitida. */
 export function isValidSuffix(s: string): boolean {
   return s.length === 2 && [...s].every((c) => (SUFFIX_CHARS as readonly string[]).includes(c));
 }
@@ -32,8 +40,10 @@ export function slugFromName(name: string): string {
   return name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "").substring(0, 20);
 }
 
+/** Resposta de aprovação lida do WhatsApp: aprovar ou cancelar, com o código. */
 export type ApprovalReply = { action: "approve" | "cancel"; code: string };
 
+/** Lê "OK 1234" ou "NÃO 1234" (sem diferenciar maiúsculas); qualquer outra coisa devolve null. */
 export function parseApprovalReply(text: string): ApprovalReply | null {
   const m = String(text || "").trim().match(/^(ok|n[aã]o)\s+(\d{4})$/i);
   if (!m) return null;
@@ -48,6 +58,7 @@ export function phoneKey(phone: string): string {
   return d;
 }
 
+/** Dois telefones são o mesmo número? (compara pela chave normalizada, com no mínimo 10 dígitos) */
 export function samePhone(a: string, b: string): boolean {
   const ka = phoneKey(a), kb = phoneKey(b);
   return ka.length >= 10 && ka === kb;
@@ -79,8 +90,10 @@ export function moduleAccess(sellsLive: boolean, sellsBazar: boolean) {
   };
 }
 
+/** Converte verdadeiro/falso em "Sim"/"Não". */
 const yn = (b: boolean) => (b ? "Sim" : "Não");
 
+/** Mensagem enviada ao dono da plataforma pedindo aprovação do novo cadastro (com login e senha). */
 export function approvalMessage(r: any, password: string): string {
   return `📋 *Novo cadastro para aprovar* (código ${r.short_code})
 Empresa: ${r.company_name}
@@ -93,6 +106,7 @@ Plano: ${r.plan} | Dias: ${r.trial_days}
 Responda *OK ${r.short_code}* para criar e enviar as boas-vindas, ou *NÃO ${r.short_code}* para cancelar.`;
 }
 
+/** Mensagem de boas-vindas enviada à cliente com o site, login e senha. */
 export function welcomeMessage(r: any, password: string): string {
   return `Olá, ${r.contact_name || ""}! 👋 Seja bem-vinda ao Cartzy!
 
@@ -105,6 +119,7 @@ A conta da *${r.company_name}* já está criada.
 Vamos agendar nossa reunião de integração para configurar pagamento, frete e ERP. Qual o melhor dia e horário para você?`;
 }
 
+/** Resultado: sucesso com o id do usuário, ou falha com status HTTP e mensagem. */
 export type AdminResult = { ok: true; user_id: string } | { ok: false; status: number; error: string };
 
 /**
@@ -115,6 +130,7 @@ export async function upsertTenantAdmin(
   sb: any,
   p: { tenant_id: string; email: string; password: string; role: "tenant_admin" | "super_admin"; access_scope?: string | null },
 ): Promise<AdminResult> {
+  // Procura o usuário pelo e-mail (até 20 páginas de 1000 usuários)
   const normEmail = String(p.email).trim().toLowerCase();
   let existingUser: { id: string } | undefined;
   for (let page = 1; page <= 20; page++) {
@@ -125,6 +141,7 @@ export async function upsertTenantAdmin(
     if (existingUser || users.length < 1000) break;
   }
 
+  // Já existe: se for login de OUTRA empresa que ainda existe, recusa; senão atualiza a senha. Não existe: cria.
   let userId: string;
   if (existingUser) {
     userId = existingUser.id;
@@ -142,6 +159,7 @@ export async function upsertTenantAdmin(
     userId = newUser.user.id;
   }
 
+  // Grava o perfil (papel e loja) e marca o admin na loja
   const profileRow: Record<string, unknown> = { id: userId, email: p.email, tenant_id: p.tenant_id, role: p.role, updated_at: new Date().toISOString() };
   // profiles.access_scope é NOT NULL (padrão "full"): sem escopo restrito = acesso completo
   if (p.access_scope !== undefined) profileRow.access_scope = p.access_scope ?? "full";
