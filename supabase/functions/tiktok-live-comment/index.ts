@@ -13,6 +13,7 @@
 // Cliente sem cadastro: o pedido fica guardado no @ (customer_phone = "@tiktok:usuario") com reserva
 // de X horas; ao se cadastrar pelo link da bio, o pedido passa para o telefone dela (tiktok-register).
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { resolveTypoCode } from '../_shared/live-comment-codes.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -105,6 +106,12 @@ Deno.serve(async (req) => {
 
     const code = extractProductCode(commentText);
     if (!code) return json({ success: true, status: 'no_code' });
+    // "Cc48780" → CC48780 não existe → usa C48780 (só se CC48780 não existir e C48780 existir na loja).
+    code.normalized = await resolveTypoCode(code.normalized, async (c) => {
+      const { data } = await supabase.from('products').select('id')
+        .eq('tenant_id', tenantId).eq('is_active', true).ilike('code', escapeLikeExact(c)).limit(1);
+      return !!data && data.length > 0;
+    });
 
     await supabase.from('tiktok_live_sessions').update({ last_comment_at: new Date().toISOString() }).eq('id', sessionId);
 

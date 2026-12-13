@@ -23,6 +23,7 @@ import {
   postAcceptsCode,
   upsertSaleBag,
 } from '../_shared/instagram-sales.ts';
+import { resolveTypoCode } from '../_shared/live-comment-codes.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -364,7 +365,17 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        const productCode = extractedCode.normalized;
+        // "Cc48780" → CC48780 não existe → tenta C48780 (só se CC48780 não existir e C48780 existir na loja).
+        const productCode = await resolveTypoCode(extractedCode.normalized, async (c) => {
+          const { data } = await supabase.from('products').select('id')
+            .eq('tenant_id', tenantId).eq('is_active', true).ilike('code', escapeLikeExact(c)).limit(1);
+          return !!data && data.length > 0;
+        });
+        if (productCode !== extractedCode.normalized) {
+          console.log(`[${timestamp}] [instagram-webhook] Código ${extractedCode.normalized} não existe; usando ${productCode} (letra repetida)`);
+          await supabase.from('instagram_live_comments').update({ product_code: productCode })
+            .eq('tenant_id', tenantId).eq('comment_id', commentId);
+        }
         console.log(`[${timestamp}] [instagram-webhook] Extracted product code: ${productCode}`);
 
         // Post só vende se estiver em "Posts que vendem" (ativo, no prazo, código aceito).

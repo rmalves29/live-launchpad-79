@@ -67,3 +67,25 @@ export function extractProductEntries(messageText: string): Array<{ code: string
 
   return productEntries;
 }
+
+/**
+ * Letra inicial repetida por erro de digitação: "Cc48780" vira "CC48780", que não existe; o produto é "C48780".
+ * Devolve o código sem a letra duplicada (CC48780 → C48780) ou null quando não se aplica (C48780, AB123, CD48780).
+ * Só sugere: quem chama só usa a alternativa se o código original NÃO existir na loja e a alternativa existir.
+ */
+export function repeatedLetterFallback(code: string): string | null {
+  const m = String(code || '').toUpperCase().match(/^([A-Z])\1+(\d.*)$/);
+  return m ? `${m[1]}${m[2]}` : null;
+}
+
+/**
+ * Escolhe o código a buscar: o extraído, ou — se ele não existir na loja e tiver a letra inicial repetida —
+ * o mesmo código sem a letra duplicada, desde que esse exista. Nunca troca um código que já existe.
+ * `exists` consulta a loja (produto ativo com o código, qualquer tipo de venda).
+ */
+export async function resolveTypoCode(code: string, exists: (c: string) => Promise<boolean>): Promise<string> {
+  const alt = repeatedLetterFallback(code);
+  if (!alt || alt === code) return code;
+  if (await exists(code)) return code;
+  return (await exists(alt)) ? alt : code;
+}
