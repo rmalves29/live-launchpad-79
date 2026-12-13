@@ -403,7 +403,7 @@ export default function TenantIntegrationsPage() {
         </TabsContent>
         )}
         <TabsContent value="obs" className="mt-6">
-          <ObsIntegration tenantId={tenantId} />
+          <ObsIntegration />
         </TabsContent>
         {en('omie') && (
         <TabsContent value="omie" className="mt-6">
