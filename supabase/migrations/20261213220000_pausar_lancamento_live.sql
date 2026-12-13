@@ -9,9 +9,14 @@ alter table public.integration_instagram
 comment on column public.integration_instagram.orders_paused is
   'true = comentários de live com código são guardados (comment_status=paused) sem lançar pedido/sacola nem mandar mensagem';
 
-alter table public.tiktok_live_settings
-  add column if not exists orders_paused boolean not null default false,
-  add column if not exists orders_paused_at timestamptz;
-
-comment on column public.tiktok_live_settings.orders_paused is
-  'true = comentários da live TikTok com código são guardados (status=paused) sem pedido nem WhatsApp';
+-- TikTok: só se a automação de live TikTok já estiver instalada neste banco.
+do $$
+begin
+  if to_regclass('public.tiktok_live_settings') is not null then
+    alter table public.tiktok_live_settings
+      add column if not exists orders_paused boolean not null default false,
+      add column if not exists orders_paused_at timestamptz;
+    comment on column public.tiktok_live_settings.orders_paused is
+      'true = comentários da live TikTok com código são guardados (status=paused) sem pedido nem WhatsApp';
+  end if;
+end $$;
