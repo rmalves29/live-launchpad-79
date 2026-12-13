@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { enforceRateLimit } from "../_shared/rate-limit.ts";
+import { cleanHandle, handleOrderKey, mergeOrdersById } from "../_shared/checkout-handle.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -23,10 +24,6 @@ function normalizePhone(phone: string) {
 }
 
 type LookupType = "phone" | "instagram" | "tiktok";
-
-function cleanHandle(value: unknown) {
-  return String(value ?? "").trim().replace(/^@+/, "").replace(/\s+/g, "");
-}
 
 function escapeLike(value: string) {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -80,7 +77,7 @@ Deno.serve(async (req) => {
     // Busca pelo @: acha a cliente cadastrada e usa o telefone dela.
     // O telefone e os dados cadastrais nunca voltam para quem digitou o @.
     // Pedidos de comentário de live sem cadastro ficam gravados com o próprio
-    // "@handle" em customer_phone — esses também entram na busca pelo @,
+    // @ em customer_phone ("@usuario" no Instagram, "@tiktok:usuario" no TikTok) — esses também entram na busca pelo @,
     // mesmo que a cliente tenha se cadastrado depois ou ainda não tenha cadastro.
     if (lookupType !== "phone") {
       const { data: matches, error: customerError } = await supabase
@@ -105,7 +102,7 @@ Deno.serve(async (req) => {
     }
 
     const select = "id, tenant_id, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, is_cancelled, order_status, payment_method, payment_link, cart_id, coupon_code, coupon_discount, gift_name, created_at, melhor_envio_tracking_code, tracking_posted";
-    const orders: any[] = [];
+    let orders: any[] = [];
 
     if (normalizedPhone) {
       const { data, error } = await supabase
@@ -122,10 +119,9 @@ Deno.serve(async (req) => {
         .from("orders")
         .select(select)
         .eq("tenant_id", tenant.id)
-        .ilike("customer_phone", `@${escapeLike(handle)}`);
+        .ilike("customer_phone", escapeLike(handleOrderKey(lookupType, handle)));
       if (error) throw error;
-      const seen = new Set(orders.map((o: any) => o.id));
-      for (const o of data || []) if (!seen.has(o.id)) orders.push(o);
+      orders = mergeOrdersById(orders, data || []);
 
       if (!normalizedPhone && orders.length === 0) {
         return jsonResp({ success: true, orders: [], handle_found: false });
