@@ -79,6 +79,9 @@ Deno.serve(async (req) => {
 
     // Busca pelo @: acha a cliente cadastrada e usa o telefone dela.
     // O telefone e os dados cadastrais nunca voltam para quem digitou o @.
+    // Pedidos de comentário de live sem cadastro ficam gravados com o próprio
+    // "@handle" em customer_phone — esses também entram na busca pelo @,
+    // mesmo que a cliente tenha se cadastrado depois ou ainda não tenha cadastro.
     if (lookupType !== "phone") {
       const { data: matches, error: customerError } = await supabase
         .from("customers")
@@ -91,9 +94,6 @@ Deno.serve(async (req) => {
       const phones = Array.from(new Set(
         (matches || []).map((c: any) => normalizePhone(c.phone)).filter((p: string) => p.length >= 8),
       ));
-      if (phones.length === 0) {
-        return jsonResp({ success: true, orders: [], handle_found: false });
-      }
       if (phones.length > 1) {
         return jsonResp({
           success: false,
@@ -101,16 +101,36 @@ Deno.serve(async (req) => {
           error: "Encontramos mais de um cadastro com esse @. Busque pelo telefone.",
         });
       }
-      normalizedPhone = phones[0];
+      normalizedPhone = phones[0] || "";
     }
 
-    const { data: orders, error: ordersError } = await supabase
-      .from("orders")
-      .select("id, tenant_id, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, is_cancelled, order_status, payment_method, payment_link, cart_id, coupon_code, coupon_discount, gift_name, created_at, melhor_envio_tracking_code, tracking_posted")
-      .eq("tenant_id", tenant.id)
-      .or(`customer_phone.eq.${normalizedPhone},customer_phone.eq.55${normalizedPhone},customer_phone.eq.0${normalizedPhone},customer_phone.eq.55${normalizedPhone},customer_phone.like.%${normalizedPhone}`);
+    const select = "id, tenant_id, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, is_cancelled, order_status, payment_method, payment_link, cart_id, coupon_code, coupon_discount, gift_name, created_at, melhor_envio_tracking_code, tracking_posted";
+    const orders: any[] = [];
 
-    if (ordersError) throw ordersError;
+    if (normalizedPhone) {
+      const { data, error } = await supabase
+        .from("orders")
+        .select(select)
+        .eq("tenant_id", tenant.id)
+        .or(`customer_phone.eq.${normalizedPhone},customer_phone.eq.55${normalizedPhone},customer_phone.eq.0${normalizedPhone},customer_phone.like.%${normalizedPhone}`);
+      if (error) throw error;
+      orders.push(...(data || []));
+    }
+
+    if (lookupType !== "phone") {
+      const { data, error } = await supabase
+        .from("orders")
+        .select(select)
+        .eq("tenant_id", tenant.id)
+        .ilike("customer_phone", `@${escapeLike(handle)}`);
+      if (error) throw error;
+      const seen = new Set(orders.map((o: any) => o.id));
+      for (const o of data || []) if (!seen.has(o.id)) orders.push(o);
+
+      if (!normalizedPhone && orders.length === 0) {
+        return jsonResp({ success: true, orders: [], handle_found: false });
+      }
+    }
 
     const cartIds = (orders || []).map((order: any) => order.cart_id).filter(Boolean);
     const { data: cartItems, error: itemsError } = cartIds.length > 0
