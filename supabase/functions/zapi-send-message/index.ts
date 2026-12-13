@@ -26,7 +26,13 @@ interface SendMessageRequest {
   mediaUrl?: string;
   caption?: string;
   messageType?: "text" | "image" | "document";
+  /** false = sem "digitando" (link de pagamento). Padrão: com "digitando", limitado a TYPING_MAX_CHARS. */
+  typing?: boolean;
 }
+
+// "Digitando" proporcional ao texto passava de 150 s em mensagens longas: a função estourava o tempo, a mensagem
+// saía mesmo assim e quem chamou via erro e reenviava. O tempo de digitação agora conta no máximo 150 caracteres.
+const TYPING_MAX_CHARS = 150;
 
 type Credentials =
   | { provider: "uazapi"; cfg: UazapiConfig }
@@ -80,7 +86,7 @@ serve(async (req) => {
 
   try {
     const body: SendMessageRequest = await req.json();
-    const { tenant_id, phone, message, mediaUrl, caption, messageType = "text" } = body;
+    const { tenant_id, phone, message, mediaUrl, caption, messageType = "text", typing = true } = body;
 
     if (!tenant_id || !phone || !message) {
       return new Response(JSON.stringify({ error: "tenant_id, phone e message são obrigatórios" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -115,9 +121,9 @@ serve(async (req) => {
     let zapiZaapId: string | null = null;
 
     if (credentials.provider === "uazapi") {
-      if (!isGroup) {
+      if (!isGroup && typing !== false) {
         await sendPresenceAvailable(credentials.cfg, formattedPhone);
-        await (await import("../_shared/uazapi-api.ts")).runTypingSegments(credentials.cfg, formattedPhone, message.length);
+        await (await import("../_shared/uazapi-api.ts")).runTypingSegments(credentials.cfg, formattedPhone, Math.min(message.length, TYPING_MAX_CHARS));
       }
       let result: { success: boolean; messageId?: string; error?: string };
       if (messageType === "image" && mediaUrl) {
@@ -132,7 +138,9 @@ serve(async (req) => {
       if (!sendOk) console.error("[zapi-send-message] uazapi error:", result.error, "| phone:", formattedPhone);
       else console.log("[zapi-send-message] uazapi OK | phone:", formattedPhone);
     } else {
-      await simulateTyping(credentials.instanceId, credentials.token, credentials.clientToken, formattedPhone, message.length, true);
+      if (typing !== false) {
+        await simulateTyping(credentials.instanceId, credentials.token, credentials.clientToken, formattedPhone, Math.min(message.length, TYPING_MAX_CHARS), true);
+      }
       const baseUrl = ZAPI_BASE_URL + "/instances/" + credentials.instanceId + "/token/" + credentials.token;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (credentials.clientToken) headers["Client-Token"] = credentials.clientToken;

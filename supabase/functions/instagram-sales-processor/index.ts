@@ -1,8 +1,9 @@
 // Vendas pelo Instagram — processador da sacola.
 // action "tick" (cron a cada minuto, sem dado sensível na resposta):
 //   1) sacolas de POST cujo prazo (N min após o último código) venceu → manda o link de pagamento pelo WhatsApp;
-//   2) sacolas com link enviado e reserva vencida (pedido não pago) → devolve o estoque, cancela o pedido,
-//      marca a sacola como expirada e avisa a fila de espera (status "available") do produto liberado;
+//   2) sacolas de POST com link enviado e reserva vencida (pedido não pago) → numa transação só tira os itens
+//      do carrinho e devolve o estoque (expire_sale_bag), cancela o pedido e avisa a fila de espera.
+//      Live não vence e o carrinho da live nunca é fechado aqui;
 //   3) sacolas pagas → marca como "paid".
 // action "end_live" {tenant_id, session_id} (usuário logado da empresa): encerra a live e manda o link de todas as sacolas dela.
 // action "list_media" {tenant_id, kind: reels|posts|stories, limit?, after?} (usuário logado): galeria de posts da conta conectada.
@@ -14,6 +15,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { authorizeTenantCaller, guardResponse } from '../_shared/auth-guard.ts';
 import { DEFAULT_SETTINGS, renderPaymentLinkMessage } from '../_shared/instagram-sales.ts';
+import { bagSignature, classifyWhatsAppResult } from '../_shared/sale-bag-send.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -130,107 +132,142 @@ async function sendLinkByDirect(supabase: any, bag: any, message: string, linkUr
   return result;
 }
 
-/** Manda o link de pagamento de uma sacola. Retorna o novo status. */
-async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, prefix = ''): Promise<string> {
+const WHATSAPP_TIMEOUT_MS = 60_000;
+
+/**
+ * Manda o link de pagamento de uma sacola. Retorna o novo status, ou:
+ *  'unchanged' — o pedido não ganhou produto novo desde o último link (nada sai; só manual com force);
+ *  'busy'      — outro processamento está mandando esta sacola agora.
+ * O envio é gravado ANTES de chamar o WhatsApp; tempo esgotado conta como enviado (sem nova tentativa).
+ */
+async function sendBagLink(supabase: any, cache: Map<string, any>, bag: any, opts: { prefix?: string; force?: boolean } = {}): Promise<string> {
+  const prefix = opts.prefix || '';
   const info = await tenantInfo(supabase, cache, bag.tenant_id);
   if (!info.enabled) return bag.status;
   const now = new Date();
 
-  const { data: items } = await supabase.from('cart_items').select('qty, product_name, unit_price').eq('cart_id', bag.cart_id);
+  const { data: items } = await supabase.from('cart_items').select('product_id, qty, product_name, unit_price').eq('cart_id', bag.cart_id);
   if (!items || items.length === 0) {
     await supabase.from('instagram_sale_bags').update({ status: 'cancelled', last_error: 'sacola vazia', updated_at: now.toISOString() }).eq('id', bag.id);
     return 'cancelled';
   }
 
-  const { phone, name } = await resolvePhone(supabase, bag);
+  const signature = bagSignature(items);
   const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
+  if (!opts.force && bag.last_sent_signature && bag.last_sent_signature === signature) {
+    // Nenhum produto novo desde o último link: não reenvia o mesmo conteúdo.
+    await supabase.from('instagram_sale_bags')
+      .update({ status: 'link_sent', send_after: null, total_amount: total, updated_at: now.toISOString() })
+      .eq('id', bag.id).in('status', ['open', 'pending_phone']);
+    return 'unchanged';
+  }
+
+  // Trava: só um processamento manda esta sacola (o cron roda a cada minuto e pode encavalar).
+  const staleLock = new Date(now.getTime() - 3 * 60_000).toISOString();
+  const { data: claimed } = await supabase
+    .from('instagram_sale_bags')
+    .update({ sending_at: now.toISOString(), send_after: null })
+    .eq('id', bag.id)
+    .or(`sending_at.is.null,sending_at.lt.${staleLock}`)
+    .select('id');
+  if (!claimed || claimed.length === 0) return 'busy';
+
+  const isLive = bag.source === 'live';
+  // Live: sem vencimento de reserva. Post: reserva de N minutos (se a loja usa reserva).
+  const reservedUntil = isLive || info.settings.reservation_enabled === false
+    ? null
+    : new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString();
+  const prev = { status: bag.status, last_sent_signature: bag.last_sent_signature ?? null };
+
+  const { phone, name } = await resolvePhone(supabase, bag);
   const checkoutUrl = `https://app.cartzy.com.br/t/${info.slug}/checkout`;
   const message = prefix + renderPaymentLinkMessage({
     name,
     items,
     total,
     checkoutUrl,
-    reservationMinutes: info.settings.reservation_enabled === false ? 0 : info.settings.reservation_minutes,
+    reservationMinutes: reservedUntil ? info.settings.reservation_minutes : 0,
     template: info.settings.msg_payment_link,
   });
 
-  if (!phone) {
-    // Só tem Instagram: o mesmo link vai pelo Direct.
-    const dm = await sendLinkByDirect(supabase, bag, message, checkoutUrl);
-    if (!dm.success) {
-      await supabase
-        .from('instagram_sale_bags')
-        .update({ status: 'pending_phone', last_error: `Direct: ${(dm.error || 'falhou').slice(0, 200)}`, updated_at: now.toISOString() })
-        .eq('id', bag.id);
-      return 'pending_phone';
-    }
-    await supabase
-      .from('instagram_sale_bags')
-      .update({
-        status: 'link_sent',
-        link_sent_at: now.toISOString(),
-        reserved_until: info.settings.reservation_enabled === false ? null : new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
-        total_amount: total,
-        last_error: null,
-        updated_at: now.toISOString(),
-      })
-      .eq('id', bag.id);
-    return 'link_sent';
-  }
-
-  const res = await fetch(`${SUPABASE_URL}/functions/v1/zapi-send-message`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}` },
-    body: JSON.stringify({ tenant_id: bag.tenant_id, phone, message }),
-  });
-  const bodyText = await res.text().catch(() => '');
-
-  if (!res.ok) {
-    await supabase
-      .from('instagram_sale_bags')
-      .update({ customer_phone: phone, last_error: `WhatsApp ${res.status}: ${bodyText.slice(0, 200)}`, send_after: new Date(now.getTime() + 5 * 60_000).toISOString(), updated_at: now.toISOString() })
-      .eq('id', bag.id);
-    return bag.status;
-  }
-
+  // Grava o envio ANTES de mandar: se a função cair no meio, o link não sai duas vezes.
   await supabase
     .from('instagram_sale_bags')
     .update({
       status: 'link_sent',
       customer_phone: phone,
       link_sent_at: now.toISOString(),
-      reserved_until: info.settings.reservation_enabled === false ? null : new Date(now.getTime() + info.settings.reservation_minutes * 60_000).toISOString(),
+      reserved_until: reservedUntil,
       total_amount: total,
+      last_sent_signature: signature,
       last_error: null,
       updated_at: now.toISOString(),
     })
     .eq('id', bag.id);
+
+  const unlock = (patch: Record<string, unknown> = {}) =>
+    supabase.from('instagram_sale_bags').update({ sending_at: null, ...patch }).eq('id', bag.id);
+
+  if (!phone) {
+    // Só tem Instagram: o mesmo link vai pelo Direct (resposta rápida da Meta: sucesso ou erro claro).
+    const dm = await sendLinkByDirect(supabase, bag, message, checkoutUrl);
+    if (!dm.success) {
+      await unlock({
+        status: 'pending_phone', last_sent_signature: prev.last_sent_signature, link_sent_at: bag.link_sent_at ?? null,
+        last_error: `Direct: ${(dm.error || 'falhou').slice(0, 200)}`, updated_at: new Date().toISOString(),
+      });
+      return 'pending_phone';
+    }
+    await unlock();
+    return 'link_sent';
+  }
+
+  let res: { ok: boolean; status: number; body: string } | null = null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), WHATSAPP_TIMEOUT_MS);
+  try {
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/zapi-send-message`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}` },
+      // typing:false — link de pagamento sai sem "digitando" (a simulação passava de 150 s e gerava reenvio).
+      body: JSON.stringify({ tenant_id: bag.tenant_id, phone, message, typing: false }),
+      signal: ctrl.signal,
+    });
+    res = { ok: r.ok, status: r.status, body: await r.text().catch(() => '') };
+  } catch (_) {
+    res = null; // tempo esgotado / conexão caiu
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const outcome = classifyWhatsAppResult(res);
+  if (outcome === 'failed') {
+    // Falha clara do WhatsApp (sem conexão, número inválido...): volta como estava e tenta de novo em 5 min.
+    await unlock({
+      status: prev.status, last_sent_signature: prev.last_sent_signature, link_sent_at: bag.link_sent_at ?? null,
+      last_error: `WhatsApp ${res?.status}: ${(res?.body || '').slice(0, 200)}`,
+      send_after: new Date(Date.now() + 5 * 60_000).toISOString(), updated_at: new Date().toISOString(),
+    });
+    return prev.status;
+  }
+  await unlock(outcome === 'unknown'
+    ? { last_error: `WhatsApp sem resposta (${res ? `HTTP ${res.status}` : 'tempo esgotado'}): considerado enviado, sem nova tentativa` }
+    : {});
   return 'link_sent';
 }
 
-/** Reserva vencida sem pagamento: devolve o estoque e cancela o pedido. */
-async function expireBag(supabase: any, bag: any) {
-  const now = new Date().toISOString();
-  if (bag.order_id) {
-    const { data: order } = await supabase.from('orders').select('is_paid, is_cancelled').eq('id', bag.order_id).maybeSingle();
-    if (order?.is_paid) {
-      await supabase.from('instagram_sale_bags').update({ status: 'paid', updated_at: now }).eq('id', bag.id);
-      return;
-    }
+/**
+ * Reserva vencida sem pagamento (só post; live não vence): tira os itens do carrinho e devolve o estoque
+ * na MESMA transação (RPC expire_sale_bag). Nunca devolve estoque com o item ainda no pedido.
+ */
+async function expireBag(supabase: any, bag: any): Promise<boolean> {
+  const { data: released, error } = await supabase.rpc('expire_sale_bag', { p_bag_id: bag.id });
+  if (error) {
+    console.error('[instagram-sales-processor] expire_sale_bag:', error.message);
+    return false;
   }
-  // Trava: só quem muda link_sent → expired devolve o estoque (evita devolver duas vezes).
-  const { data: claimed } = await supabase
-    .from('instagram_sale_bags')
-    .update({ status: 'expired', updated_at: now })
-    .eq('id', bag.id)
-    .eq('status', 'link_sent')
-    .select('id');
-  if (!claimed || claimed.length === 0) return;
-
-  const { data: items } = await supabase.from('cart_items').select('product_id, qty').eq('cart_id', bag.cart_id);
-  for (const it of items || []) {
-    if (!it.product_id) continue;
-    await supabase.rpc('release_product_stock', { p_product_id: it.product_id, p_qty: it.qty });
+  const list: Array<{ product_id: number; qty: number }> = Array.isArray(released) ? released : [];
+  for (const it of list) {
     // Próximas da fila ficam "available" para a loja chamar (aparece no painel).
     const { data: next } = await supabase
       .from('instagram_waitlist')
@@ -244,18 +281,13 @@ async function expireBag(supabase: any, bag: any) {
       await supabase.from('instagram_waitlist').update({ status: 'available' }).in('id', next.map((n: any) => n.id));
     }
   }
-  if (bag.order_id) {
-    await supabase.from('orders').update({ is_cancelled: true }).eq('id', bag.order_id).eq('is_paid', false);
-  }
-  if (bag.cart_id) {
-    await supabase.from('carts').update({ status: 'CLOSED' }).eq('id', bag.cart_id).eq('status', 'OPEN');
-  }
+  return list.length > 0;
 }
 
 async function tick(supabase: any) {
   const cache = new Map<string, any>();
   const nowIso = new Date().toISOString();
-  const out = { sent: 0, pending_phone: 0, expired: 0, paid: 0 };
+  const out = { sent: 0, pending_phone: 0, expired: 0, paid: 0, unchanged: 0 };
 
   // 1) Posts com prazo vencido + sacolas aguardando telefone (tenta de novo)
   const { data: due } = await supabase
@@ -269,6 +301,7 @@ async function tick(supabase: any) {
   for (const bag of due || []) {
     const st = await sendBagLink(supabase, cache, bag);
     if (st === 'link_sent') out.sent++;
+    if (st === 'unchanged') out.unchanged++;
     if (st === 'pending_phone') {
       out.pending_phone++;
       // tenta de novo em 10 min (cliente pode se cadastrar depois do pedido de WhatsApp)
@@ -297,8 +330,7 @@ async function tick(supabase: any) {
     if (bag.reserved_until && bag.reserved_until <= nowIso) {
       const info = await tenantInfo(supabase, cache, bag.tenant_id);
       if (!info.enabled || info.settings.reservation_enabled === false) continue;
-      await expireBag(supabase, bag);
-      out.expired++;
+      if (await expireBag(supabase, bag)) out.expired++;
     }
   }
   return out;
@@ -344,10 +376,11 @@ Deno.serve(async (req) => {
         .eq('tenant_id', tenantId)
         .eq('live_session_id', sessionId)
         .in('status', ['open', 'pending_phone']);
-      const result = { sent: 0, pending_phone: 0, failed: 0 };
+      const result = { sent: 0, pending_phone: 0, failed: 0, unchanged: 0 };
       for (const bag of bags || []) {
         const st = await sendBagLink(supabase, cache, bag);
         if (st === 'link_sent') result.sent++;
+        else if (st === 'unchanged' || st === 'busy') result.unchanged++;
         else if (st === 'pending_phone') {
           result.pending_phone++;
           await supabase.from('instagram_sale_bags').update({ send_after: new Date(Date.now() + 10 * 60_000).toISOString() }).eq('id', bag.id);
@@ -366,10 +399,11 @@ Deno.serve(async (req) => {
         .eq('tenant_id', tenantId)
         .eq('media_id', mediaId)
         .in('status', ['open', 'pending_phone']);
-      const result = { sent: 0, pending_phone: 0, failed: 0 };
+      const result = { sent: 0, pending_phone: 0, failed: 0, unchanged: 0 };
       for (const bag of bags || []) {
         const st = await sendBagLink(supabase, cache, bag);
         if (st === 'link_sent') result.sent++;
+        else if (st === 'unchanged' || st === 'busy') result.unchanged++;
         else if (st === 'pending_phone') result.pending_phone++;
         else result.failed++;
       }
@@ -400,7 +434,8 @@ Deno.serve(async (req) => {
           result.paid++;
           continue;
         }
-        const st = await sendBagLink(supabase, cache, bag, prefix);
+        // Cobrança manual do administrador: manda mesmo sem produto novo.
+        const st = await sendBagLink(supabase, cache, bag, { prefix, force: true });
         if (st === 'link_sent') result.sent++;
         else if (st === 'pending_phone') result.pending_phone++;
         else result.failed++;
@@ -493,7 +528,8 @@ Deno.serve(async (req) => {
         .maybeSingle();
       if (!bag) return json({ error: 'Sacola não encontrada' }, 404);
       if (!['open', 'pending_phone', 'link_sent'].includes(bag.status)) return json({ error: `Sacola ${bag.status}` }, 409);
-      const st = await sendBagLink(supabase, cache, bag);
+      // Envio manual de uma sacola pelo administrador: manda mesmo sem produto novo.
+      const st = await sendBagLink(supabase, cache, bag, { force: true });
       return json({ ok: st === 'link_sent', status: st });
     }
 
