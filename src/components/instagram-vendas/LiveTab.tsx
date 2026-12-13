@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Radio, Send, ShoppingBag, MessageSquareText, Loader2, Download } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Radio, Send, ShoppingBag, MessageSquareText, Loader2, Download, Search, X } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import type { IgData } from './useInstagramVendas';
@@ -10,11 +11,13 @@ import { OrderKpis } from './OrderKpis';
 import { TopClients, TopCommented, ProductsTable } from './LiveSummary';
 import { LaunchPauseSwitch } from './LaunchPauseSwitch';
 import { exportLiveComments } from './exportLiveComments';
+import { filterComments } from './filterComments';
 
 export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) {
   const { lives, comments, productsByCode, bags } = data;
   const [sending, setSending] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [search, setSearch] = useState('');
 
   // A aba Live mostra só a live atual: a que está no ar ou, fora do ar, a última.
   // Quando começa uma live nova, a anterior sai daqui e fica guardada em Relatórios.
@@ -23,6 +26,7 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
   const live = lives.find((l) => l.media_id === selected) || null;
   const liveComments = useMemo(() => comments.filter((c) => c.is_live && (c.media_id || 'sem-id') === selected), [comments, selected]);
   const s = useMemo(() => summarize(liveComments, productsByCode), [liveComments, productsByCode]);
+  const shownComments = useMemo(() => filterComments(liveComments, search), [liveComments, search]);
   const liveBags = bags.filter((b) => b.media_id === selected);
   const openBags = liveBags.filter((b) => ['open', 'pending_phone'].includes(b.status));
 
@@ -111,8 +115,21 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
 
         <Card className="xl:sticky xl:top-4 h-fit">
           <CardHeader className="pb-2"><CardTitle className="text-base flex items-center gap-2"><MessageSquareText className="h-4 w-4 text-blue-600" /> Comentários {live?.isNow && <span className="ml-auto flex items-center gap-1 text-xs font-normal text-red-600"><span className="h-2 w-2 rounded-full bg-red-600 animate-pulse" /> tempo real</span>}</CardTitle></CardHeader>
+          <div className="px-6 pb-2">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por @ da cliente, código ou texto" className="h-9 pl-8 pr-8 text-sm" />
+              {search && (
+                <button type="button" aria-label="Limpar busca" onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            {search.trim() && <p className="mt-1 text-xs text-muted-foreground">{shownComments.length} comentário(s) encontrado(s)</p>}
+          </div>
           <CardContent className="max-h-[640px] overflow-auto space-y-1.5 pr-2">
-            {liveComments.slice(0, 150).map((c) => {
+            {search.trim() && !shownComments.length && <p className="py-6 text-center text-sm text-muted-foreground">Nenhum comentário encontrado.</p>}
+            {(search.trim() ? shownComments : shownComments.slice(0, 150)).map((c) => {
               const sold = isSold(c);
               return (
                 <div key={c.id} className={`rounded-lg px-2.5 py-1.5 text-sm ${sold ? 'bg-green-50 dark:bg-green-950/40' : c.product_code ? 'bg-amber-50 dark:bg-amber-950/30' : ''}`}>
@@ -123,7 +140,7 @@ export function LiveTab({ data, tenantId }: { data: IgData; tenantId: string }) 
                   <div className="text-muted-foreground break-words">{c.comment_text}</div>
                   {c.product_code && (
                     <div className={`text-[11px] font-medium mt-0.5 ${sold ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}`}>
-                      {c.product_code} · {COMMENT_STATUS[String(c.comment_status)] || c.comment_status}
+                      {c.product_code} · {COMMENT_STATUS[String(c.comment_status)] || c.comment_status}{c.order_id ? ` · Pedido #${c.order_id}` : ''}
                     </div>
                   )}
                 </div>
