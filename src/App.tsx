@@ -222,7 +222,7 @@ const AppContent = () => {
           <RequireTenantAuth><FeatureGate feature="live_tiktok"><Live key="tiktok" platform="tiktok" /></FeatureGate></RequireTenantAuth>
         } />
         <Route path="/instagram" element={
-          <RequireTenantAuth><FeatureGate feature="instagram_vendas"><InstagramVendas /></FeatureGate></RequireTenantAuth>
+          <RequireTenantAuth><InstagramVendas /></RequireTenantAuth>
         } />
         <Route path="/tiktok-automacao" element={
           <RequireTenantAuth><FeatureGate feature="tiktok_automacao"><TikTokAutomacao /></FeatureGate></RequireTenantAuth>

@@ -28,7 +28,7 @@ import {
   Activity,
   Bell,
   PlayCircle,
-  Link as LinkIcon, Store,
+  Link as LinkIcon, Store, Lock,
   BadgePercent, Music2 } from 'lucide-react';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
@@ -38,7 +38,7 @@ import { supabase } from '@/integrations/supabase/client';
 import cartzyLogo from '@/assets/cartzy-logo.png';
 import { isMenuEnabled, type MenuKey } from '@/lib/menu-items';
 
-type NavItem = { path: string; label: string; icon?: any; external?: string };
+type NavItem = { path: string; label: string; icon?: any; external?: string; locked?: boolean };
 type NavEntry =
   | { type: 'item'; item: NavItem }
   | { type: 'collapsible'; key: string; label: string; icon: any; items: NavItem[] };
@@ -65,7 +65,8 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const liveItems: NavItem[] = [
     ...(on('loja_live') ? [{ path: '/loja-da-live', label: 'Loja da Live', icon: Store }] : []),
     ...(on('live_instagram') ? [{ path: '/live', label: 'Lançar pedidos Instagram', icon: Radio }] : []),
-    ...(on('instagram_vendas') ? [{ path: '/instagram', label: 'Vendas pelo Instagram', icon: Instagram }] : []),
+    // Aparece para todas as lojas; onde não está habilitado fica com cadeado e a página só avisa.
+    { path: '/instagram', label: 'Vendas pelo Instagram', icon: Instagram, locked: !on('instagram_vendas') },
     ...(on('live_tiktok') ? [{ path: '/live-tiktok', label: 'Lançar pedidos TikTok', icon: Music2 }] : []),
     ...(on('tiktok_automacao') ? [{ path: '/tiktok-automacao', label: 'Automação TikTok', icon: Music2 }] : []),
     ...(on('live_sorteios') ? [{ path: '/live-sorteios', label: 'Sorteios', icon: Trophy }] : []),
@@ -189,6 +190,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       >
         {Icon && <Icon className="w-[18px] h-[18px] shrink-0" />}
         <span className="truncate">{item.label}</span>
+        {item.locked && <Lock className="ml-auto w-3.5 h-3.5 shrink-0 opacity-70" aria-label="Não habilitado" />}
       </NavLink>
     );
   };

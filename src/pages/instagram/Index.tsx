@@ -25,7 +25,7 @@ export default function InstagramVendas() {
   if (!enabled || !tenantId) {
     return (
       <div className="p-6 max-w-2xl mx-auto">
-        <Card><CardContent className="pt-6 text-muted-foreground">Vendas pelo Instagram ainda não está liberado para esta empresa.</CardContent></Card>
+        <Card><CardContent className="pt-6 text-muted-foreground">Vendas pelo Instagram ainda não está habilitado para a sua loja. Fale com o suporte da Cartzy para ativar.</CardContent></Card>
       </div>
     );
   }
