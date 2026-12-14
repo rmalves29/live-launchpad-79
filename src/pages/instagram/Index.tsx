@@ -11,6 +11,7 @@ import { ReportsTab } from '@/components/instagram-vendas/ReportsTab';
 import { BagsTab, PostsTab, SettingsTab } from '@/components/instagram-vendas/OtherTabs';
 import { OrdersTab } from '@/components/instagram-vendas/OrdersTab';
 import { ChargePending } from '@/components/instagram-vendas/ChargePending';
+import { DirectQueue } from '@/components/instagram-vendas/DirectQueue';
 
 // Vendas pelo Instagram: comentário com código (post ou live) → sacola da cliente → link de pagamento pelo WhatsApp.
 // A live é detectada sozinha pelos comentários; não existe "começar live".
@@ -85,7 +86,7 @@ export default function InstagramVendas() {
           </TabsList>
           <TabsContent value="live"><LiveTab data={data} tenantId={tenantId} /></TabsContent>
           <TabsContent value="posts"><PostsTab data={data} tenantId={tenantId} /></TabsContent>
-          <TabsContent value="bags"><div className="space-y-4"><ChargePending data={data} tenantId={tenantId} /><OrdersTab tenantId={tenantId} /><BagsTab data={data} tenantId={tenantId} /></div></TabsContent>
+          <TabsContent value="bags"><div className="space-y-4"><ChargePending data={data} tenantId={tenantId} /><DirectQueue data={data} tenantId={tenantId} /><OrdersTab tenantId={tenantId} /><BagsTab data={data} tenantId={tenantId} /></div></TabsContent>
           <TabsContent value="reports"><ReportsTab data={data} tenantId={tenantId} /></TabsContent>
           <TabsContent value="settings"><SettingsTab data={data} tenantId={tenantId} /></TabsContent>
         </Tabs>

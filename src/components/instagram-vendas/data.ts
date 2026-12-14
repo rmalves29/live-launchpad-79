@@ -4,7 +4,7 @@
 export type LiveMode = 'on_screen' | 'all_codes';
 export interface Settings { tenant_id: string; live_mode: LiveMode; reservation_minutes: number; post_send_delay_minutes: number; ignored_usernames: string[]; reservation_enabled?: boolean; msg_payment_link?: string | null; msg_ask_phone?: string | null }
 export interface SalePost { id: string; media_id: string; title: string | null; permalink: string | null; accepted_codes: string[] | null; ends_at: string | null; is_active: boolean; created_at: string }
-export interface Bag { id: string; username: string | null; customer_phone: string | null; source: string; status: string; items_count: number; total_amount: number; last_comment_at: string; send_after: string | null; link_sent_at: string | null; reserved_until: string | null; last_error: string | null; media_id: string | null; order_id: number | null }
+export interface Bag { id: string; username: string | null; customer_phone: string | null; source: string; status: string; items_count: number; total_amount: number; last_comment_at: string; send_after: string | null; link_sent_at: string | null; reserved_until: string | null; last_error: string | null; media_id: string | null; order_id: number | null; last_dm_at?: string | null }
 export interface Product { id: number; code: string; name: string; stock: number; price: number; image_url: string | null }
 export interface CommentRow { id: string; username: string | null; comment_text: string; product_code: string | null; comment_status: string | null; matched_qty: number | null; created_at: string; is_live: boolean | null; media_id: string | null; order_id: number | null }
 

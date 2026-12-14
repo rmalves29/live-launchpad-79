@@ -213,6 +213,22 @@ Deno.serve(async (req) => {
         return null;
       });
 
+      // Cliente mandou Direct → abre a janela de 24h da Meta: anota na sacola e, se o link ainda
+      // não tinha saído, coloca na fila para sair agora (o processador roda a cada minuto).
+      if (salesCtx && Array.isArray(entry.messaging)) {
+        for (const ev of entry.messaging) {
+          const senderId = ev.sender?.id;
+          if (!ev.message || ev.message.is_echo || !senderId) continue;
+          if (senderId === integration.instagram_account_id || senderId === integration.page_id || senderId === entry.id) continue;
+          const nowIso = new Date().toISOString();
+          const { error } = await supabase.from('instagram_sale_bags').update({ last_dm_at: nowIso })
+            .eq('tenant_id', tenantId).eq('instagram_user_id', senderId).in('status', ['open', 'pending_phone', 'link_sent']);
+          if (error) console.warn(`[${timestamp}] [instagram-webhook] last_dm_at: ${error.message}`);
+          await supabase.from('instagram_sale_bags').update({ send_after: nowIso })
+            .eq('tenant_id', tenantId).eq('instagram_user_id', senderId).eq('status', 'pending_phone');
+        }
+      }
+
       // Resposta de story com código → vira um "comentário" do story e segue o mesmo fluxo de venda.
       // Só para empresas com Vendas pelo Instagram; o resto do Direct continua ignorado aqui.
       if (salesCtx && Array.isArray(entry.messaging)) {

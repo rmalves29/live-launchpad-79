@@ -519,6 +519,39 @@ Deno.serve(async (req) => {
       return json({ ok: true, username: integ?.instagram_username || null, items, next });
     }
 
+    if (action === 'message' || action === 'mark_sent') {
+      // Cobrança manual pelo Direct: devolve o texto para copiar, ou registra que a loja já mandou.
+      const { data: bag } = await supabase
+        .from('instagram_sale_bags')
+        .select('*')
+        .eq('id', String(body?.bag_id || ''))
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      if (!bag) return json({ error: 'Sacola não encontrada' }, 404);
+      if (!['open', 'pending_phone', 'link_sent'].includes(bag.status)) return json({ error: `Sacola ${bag.status}` }, 409);
+      const { data: items } = await supabase.from('cart_items').select('product_id, qty, product_name, unit_price').eq('cart_id', bag.cart_id);
+      if (!items?.length) return json({ error: 'Sacola vazia' }, 409);
+      const total = items.reduce((s: number, i: any) => s + Number(i.unit_price) * Number(i.qty), 0);
+      if (action === 'mark_sent') {
+        const now = new Date().toISOString();
+        const { error } = await supabase.from('instagram_sale_bags')
+          .update({ status: 'link_sent', send_after: null, link_sent_at: now, total_amount: total, last_sent_signature: bagSignature(items), last_error: null, updated_at: now })
+          .eq('id', bag.id);
+        if (error) return json({ error: 'Não consegui registrar' }, 500);
+        return json({ ok: true });
+      }
+      const { name } = await resolvePhone(supabase, bag);
+      const message = renderPaymentLinkMessage({
+        name,
+        items,
+        total,
+        checkoutUrl: `https://app.cartzy.com.br/t/${info.slug}/checkout`,
+        reservationMinutes: 0,
+        template: info.settings.msg_payment_link,
+      });
+      return json({ ok: true, message });
+    }
+
     if (action === 'send_now') {
       const { data: bag } = await supabase
         .from('instagram_sale_bags')
