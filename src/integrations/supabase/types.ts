@@ -571,30 +571,38 @@ export type Database = {
           asaas_payment_link_id: string | null
           asaas_subscription_id: string | null
           attribution: NonNullable<Json>
+          aviso_rafael_em: string | null
           card_brand: string | null
           card_last4: string | null
           checkout_url: string | null
           created_at: string
+          cupom: string | null
           documento: string
           documento_tipo: string
           email: string
+          empresa_email: string | null
           event_id: string | null
           expires_at: string
           falha_motivo: string | null
           id: string
           implantacao_valor: number
+          instagram: string | null
           ip_hash: string | null
           link_senha_enviado_em: string | null
+          logo_url: string | null
           loja_nome: string
           nome: string
           pagarme_card_id: string | null
+          pagarme_charge_id: string | null
           pagarme_code: string | null
           pagarme_customer_code: string | null
           pagarme_customer_id: string | null
           pagarme_order_id: string | null
           pagarme_payment_link_id: string | null
+          pagarme_status: string | null
           pagarme_subscription_id: string | null
           paid_at: string | null
+          plano: string | null
           plano_preco: number
           provisioned_at: string | null
           status: string
@@ -604,6 +612,9 @@ export type Database = {
           updated_at: string
           user_agent: string | null
           user_id: string | null
+          valor_primeira: number | null
+          whats_cliente_em: string | null
+          whats_cliente_erro: string | null
           whatsapp: string
         }
         ComputedFields: never
@@ -614,30 +625,38 @@ export type Database = {
           asaas_payment_link_id?: string | null
           asaas_subscription_id?: string | null
           attribution?: NonNullable<Json>
+          aviso_rafael_em?: string | null
           card_brand?: string | null
           card_last4?: string | null
           checkout_url?: string | null
           created_at?: string
+          cupom?: string | null
           documento: string
           documento_tipo: string
           email: string
+          empresa_email?: string | null
           event_id?: string | null
           expires_at?: string
           falha_motivo?: string | null
           id?: string
           implantacao_valor?: number
+          instagram?: string | null
           ip_hash?: string | null
           link_senha_enviado_em?: string | null
+          logo_url?: string | null
           loja_nome: string
           nome: string
           pagarme_card_id?: string | null
+          pagarme_charge_id?: string | null
           pagarme_code?: string | null
           pagarme_customer_code?: string | null
           pagarme_customer_id?: string | null
           pagarme_order_id?: string | null
           pagarme_payment_link_id?: string | null
+          pagarme_status?: string | null
           pagarme_subscription_id?: string | null
           paid_at?: string | null
+          plano?: string | null
           plano_preco?: number
           provisioned_at?: string | null
           status?: string
@@ -647,6 +666,9 @@ export type Database = {
           updated_at?: string
           user_agent?: string | null
           user_id?: string | null
+          valor_primeira?: number | null
+          whats_cliente_em?: string | null
+          whats_cliente_erro?: string | null
           whatsapp: string
         }
         Update: {
@@ -656,30 +678,38 @@ export type Database = {
           asaas_payment_link_id?: string | null
           asaas_subscription_id?: string | null
           attribution?: NonNullable<Json>
+          aviso_rafael_em?: string | null
           card_brand?: string | null
           card_last4?: string | null
           checkout_url?: string | null
           created_at?: string
+          cupom?: string | null
           documento?: string
           documento_tipo?: string
           email?: string
+          empresa_email?: string | null
           event_id?: string | null
           expires_at?: string
           falha_motivo?: string | null
           id?: string
           implantacao_valor?: number
+          instagram?: string | null
           ip_hash?: string | null
           link_senha_enviado_em?: string | null
+          logo_url?: string | null
           loja_nome?: string
           nome?: string
           pagarme_card_id?: string | null
+          pagarme_charge_id?: string | null
           pagarme_code?: string | null
           pagarme_customer_code?: string | null
           pagarme_customer_id?: string | null
           pagarme_order_id?: string | null
           pagarme_payment_link_id?: string | null
+          pagarme_status?: string | null
           pagarme_subscription_id?: string | null
           paid_at?: string | null
+          plano?: string | null
           plano_preco?: number
           provisioned_at?: string | null
           status?: string
@@ -689,6 +719,9 @@ export type Database = {
           updated_at?: string
           user_agent?: string | null
           user_id?: string | null
+          valor_primeira?: number | null
+          whats_cliente_em?: string | null
+          whats_cliente_erro?: string | null
           whatsapp?: string
         }
         Relationships: [
@@ -2919,13 +2952,16 @@ export type Database = {
           instagram_user_id: string
           items_count: number
           last_comment_at: string
+          last_dm_at: string | null
           last_error: string | null
+          last_sent_signature: string | null
           link_sent_at: string | null
           live_session_id: string | null
           media_id: string | null
           order_id: number | null
           reserved_until: string | null
           send_after: string | null
+          sending_at: string | null
           source: string
           status: string
           tenant_id: string
@@ -2942,13 +2978,16 @@ export type Database = {
           instagram_user_id: string
           items_count?: number
           last_comment_at?: string
+          last_dm_at?: string | null
           last_error?: string | null
+          last_sent_signature?: string | null
           link_sent_at?: string | null
           live_session_id?: string | null
           media_id?: string | null
           order_id?: number | null
           reserved_until?: string | null
           send_after?: string | null
+          sending_at?: string | null
           source: string
           status?: string
           tenant_id: string
@@ -2964,13 +3003,16 @@ export type Database = {
           instagram_user_id?: string
           items_count?: number
           last_comment_at?: string
+          last_dm_at?: string | null
           last_error?: string | null
+          last_sent_signature?: string | null
           link_sent_at?: string | null
           live_session_id?: string | null
           media_id?: string | null
           order_id?: number | null
           reserved_until?: string | null
           send_after?: string | null
+          sending_at?: string | null
           source?: string
           status?: string
           tenant_id?: string
@@ -3517,6 +3559,8 @@ export type Database = {
           instagram_account_id: string | null
           instagram_username: string | null
           is_active: boolean
+          orders_paused: boolean
+          orders_paused_at: string | null
           page_access_token: string | null
           page_id: string | null
           profile_picture_url: string | null
@@ -3541,6 +3585,8 @@ export type Database = {
           instagram_account_id?: string | null
           instagram_username?: string | null
           is_active?: boolean
+          orders_paused?: boolean
+          orders_paused_at?: string | null
           page_access_token?: string | null
           page_id?: string | null
           profile_picture_url?: string | null
@@ -3564,6 +3610,8 @@ export type Database = {
           instagram_account_id?: string | null
           instagram_username?: string | null
           is_active?: boolean
+          orders_paused?: boolean
+          orders_paused_at?: string | null
           page_access_token?: string | null
           page_id?: string | null
           profile_picture_url?: string | null
@@ -7289,6 +7337,132 @@ export type Database = {
           },
         ]
       }
+      site_cupons: {
+        Row: {
+          ativo: boolean
+          ciclos: number
+          codigo: string
+          criado_em: string
+          percentual: number
+        }
+        ComputedFields: never
+        Insert: {
+          ativo?: boolean
+          ciclos?: number
+          codigo: string
+          criado_em?: string
+          percentual: number
+        }
+        Update: {
+          ativo?: boolean
+          ciclos?: number
+          codigo?: string
+          criado_em?: string
+          percentual?: number
+        }
+        Relationships: []
+      }
+      site_leads: {
+        Row: {
+          consentimento_em: string
+          created_at: string
+          email: string
+          id: string
+          ip_hash: string | null
+          ja_cliente: boolean
+          landing_path: string | null
+          nome: string
+          oferta: string
+          referrer: string | null
+          status: string
+          telefone: string
+          user_agent: string | null
+          utm_campaign: string | null
+          utm_content: string | null
+          utm_medium: string | null
+          utm_source: string | null
+          utm_term: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          consentimento_em?: string
+          created_at?: string
+          email: string
+          id?: string
+          ip_hash?: string | null
+          ja_cliente?: boolean
+          landing_path?: string | null
+          nome: string
+          oferta?: string
+          referrer?: string | null
+          status?: string
+          telefone: string
+          user_agent?: string | null
+          utm_campaign?: string | null
+          utm_content?: string | null
+          utm_medium?: string | null
+          utm_source?: string | null
+          utm_term?: string | null
+        }
+        Update: {
+          consentimento_em?: string
+          created_at?: string
+          email?: string
+          id?: string
+          ip_hash?: string | null
+          ja_cliente?: boolean
+          landing_path?: string | null
+          nome?: string
+          oferta?: string
+          referrer?: string | null
+          status?: string
+          telefone?: string
+          user_agent?: string | null
+          utm_campaign?: string | null
+          utm_content?: string | null
+          utm_medium?: string | null
+          utm_source?: string | null
+          utm_term?: string | null
+        }
+        Relationships: []
+      }
+      site_planos: {
+        Row: {
+          access_scope: string
+          atualizado_em: string
+          enable_live: boolean
+          enable_loja_live: boolean
+          enable_sendflow: boolean
+          menu_flags: NonNullable<Json>
+          nome: string
+          plano: string
+          preco: number
+        }
+        ComputedFields: never
+        Insert: {
+          access_scope?: string
+          atualizado_em?: string
+          enable_live: boolean
+          enable_loja_live: boolean
+          enable_sendflow: boolean
+          menu_flags?: NonNullable<Json>
+          nome: string
+          plano: string
+          preco: number
+        }
+        Update: {
+          access_scope?: string
+          atualizado_em?: string
+          enable_live?: boolean
+          enable_loja_live?: boolean
+          enable_sendflow?: boolean
+          menu_flags?: NonNullable<Json>
+          nome?: string
+          plano?: string
+          preco?: number
+        }
+        Relationships: []
+      }
       storage_file_references: {
         Row: {
           bucket_id: string
@@ -8979,8 +9153,23 @@ export type Database = {
         Args: { p_erp: string; p_tenant: string }
         Returns: number
       }
+      expire_sale_bag: { Args: { p_bag_id: string }; Returns: Json }
       fe_attribute_join: { Args: { event_id: string }; Returns: undefined }
       fe_auto_message_inc: { Args: { p_id: string }; Returns: undefined }
+      find_live_order: {
+        Args: {
+          p_event_date: string
+          p_handles: string[]
+          p_phone: string
+          p_tenant_id: string
+        }
+        Returns: {
+          cart_id: number
+          customer_phone: string
+          order_id: number
+          source: string
+        }[]
+      }
       first_paid_order_by_phone: {
         Args: { p_phones: string[]; p_tenant_id: string }
         Returns: {
@@ -9234,6 +9423,10 @@ export type Database = {
       }
       internal_key_check: {
         Args: { p_key: string; p_name: string }
+        Returns: boolean
+      }
+      is_customer_blocked: {
+        Args: { p_instagram: string; p_phone: string; p_tenant_id: string }
         Returns: boolean
       }
       is_product_recently_sent: {
