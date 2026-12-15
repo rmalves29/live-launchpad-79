@@ -18,6 +18,7 @@ import { normalizeForSending, normalizeForStorage } from '@/lib/phone-utils';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { cn } from '@/lib/utils';
+import { tiposDoEvento, montarDestinatarios, revalidarDestinatarios, type EstadoPedido } from '@/lib/cobranca-destinatarios';
 import BulkSendHistory from '@/components/whatsapp/BulkSendHistory';
 import ZapiDisconnectedModal from '@/components/whatsapp/ZapiDisconnectedModal';
 
@@ -396,8 +397,11 @@ export default function Cobranca() {
       const buildQuery = () => {
         let q = supabaseTenant
           .from('orders')
-          .select('id, cart_id, payment_link, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, created_at')
-          .order('created_at', { ascending: false });
+          .select('id, cart_id, payment_link, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, is_cancelled, created_at')
+          // Pedido cancelado nunca entra na cobrança
+          .or('is_cancelled.is.null,is_cancelled.eq.false')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false });
 
         if (fromStr) {
           if (filters.orderDate!.to) {
@@ -411,8 +415,9 @@ export default function Cobranca() {
         if (filters.isPaid === 'paid') q = q.eq('is_paid', true);
         else if (filters.isPaid === 'unpaid') q = q.eq('is_paid', false);
 
-        if (filters.eventType === 'bazar') q = q.in('event_type', ['BAZAR', 'MANUAL']);
-        else if (filters.eventType !== 'all') q = q.eq('event_type', filters.eventType.toUpperCase());
+        // "Live" cobre o lançamento pelo painel (LIVE) e a live comentada do Instagram / Loja da Live (INSTAGRAM_LIVE)
+        const tipos = tiposDoEvento(filters.eventType);
+        if (tipos) q = q.in('event_type', tipos);
 
         return q;
       };
@@ -430,24 +435,19 @@ export default function Cobranca() {
         offset += PAGE;
       }
 
-      // Remover duplicatas por telefone (pegar apenas o mais recente — já ordenado desc)
-      const uniqueCustomers = data?.reduce((acc: Customer[], current: any) => {
-        const exists = acc.find(c => c.customer_phone === current.customer_phone);
-        if (!exists) {
-          acc.push({
-            customer_phone: current.customer_phone,
-            customer_name: current.customer_name,
-            event_type: current.event_type,
-            event_date: current.event_date,
-            total_amount: current.total_amount,
-            is_paid: current.is_paid,
-            order_id: current.id,
-            payment_link: current.payment_link,
-            items: [],
-          });
-        }
-        return acc;
-      }, []) || [];
+      // Uma linha por cliente (pedido mais recente), sem cancelados e sem pedidos que só têm o @ (sem telefone)
+      const { pedidos: unicos, semTelefone } = montarDestinatarios(data as any[], normalizeForStorage);
+      const uniqueCustomers: Customer[] = unicos.map((current: any) => ({
+        customer_phone: current.customer_phone,
+        customer_name: current.customer_name,
+        event_type: current.event_type,
+        event_date: current.event_date,
+        total_amount: current.total_amount,
+        is_paid: current.is_paid,
+        order_id: current.id,
+        payment_link: current.payment_link,
+        items: [],
+      }));
 
       // Buscar itens dos carrinhos correspondentes
       const cartIds = data
@@ -513,7 +513,8 @@ export default function Cobranca() {
 
       toast({
         title: 'Filtro aplicado',
-        description: `${uniqueCustomers.length} cliente(s) encontrado(s)`,
+        description: `${uniqueCustomers.length} cliente(s) encontrado(s)` +
+          (semTelefone > 0 ? ` · ${semTelefone} ficou(aram) de fora por ainda não ter telefone cadastrado (só o @)` : ''),
       });
     } catch (error: any) {
       console.error('Erro ao carregar clientes:', error);
@@ -681,6 +682,48 @@ export default function Cobranca() {
     }
   }, [historyFilterActive, purchaseStats, tenant?.id]);
 
+  // Revalida a lista no momento do disparo: confere no banco o estado atual de cada pedido e tira
+  // quem teve o pedido cancelado e, na lista de pendentes, quem já pagou (inclusive depois da live).
+  // Devolve null quando não deu para conferir ou não sobrou ninguém (o envio não começa).
+  const revalidarLista = async (): Promise<Customer[] | null> => {
+    const ids = Array.from(new Set(customers.map((c) => c.order_id).filter(Boolean))) as number[];
+    if (ids.length === 0) return customers;
+    try {
+      const estado: EstadoPedido[] = [];
+      const CHUNK = 200;
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const { data, error } = await supabaseTenant
+          .from('orders')
+          .select('id, is_paid, is_cancelled')
+          .in('id', ids.slice(i, i + CHUNK));
+        if (error) throw error;
+        estado.push(...((data || []) as any[]));
+      }
+      const { manter, pagos, cancelados } = revalidarDestinatarios(customers, estado, filters.isPaid);
+      const fora = pagos + cancelados;
+      if (fora > 0) {
+        const ficam = new Set(manter.map((c) => c.order_id));
+        const sairam = new Set(customers.filter((c) => c.order_id && !ficam.has(c.order_id)).map((c) => c.order_id));
+        setBaseCustomers((prev) => prev.filter((c) => !sairam.has(c.order_id)));
+        toast({
+          title: 'Lista atualizada antes do envio',
+          description: [
+            pagos > 0 ? `${pagos} já pagou(aram)` : null,
+            cancelados > 0 ? `${cancelados} com pedido cancelado` : null,
+          ].filter(Boolean).join(' · ') + ' — retirado(s) da lista.',
+        });
+      }
+      if (manter.length === 0) {
+        toast({ title: 'Nada a enviar', description: 'Nenhum cliente da lista continua com pedido válido para este envio.', variant: 'destructive' });
+        return null;
+      }
+      return manter;
+    } catch (e: any) {
+      toast({ title: 'Erro', description: 'Não foi possível conferir os pedidos antes do envio. Nada foi enviado.', variant: 'destructive' });
+      return null;
+    }
+  };
+
   // Função para agendar envio
   const scheduleMessage = async () => {
     if (!scheduledDate || !scheduledTime) {
@@ -734,20 +777,23 @@ export default function Cobranca() {
       return;
     }
 
+    const lista = await revalidarLista();
+    if (!lista) return;
+
     try {
       // Criar job agendado na tabela sending_jobs
       const { error } = await supabaseTenant.from('sending_jobs').insert({
         tenant_id: tenant.id,
         job_type: 'mass_message',
         status: 'running',
-        total_items: customers.length,
+        total_items: lista.length,
         processed_items: 0,
         current_index: 0,
         started_at: scheduledDateTime.toISOString(),
         job_data: {
           scheduled_at: scheduledDateTime.toISOString(),
           message_template: messageTemplate,
-          customers: customers.map(c => ({
+          customers: lista.map(c => ({
             phone: c.customer_phone,
             name: c.customer_name || '',
             order_id: c.order_id || null,
@@ -781,7 +827,7 @@ export default function Cobranca() {
 
       toast({
         title: 'Envio agendado!',
-        description: `${customers.length} mensagens serão enviadas em ${format(scheduledDateTime, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}`,
+        description: `${lista.length} mensagens serão enviadas em ${format(scheduledDateTime, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}`,
       });
 
       // Resetar campos de agendamento
@@ -883,10 +929,13 @@ export default function Cobranca() {
     // a edge function. O loop completo roda no servidor, mesmo se
     // o usuário fechar a aba.
     // ============================================================
+    const lista = await revalidarLista();
+    if (!lista) return;
+
     const batchId = (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
 
     setSending(true);
-    setSendProgress({ current: 0, total: customers.length });
+    setSendProgress({ current: 0, total: lista.length });
     pausedRef.current = false;
     cancelledRef.current = false;
     setIsPaused(false);
@@ -923,7 +972,7 @@ export default function Cobranca() {
           tenant_id: tenant.id,
           job_type: 'cobranca',
           status: 'running',
-          total_items: customers.length,
+          total_items: lista.length,
           processed_items: 0,
           current_index: 0,
           started_at: new Date().toISOString(),
@@ -940,7 +989,7 @@ export default function Cobranca() {
             pauseDuration,
             sentCount: 0,
             errorCount: 0,
-            customers: customers.map((c) => ({
+            customers: lista.map((c) => ({
               phone: c.customer_phone,
               name: c.customer_name || '',
               order_id: c.order_id || null,
@@ -973,7 +1022,7 @@ export default function Cobranca() {
 
     toast({
       title: 'Envio iniciado no servidor',
-      description: `Os ${customers.length} envios continuarão mesmo se você fechar a aba.`,
+      description: `Os ${lista.length} envios continuarão mesmo se você fechar a aba.`,
     });
 
     // 4) Polling de progresso (2s) — lê processed_items + status do job
@@ -989,7 +1038,7 @@ export default function Cobranca() {
         const d: any = data;
         setSendProgress({
           current: d.processed_items || 0,
-          total: d.total_items || customers.length,
+          total: d.total_items || lista.length,
         });
 
         if (d.status === 'paused') {

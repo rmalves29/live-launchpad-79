@@ -51,7 +51,7 @@ já existe. As regras que valem para qualquer mudança estão em `AGENTS.md` (se
 | Recebimento | `uazapi-webhook` → `zapi-webhook` |
 | Conexões (QR Code) | `uazapi-instance-manager`, `fluxo-ensure-whatsapp` |
 | API Oficial da Meta | `whatsapp-official-*` |
-| Cobrança por WhatsApp | `cobranca-process` |
+| Cobrança por WhatsApp | `cobranca-process` (envia); quem entra na lista: `src/lib/cobranca-destinatarios.ts` (tela `src/pages/whatsapp/Cobranca.tsx`) — filtro Live = `LIVE` + `INSTAGRAM_LIVE`, sem cancelados, uma linha por telefone, revalida pago/cancelado antes de disparar |
 | Push no navegador | `push-*` |
 | Código compartilhado | `_shared/uazapi-api.ts`, `_shared/anti-block-delay.ts`, `_shared/zapi-phone.ts`, `_shared/consent-v2.ts`, `_shared/live-whatsapp.ts` |
 | Gatilhos no banco | `send_whatsapp_on_item_added`, `item_added_flush_tick` (cron), `process_paid_order`, `send_tracking_whatsapp_on_update` — todos mandam a chave interna `x-cartzy-internal-key` |
