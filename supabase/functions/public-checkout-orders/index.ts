@@ -48,6 +48,7 @@ Deno.serve(async (req) => {
       : "phone";
     const handle = cleanHandle(body?.handle);
     let normalizedPhone = normalizePhone(body?.customer_phone);
+    let registeredHandle = false;
 
     if (!tenant_slug || tenant_slug.length > 100) {
       return jsonResp({ success: false, orders: [], error: "tenant_slug é obrigatório" });
@@ -91,9 +92,6 @@ Deno.serve(async (req) => {
       const phones = Array.from(new Set(
         (matches || []).map((c: any) => normalizePhone(c.phone)).filter((p: string) => p.length >= 8),
       ));
-      if (phones.length === 0) {
-        return jsonResp({ success: true, orders: [], handle_found: false });
-      }
       if (phones.length > 1) {
         return jsonResp({
           success: false,
@@ -101,14 +99,27 @@ Deno.serve(async (req) => {
           error: "Encontramos mais de um cadastro com esse @. Busque pelo telefone.",
         });
       }
-      normalizedPhone = phones[0];
+      registeredHandle = phones.length === 1;
+      normalizedPhone = phones[0] || '';
+    }
+
+    // A live buyer may still be identified by @ while her phone is not registered.
+    // Keep that exact alias alongside the registered phone, including after signup.
+    // Never use an empty phone in a suffix filter: it would select every order.
+    const orderFilters = normalizedPhone
+      ? [`customer_phone.eq.${normalizedPhone}`, `customer_phone.eq.55${normalizedPhone}`,
+        `customer_phone.eq.0${normalizedPhone}`, `customer_phone.like.%${normalizedPhone}`]
+      : [];
+    if (lookupType !== 'phone') {
+      const alias = lookupType === 'tiktok' ? `@tiktok:${handle}` : `@${handle}`;
+      orderFilters.push(`customer_phone.ilike.${escapeLike(alias)}`);
     }
 
     const { data: orders, error: ordersError } = await supabase
       .from("orders")
       .select("id, tenant_id, customer_phone, customer_name, event_type, event_date, total_amount, is_paid, is_cancelled, order_status, payment_method, payment_link, cart_id, coupon_code, coupon_discount, gift_name, created_at, melhor_envio_tracking_code, tracking_posted")
       .eq("tenant_id", tenant.id)
-      .or(`customer_phone.eq.${normalizedPhone},customer_phone.eq.55${normalizedPhone},customer_phone.eq.0${normalizedPhone},customer_phone.eq.55${normalizedPhone},customer_phone.like.%${normalizedPhone}`);
+      .or(orderFilters.join(','));
 
     if (ordersError) throw ordersError;
 
@@ -134,7 +145,8 @@ Deno.serve(async (req) => {
 
     if (productsError) throw productsError;
 
-    const productsById = new Map((products || []).map((product: any) => [product.id, product]));
+    type CheckoutProduct = { id: number; name?: string; code?: string; image_url?: string; color?: string; size?: string; category_id?: number };
+    const productsById = new Map<number, CheckoutProduct>((products || []).map((product: any) => [product.id, product]));
     const itemsByCartId = new Map<number, any[]>();
 
     for (const item of cartItems || []) {
@@ -167,7 +179,7 @@ Deno.serve(async (req) => {
     return jsonResp({
       success: true,
       orders: ordersWithItems,
-      ...(lookupType !== "phone" ? { handle_found: true } : {}),
+      ...(lookupType !== "phone" ? { handle_found: registeredHandle || (orders || []).length > 0 } : {}),
     });
   } catch (error) {
     console.error("[public-checkout-orders]", error);
