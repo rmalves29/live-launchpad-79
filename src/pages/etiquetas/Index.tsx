@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { DIAS_RECENTES, filtroRecentes, emLotes, buscarTodasPaginas } from '@/lib/etiquetas-periodo';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -107,6 +108,7 @@ const Etiquetas = () => {
   const [loading, setLoading] = useState(true);
   const [processingOrders, setProcessingOrders] = useState<Set<number>>(new Set());
   const [dateFilter, setDateFilter] = useState<Date | undefined>(undefined);
+  const [todoHistorico, setTodoHistorico] = useState(false);
   const [activeTab, setActiveTab] = useState('etiquetas');
   const [syncingAll, setSyncingAll] = useState(false);
   
@@ -200,7 +202,7 @@ const Etiquetas = () => {
         setActiveShippingProvider(provider);
       });
     }
-  }, [dateFilter, isSearchMode]);
+  }, [dateFilter, isSearchMode, todoHistorico]);
 
   useEffect(() => {
     if (activeTab === 'logs') {
@@ -212,35 +214,29 @@ const Etiquetas = () => {
     console.log('🔄 Carregando pedidos pagos...');
     setLoading(true);
     try {
-      let query = supabaseTenant
-        .from('orders')
-        .select('*')
-        .eq('is_paid', true);
+      const montarQuery = () => {
+        let query = supabaseTenant
+          .from('orders')
+          .select('*')
+          .eq('is_paid', true);
 
-      // Aplicar filtro de data se selecionada, senão usar últimos 10 dias
-      if (dateFilter) {
-        const dateISO = toBrasiliaDateISO(dateFilter);
-        const { start, end } = getBrasiliaDayBoundsISO(dateISO);
+        if (dateFilter) {
+          // Data escolhida: pedidos criados nesse dia
+          const dateISO = toBrasiliaDateISO(dateFilter);
+          const { start, end } = getBrasiliaDayBoundsISO(dateISO);
+          query = query.gte('created_at', start).lte('created_at', end);
+        } else if (!todoHistorico) {
+          // Padrão: criados OU pagos nos últimos dias (pedido antigo pago agora também aparece)
+          const base = getBrasiliaDate();
+          base.setDate(base.getDate() - DIAS_RECENTES);
+          const { start } = getBrasiliaDayBoundsISO(toBrasiliaDateISO(base));
+          query = query.or(filtroRecentes(start));
+        }
+        return query.order('created_at', { ascending: false });
+      };
 
-        query = query
-          .gte('created_at', start)
-          .lte('created_at', end);
-      } else {
-        // Padrão: últimos 10 dias
-        const base = getBrasiliaDate();
-        base.setDate(base.getDate() - 10);
-        const tenDaysAgoISO = toBrasiliaDateISO(base);
-        const { start } = getBrasiliaDayBoundsISO(tenDaysAgoISO);
-
-        query = query.gte('created_at', start);
-      }
-
-      const { data, error } = await query.order('created_at', { ascending: false });
-
-      if (error) {
-        console.error('❌ Erro na query de pedidos:', error);
-        throw error;
-      }
+      // Todo o histórico vem em páginas de 1000 (limite do banco por consulta)
+      const data: any[] = await buscarTodasPaginas((de, ate) => montarQuery().range(de, ate));
 
       console.log('✅ Pedidos carregados:', data?.length || 0);
       
@@ -254,20 +250,21 @@ const Etiquetas = () => {
       let allCartItems: any[] = [];
       
       if (cartIds.length > 0) {
-        const { data: cartItemsData } = await supabaseTenant
-          .from('cart_items')
-          .select(`
-            id,
-            cart_id,
-            qty,
-            unit_price,
-            product_name,
-            product_code,
-            product:products(name, code, image_url)
-          `)
-          .in('cart_id', cartIds);
-        
-        allCartItems = cartItemsData || [];
+        for (const lote of emLotes(cartIds)) {
+          const { data: cartItemsData } = await supabaseTenant
+            .from('cart_items')
+            .select(`
+              id,
+              cart_id,
+              qty,
+              unit_price,
+              product_name,
+              product_code,
+              product:products(name, code, image_url)
+            `)
+            .in('cart_id', lote);
+          allCartItems.push(...(cartItemsData || []));
+        }
       }
       
       // Buscar dados de clientes (sempre buscar CPF para todos)
@@ -276,10 +273,14 @@ const Etiquetas = () => {
       let customersMap: Record<string, any> = {};
       
       if (allPhones.length > 0) {
-        const { data: customersData } = await supabaseTenant
-          .from('customers')
-          .select('phone, name, cpf, cep, street, number, complement, neighborhood, city, state')
-          .in('phone', allPhones);
+        const customersData: any[] = [];
+        for (const lote of emLotes(allPhones)) {
+          const { data: parte } = await supabaseTenant
+            .from('customers')
+            .select('phone, name, cpf, cep, street, number, complement, neighborhood, city, state')
+            .in('phone', lote);
+          customersData.push(...(parte || []));
+        }
         
         if (customersData) {
           customersMap = customersData.reduce((acc, c) => {
@@ -1371,8 +1372,26 @@ const Etiquetas = () => {
                   type="date"
                   value={dateFilter ? format(dateFilter, 'yyyy-MM-dd') : ''}
                   onChange={(e) => setDateFilter(e.target.value ? new Date(e.target.value + 'T00:00:00') : undefined)}
-                  disabled={isSearchMode}
+                  disabled={isSearchMode || todoHistorico}
                 />
+              </div>
+
+              <div className="flex items-center gap-2 mt-3">
+                <Button
+                  variant={todoHistorico ? 'default' : 'outline'}
+                  size="sm"
+                  disabled={isSearchMode}
+                  onClick={() => { setDateFilter(undefined); setTodoHistorico(v => !v); }}
+                >
+                  {todoHistorico ? 'Mostrando todo o histórico' : 'Ver todo o histórico'}
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  {todoHistorico
+                    ? 'Todos os pedidos pagos da loja.'
+                    : dateFilter
+                      ? 'Pedidos criados na data escolhida.'
+                      : `Pedidos criados ou pagos nos últimos ${DIAS_RECENTES} dias.`}
+                </span>
               </div>
 
               {(isSearchMode || dateFilter) && (
