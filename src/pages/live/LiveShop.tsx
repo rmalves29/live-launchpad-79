@@ -6,6 +6,7 @@ import {
   liveApi, normalizeLocalPhone, onlyDigits, previewCoupon, validCpf,
   setLiveRefs, type CartLine, type LiveCatalogMeta, type LiveCoupon, type LiveCustomer, type LiveProduct, type LiveVariant, type ShippingOption,
 } from '@/lib/live-shop';
+import { cleanHandle } from '@/lib/social-handle';
 import './live-shop.css';
 import ImageLightbox from './ImageLightbox';
 import { computeOrderTotals, pixDiscountPerOrder } from '../../../supabase/functions/_shared/order-totals.ts';
@@ -169,6 +170,7 @@ export default function LiveShop() {
   const [customer, setCustomer] = useState<LiveCustomer | null>(null);
   const [recognizedBy, setRecognizedBy] = useState<'device' | 'ip' | null>(null);
   const [phoneInput, setPhoneInput] = useState('');
+  const [instagram, setInstagram] = useState('');
   const [form, setForm] = useState<LiveCustomer>(EMPTY_CUSTOMER);
   const [formError, setFormError] = useState('');
 
@@ -468,6 +470,7 @@ export default function LiveShop() {
   }
 
   function notMe() {
+    setInstagram('');
     try { sessionStorage.setItem(`live_norecognize_${slug}`, '1'); } catch { /* ignora */ }
     writeLS(`live_phone_${slug}`, null);
     setCustomer(null);
@@ -1066,7 +1069,7 @@ export default function LiveShop() {
       const { data, error: payErr } = await supabase.functions.invoke('create-payment', {
         body: {
           order_ids: [order.order_id], order_id: order.order_id, cartItems: order.items,
-          customerData: { name: customer.name, phone, cpf: customer.cpf, email: customer.email },
+          customerData: { name: customer.name, phone, cpf: customer.cpf, email: customer.email, ...(cleanHandle(instagram) ? { instagram: cleanHandle(instagram) } : {}) },
           addressData: {
             cep: customer.cep, street: customer.street, number: customer.number, complement: customer.complement,
             neighborhood: customer.neighborhood, city: customer.city, state: customer.state,
@@ -1534,6 +1537,12 @@ export default function LiveShop() {
         endereco={customer}
         onAtualizarEndereco={() => { setForm({ ...EMPTY_CUSTOMER, ...customer }); setFormError(''); pendingNext.current = null; setModal({ type: 'signup' }); }}
         onNaoSouEu={recognizedBy ? notMe : null}
+        contato={!customer.has_instagram && (
+          <>
+            {field('ls-instagram', '@ do Instagram (opcional)', instagram, setInstagram, { placeholder: '@seuusuario', autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, maxLength: 61 })}
+            <p className="note">Para a loja identificar você na live e nos sorteios.</p>
+          </>
+        )}
         nomeLoja={meta?.tenant.name}
         nota={note}
         onNota={() => { setNoteDraft(note); setModal({ type: 'note' }); }}

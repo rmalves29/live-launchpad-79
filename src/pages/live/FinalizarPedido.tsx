@@ -50,6 +50,8 @@ export interface FinalizarPedidoProps {
   endereco: EnderecoCliente;
   onAtualizarEndereco: () => void;
   onNaoSouEu?: (() => void) | null;
+  /** campo extra logo abaixo do endereço (ex.: @ do Instagram) */
+  contato?: ReactNode;
   nomeLoja?: string;
   nota: string;
   onNota: () => void;
@@ -102,6 +104,8 @@ export default function FinalizarPedido(p: FinalizarPedidoProps) {
             </div>
           </div>
         </div>
+
+        {p.contato && <div className="sec">{p.contato}</div>}
 
         <div className="sec">
           <div className="addr-top">

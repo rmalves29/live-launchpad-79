@@ -1150,7 +1150,7 @@ const PublicCheckout = () => {
           phone: byHandle ? normalizeForStorage(contactPhone) : ordersToProcess[0].customer_phone,
           cpf: customerData.cpf,
           email: customerData.email,
-          ...(byHandle && cleanHandle(contactInstagram) ? { instagram: cleanHandle(contactInstagram) } : {}),
+          ...(cleanHandle(contactInstagram) ? { instagram: cleanHandle(contactInstagram) } : {}),
         },
         addressData: {
           cep: customerData.cep,
@@ -1332,6 +1332,9 @@ const PublicCheckout = () => {
         return;
       }
 
+      // outro telefone buscado: não leva o @ da cliente anterior
+      setContactInstagram('');
+
       let customer: any = null;
       const { data: customerDataDirect } = await supabase
         .from('customers')
@@ -1362,6 +1365,7 @@ const PublicCheckout = () => {
           city: customer.city || '',
           state: customer.state || ''
         });
+        setContactInstagram(customer.instagram || '');
       }
 
       if ((ordersWithItems || []).length === 0) {
@@ -1891,18 +1895,22 @@ const PublicCheckout = () => {
                               onChange={(e) => handlePhoneChange(e.target.value, setContactPhone)}
                             />
                           </div>
-                          <div>
-                            <label className="text-sm font-medium mb-1 block">@ do Instagram (opcional)</label>
-                            <Input
-                              placeholder="@seuusuario"
-                              value={contactInstagram}
-                              autoCapitalize="none"
-                              maxLength={61}
-                              onChange={(e) => setContactInstagram(e.target.value)}
-                            />
-                          </div>
                         </>
                       )}
+                      <div>
+                        <label htmlFor="checkout-instagram" className="text-sm font-medium mb-1 block">@ do Instagram (opcional)</label>
+                        <Input
+                          id="checkout-instagram"
+                          placeholder="@seuusuario"
+                          value={contactInstagram}
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          maxLength={61}
+                          onChange={(e) => setContactInstagram(e.target.value)}
+                        />
+                        <p className="text-xs text-muted-foreground mt-1">Para a loja identificar você na live e nos sorteios.</p>
+                      </div>
                     </div>
                   </div>
 

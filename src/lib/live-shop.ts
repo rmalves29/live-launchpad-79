@@ -101,6 +101,8 @@ export interface LiveFeatures {
 }
 
 export interface LiveCustomer {
+  /** o cadastro já tem o @ do Instagram (o @ em si não é devolvido pela vitrine pública) */
+  has_instagram?: boolean;
   name: string;
   phone: string;
   cpf: string;

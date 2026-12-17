@@ -530,7 +530,7 @@ async function catalog(body: any, tenant: any, affView: any, aff: any) {
   return json(result);
 }
 
-const CUSTOMER_FIELDS = 'id, name, phone, cpf, email, cep, street, number, complement, neighborhood, city, state, is_blocked';
+const CUSTOMER_FIELDS = 'id, name, phone, cpf, email, cep, street, number, complement, neighborhood, city, state, is_blocked, instagram';
 
 async function findCustomer(tenantId: string, phone: string) {
   const { data } = await sb.from('customers').select(CUSTOMER_FIELDS).eq('tenant_id', tenantId).in('phone', phoneVariants(phone)).limit(1);
@@ -922,7 +922,8 @@ async function recognize(tenant: any, ip: string) {
   const phone = normPhone(v.customer_phone);
   const c = await findCustomer(tenant.id, phone);
   if (!c || c.is_blocked) return json({ ok: true, found: false });
-  const { is_blocked: _b, id: _id, ...customer } = c;
+  const { is_blocked: _b, id: _id, instagram, ...rest } = c;
+  const customer = { ...rest, has_instagram: !!String(instagram ?? '').trim() };
   const complete = !!(customer.cep && customer.street && customer.number && customer.neighborhood && customer.city && customer.state);
   return json({ ok: true, found: true, complete, customer, via: 'ip' });
 }
@@ -937,7 +938,8 @@ async function customerLookup(body: any, tenant: any, ip: string) {
   const c = await findCustomer(tenant.id, phone);
   if (!c) return json({ ok: true, found: false, phone });
   if (c.is_blocked) return fail('Não foi possível continuar com este número. Fale com a loja.', 'BLOCKED');
-  const { is_blocked: _b, id: cid, ...customer } = c;
+  const { is_blocked: _b, id: cid, instagram, ...rest } = c;
+  const customer = { ...rest, has_instagram: !!String(instagram ?? '').trim() };
   await touchVisitor(tenant.id, ip, phone, cid);
   const complete = !!(customer.cep && customer.street && customer.number && customer.neighborhood && customer.city && customer.state);
   return json({ ok: true, found: true, complete, customer });

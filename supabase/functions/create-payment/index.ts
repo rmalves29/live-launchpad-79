@@ -22,6 +22,25 @@ const BR_STATE_MAP: Record<string, string> = {
   "rio grande do norte":"RN","rio grande do sul":"RS","rondonia":"RO","rondônia":"RO","roraima":"RR",
   "santa catarina":"SC","sao paulo":"SP","são paulo":"SP","sergipe":"SE","tocantins":"TO",
 };
+/** @ do Instagram digitado no checkout: sem "@", sem espaços e em minúsculas. Inválido vira undefined (não trava o pagamento). */
+function limparInstagram(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const h = v.trim().replace(/^@+/, "").toLowerCase();
+  return /^[a-z0-9._]{1,30}$/.test(h) ? h : undefined;
+}
+
+/** Só aceita o @ se ele não for de outra cliente da loja (o @ liga pedidos da live ao telefone do cadastro). */
+async function instagramLivre(sb: any, tenantId: string, phone: string, instagram?: string): Promise<string | undefined> {
+  if (!instagram) return undefined;
+  const { data, error } = await sb.from("customers").select("id").eq("tenant_id", tenantId)
+    .ilike("instagram", instagram.replace(/_/g, "\\_")).neq("phone", phone).limit(1);
+  if (error || data?.length) {
+    console.log("[create-payment] @ do Instagram não gravado:", error?.message ?? "já é de outro cadastro");
+    return undefined;
+  }
+  return instagram;
+}
+
 function normalizeBrState(state: string | null | undefined): string {
   const raw = String(state || "").trim();
   if (!raw) return "";
@@ -67,6 +86,7 @@ type CreatePaymentRequest = {
     phone: string;
     cpf?: string;
     email?: string;
+    instagram?: string;
   };
   addressData: AddressData;
   shippingCost: number;
@@ -181,6 +201,7 @@ function validate(body: any): { ok: true; data: CreatePaymentRequest } | { ok: f
         phone: cd.phone.replace(/\D/g, "").slice(0, 20),
         cpf: cd.cpf ? String(cd.cpf).replace(/\D/g, "").slice(0, 11) : undefined,
         email: cd.email ? String(cd.email).trim().slice(0, 255) : undefined,
+        instagram: limparInstagram(cd.instagram),
       },
       addressData: {
         cep: String(ad.cep).trim().slice(0, 20),
@@ -298,7 +319,7 @@ serve(async (req) => {
 
     // 1) Persistir endereço no cliente (service role)
     // (em segundo plano: a resposta não depende dele)
-    bg(sb
+    bg(instagramLivre(sb, payload.tenant_id, payload.customerData.phone, payload.customerData.instagram).then((instagram) => sb
       .from("customers")
       .upsert(
         {
@@ -307,11 +328,8 @@ serve(async (req) => {
           name: payload.customerData.name,
           cpf: payload.customerData.cpf ?? null,
           email: payload.customerData.email ?? null,
-          // @ do Instagram opcional, informado no checkout aberto pelo @
-          ...(typeof payload.customerData.instagram === "string" &&
-            /^[A-Za-z0-9._]{1,60}$/.test(payload.customerData.instagram.trim().replace(/^@+/, ""))
-            ? { instagram: payload.customerData.instagram.trim().replace(/^@+/, "") }
-            : {}),
+          // @ do Instagram (opcional): vazio não apaga o que já está no cadastro
+          ...(instagram ? { instagram } : {}),
           cep: payload.addressData.cep,
           street: payload.addressData.street,
           number: payload.addressData.number,
@@ -322,7 +340,7 @@ serve(async (req) => {
           updated_at: new Date().toISOString(),
         },
         { onConflict: "tenant_id,phone" },
-      ));
+      )));
 
     // 2) Persistir endereço + frete no(s) pedido(s)
     const freightNote = buildFreightNote(payload.shippingData, payload.shippingCost);

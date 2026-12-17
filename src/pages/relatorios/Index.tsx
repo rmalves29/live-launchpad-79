@@ -33,15 +33,6 @@ import {
 
 const AgenteIAContent = lazy(() => import('@/pages/agente-ia/Index'));
 
-interface DailySales {
-  date: string;
-  total_paid: number;
-  total_unpaid: number;
-  total_orders: number;
-  total_products: number;
-  ticket_medio: number;
-}
-
 interface ProductSales {
   product_name: string;
   product_code: string;
@@ -101,34 +92,11 @@ const Relatorios = () => {
   const initialTab = searchParams.get('tab') || 'overview';
   const [activeTab, setActiveTab] = useState(initialTab);
   const [loading, setLoading] = useState(false);
-  const [todaySales, setTodaySales] = useState<DailySales | null>(null);
-  const [periodStats, setPeriodStats] = useState<{
-    daily: PeriodStats;
-    monthly: PeriodStats;
-    yearly: PeriodStats;
-  } | null>(null);
   const [topProducts, setTopProducts] = useState<ProductSales[]>([]);
   const [whatsappGroupStats, setWhatsappGroupStats] = useState<WhatsAppGroupStats[]>([]);
   const [topCustomers, setTopCustomers] = useState<CustomerStats[]>([]);
-  const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'yesterday' | 'month' | 'year' | 'custom'>('today');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [salesFilter, setSalesFilter] = useState<'today' | 'yesterday' | 'month' | 'year' | 'custom' | 'all'>('all');
-  const [salesStartDate, setSalesStartDate] = useState('');
-  const [salesEndDate, setSalesEndDate] = useState('');
-  
   // Filtro global de tipo de venda (BAZAR/LIVE/TODOS)
   const [saleTypeFilter, setSaleTypeFilter] = useState<'ALL' | 'BAZAR' | 'LIVE'>('ALL');
-  
-  // Filtros específicos para Grupos WhatsApp
-  const [whatsappFilter, setWhatsappFilter] = useState<'today' | 'yesterday' | 'month' | 'year' | 'custom' | 'all'>('all');
-  const [whatsappStartDate, setWhatsappStartDate] = useState('');
-  const [whatsappEndDate, setWhatsappEndDate] = useState('');
-
-  // Filtros específicos para Clientes
-  const [customersFilter, setCustomersFilter] = useState<'today' | 'yesterday' | 'month' | 'year' | 'custom' | 'all'>('all');
-  const [customersStartDate, setCustomersStartDate] = useState('');
-  const [customersEndDate, setCustomersEndDate] = useState('');
   
   // Cache de nomes de grupos do WhatsApp
   const [groupNamesCache, setGroupNamesCache] = useState<Map<string, string>>(new Map());
@@ -189,383 +157,6 @@ const Relatorios = () => {
       from += PAGE;
     }
     return all;
-  };
-
-  const loadTodaySales = async () => {
-    try {
-      let dateFilter = '';
-      let endDateFilter = '';
-      
-      switch (salesFilter) {
-        case 'today':
-          dateFilter = getBrasiliaDateISO();
-          break;
-        case 'yesterday':
-          const yesterdayDate = getBrasiliaDate();
-          yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-          dateFilter = toBrasiliaDateISO(yesterdayDate);
-          endDateFilter = dateFilter;
-          break;
-        case 'month':
-          const now = getBrasiliaDate();
-          const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-          dateFilter = toBrasiliaDateISO(startOfMonth);
-          break;
-        case 'year':
-          const nowYear = getBrasiliaDate();
-          const startOfYear = new Date(nowYear.getFullYear(), 0, 1);
-          dateFilter = toBrasiliaDateISO(startOfYear);
-          break;
-        case 'custom':
-          if (!salesStartDate || !salesEndDate) return;
-          dateFilter = salesStartDate;
-          endDateFilter = salesEndDate;
-          break;
-        case 'all':
-          // No date filter
-          break;
-      }
-      
-      const buildQuery = () => {
-        let query = supabaseTenant
-          .from('orders')
-          .select('id, total_amount, is_paid, cart_id')
-          .or('is_cancelled.is.null,is_cancelled.eq.false');
-
-        if ((salesFilter === 'custom' || salesFilter === 'yesterday') && dateFilter && endDateFilter) {
-          const { start } = getBrasiliaDayBoundsISO(dateFilter);
-          const { end } = getBrasiliaDayBoundsISO(endDateFilter);
-          query = query
-            .gte('created_at', start)
-            .lte('created_at', end);
-        } else if (dateFilter) {
-          const { start } = getBrasiliaDayBoundsISO(dateFilter);
-          query = query.gte('created_at', start);
-        }
-        return query;
-      };
-
-      const orders = await fetchAllPaginated<any>(buildQuery);
-
-      // Se temos filtro de tipo de venda, precisamos filtrar as orders que têm produtos do tipo selecionado
-      let filteredOrders = orders || [];
-      
-      if (saleTypeFilter !== 'ALL' && orders && orders.length > 0) {
-        const cartIds = orders.map(o => o.cart_id).filter(Boolean);
-        
-        if (cartIds.length > 0) {
-          // Buscar cart_items com product_code (armazenado diretamente)
-          const { data: cartItems } = await supabaseTenant
-            .from('cart_items')
-            .select('cart_id, product_code')
-            .in('cart_id', cartIds);
-          
-          // Coletar todos os product_codes únicos
-          const productCodes = [...new Set(cartItems?.map(ci => ci.product_code).filter(Boolean) || [])];
-          
-          // Buscar products por código para obter sale_type
-          let productSaleTypes: Record<string, string> = {};
-          if (productCodes.length > 0) {
-            const { data: products } = await supabaseTenant
-              .from('products')
-              .select('code, sale_type')
-              .in('code', productCodes);
-            
-            products?.forEach(p => {
-              productSaleTypes[p.code] = p.sale_type;
-            });
-          }
-          
-          // Filtrar cart_ids que têm produtos do tipo selecionado
-          const validCartIds = new Set<number>();
-          cartItems?.forEach(item => {
-            const productSaleType = item.product_code ? productSaleTypes[item.product_code] : null;
-            if (productSaleType === saleTypeFilter || productSaleType === 'AMBOS') {
-              validCartIds.add(item.cart_id);
-            }
-          });
-          
-          // Filtrar orders pelos cart_ids válidos
-          filteredOrders = orders.filter(o => o.cart_id && validCartIds.has(o.cart_id));
-        }
-      }
-
-      const totalPaid = filteredOrders.filter(o => o.is_paid).reduce((sum, o) => sum + Number(o.total_amount), 0) || 0;
-      const totalUnpaid = filteredOrders.filter(o => !o.is_paid).reduce((sum, o) => sum + Number(o.total_amount), 0) || 0;
-      const totalOrders = filteredOrders.length || 0;
-      
-      // Get products count for these orders
-      const cartIds = filteredOrders.map(o => o.cart_id).filter(Boolean) || [];
-      let totalProducts = 0;
-      
-      if (cartIds.length > 0) {
-        const { data: cartItems } = await supabaseTenant
-          .from('cart_items')
-          .select('qty, product_code')
-          .in('cart_id', cartIds);
-        
-        // Filtrar por tipo de venda se necessário
-        if (saleTypeFilter === 'ALL') {
-          totalProducts = cartItems?.reduce((sum, item) => sum + item.qty, 0) || 0;
-        } else {
-          // Buscar sale_type pelos códigos
-          const productCodes = [...new Set(cartItems?.map(ci => ci.product_code).filter(Boolean) || [])];
-          let productSaleTypes: Record<string, string> = {};
-          
-          if (productCodes.length > 0) {
-            const { data: products } = await supabaseTenant
-              .from('products')
-              .select('code, sale_type')
-              .in('code', productCodes);
-            
-            products?.forEach(p => {
-              productSaleTypes[p.code] = p.sale_type;
-            });
-          }
-          
-          const filteredItems = cartItems?.filter(item => {
-            const productSaleType = item.product_code ? productSaleTypes[item.product_code] : null;
-            return productSaleType === saleTypeFilter || productSaleType === 'AMBOS';
-          });
-          
-          totalProducts = filteredItems?.reduce((sum, item) => sum + item.qty, 0) || 0;
-        }
-      }
-      
-      const ticketMedio = totalOrders > 0 ? (totalPaid + totalUnpaid) / totalOrders : 0;
-
-      setTodaySales({
-        date: dateFilter || 'all',
-        total_paid: totalPaid,
-        total_unpaid: totalUnpaid,
-        total_orders: totalOrders,
-        total_products: totalProducts,
-        ticket_medio: ticketMedio
-      });
-    } catch (error: any) {
-      console.error('Error loading today sales:', error);
-      toast({
-        title: 'Erro',
-        description: error?.message || 'Erro ao carregar vendas',
-        variant: 'destructive'
-      });
-    }
-  };
-
-  const loadPeriodStats = async () => {
-    try {
-      const todayBrasilia = getBrasiliaDate();
-      const todayStr = getBrasiliaDateISO();
-      const tomorrowDate = new Date(todayBrasilia);
-      tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-      const tomorrowStr = toBrasiliaDateISO(tomorrowDate);
-      
-      const startOfMonth = new Date(todayBrasilia.getFullYear(), todayBrasilia.getMonth(), 1);
-      const startOfYear = new Date(todayBrasilia.getFullYear(), 0, 1);
-
-      const startOfMonthStr = toBrasiliaDateISO(startOfMonth);
-      const startOfYearStr = toBrasiliaDateISO(startOfYear);
-
-      console.log('📊 Loading period stats:', {
-        today: todayStr,
-        tomorrow: tomorrowStr,
-        startOfMonth: startOfMonthStr,
-        startOfYear: startOfYearStr
-      });
-
-      const { start: todayStart } = getBrasiliaDayBoundsISO(todayStr);
-      const { start: tomorrowStart } = getBrasiliaDayBoundsISO(tomorrowStr);
-      const { start: monthStart } = getBrasiliaDayBoundsISO(startOfMonthStr);
-      const { start: yearStart } = getBrasiliaDayBoundsISO(startOfYearStr);
-
-      // Vendas do dia - apenas hoje (paginado + ignora cancelados)
-      const dailyData = await fetchAllPaginated<any>(() =>
-        supabaseTenant
-          .from('orders')
-          .select('total_amount, cart_id, is_paid')
-          .or('is_cancelled.is.null,is_cancelled.eq.false')
-          .gte('created_at', todayStart)
-          .lt('created_at', tomorrowStart)
-      );
-
-      // Vendas do mês - do início do mês até agora
-      const monthlyData = await fetchAllPaginated<any>(() =>
-        supabaseTenant
-          .from('orders')
-          .select('total_amount, cart_id, is_paid')
-          .or('is_cancelled.is.null,is_cancelled.eq.false')
-          .gte('created_at', monthStart)
-      );
-
-      // Vendas do ano - do início do ano até agora
-      const yearlyData = await fetchAllPaginated<any>(() =>
-        supabaseTenant
-          .from('orders')
-          .select('total_amount, cart_id, is_paid')
-          .or('is_cancelled.is.null,is_cancelled.eq.false')
-          .gte('created_at', yearStart)
-      );
-
-      const dailyOrders = { data: dailyData };
-      const monthlyOrders = { data: monthlyData };
-      const yearlyOrders = { data: yearlyData };
-
-      console.log('📊 Orders loaded:', {
-        daily: dailyOrders.data?.length || 0,
-        monthly: monthlyOrders.data?.length || 0,
-        yearly: yearlyOrders.data?.length || 0
-      });
-
-      // Helper function to get products count for given cart IDs with sale_type filter
-      const getProductsCountFiltered = async (cartIds: number[]) => {
-        if (cartIds.length === 0) return [];
-        
-        const { data: cartItems } = await supabaseTenant
-          .from('cart_items')
-          .select('qty, product_code')
-          .in('cart_id', cartIds);
-        
-        if (saleTypeFilter === 'ALL') {
-          return cartItems || [];
-        }
-        
-        // Buscar sale_type pelos códigos
-        const productCodes = [...new Set(cartItems?.map(ci => ci.product_code).filter(Boolean) || [])];
-        if (productCodes.length === 0) return [];
-        
-        const { data: products } = await supabaseTenant
-          .from('products')
-          .select('code, sale_type')
-          .in('code', productCodes);
-        
-        const productSaleTypes: Record<string, string> = {};
-        products?.forEach(p => {
-          productSaleTypes[p.code] = p.sale_type;
-        });
-        
-        return (cartItems || []).filter(item => {
-          const productSaleType = item.product_code ? productSaleTypes[item.product_code] : null;
-          return productSaleType === saleTypeFilter || productSaleType === 'AMBOS';
-        });
-      };
-
-      // Helper to filter orders by cart_ids that have products of the correct type
-      const filterOrdersBySaleType = async (orders: any[]) => {
-        if (saleTypeFilter === 'ALL' || !orders || orders.length === 0) {
-          return orders || [];
-        }
-        
-        const cartIds = orders.map(o => o.cart_id).filter(Boolean);
-        if (cartIds.length === 0) return orders;
-        
-        const { data: cartItems } = await supabaseTenant
-          .from('cart_items')
-          .select('cart_id, product_code')
-          .in('cart_id', cartIds);
-        
-        // Buscar sale_type pelos códigos
-        const productCodes = [...new Set(cartItems?.map(ci => ci.product_code).filter(Boolean) || [])];
-        if (productCodes.length === 0) return [];
-        
-        const { data: products } = await supabaseTenant
-          .from('products')
-          .select('code, sale_type')
-          .in('code', productCodes);
-        
-        const productSaleTypes: Record<string, string> = {};
-        products?.forEach(p => {
-          productSaleTypes[p.code] = p.sale_type;
-        });
-        
-        const validCartIds = new Set<number>();
-        cartItems?.forEach(item => {
-          const productSaleType = item.product_code ? productSaleTypes[item.product_code] : null;
-          if (productSaleType === saleTypeFilter || productSaleType === 'AMBOS') {
-            validCartIds.add(item.cart_id);
-          }
-        });
-        
-        return orders.filter(o => o.cart_id && validCartIds.has(o.cart_id));
-      };
-
-      // Filtrar orders por tipo de venda
-      const [filteredDaily, filteredMonthly, filteredYearly] = await Promise.all([
-        filterOrdersBySaleType(dailyOrders.data || []),
-        filterOrdersBySaleType(monthlyOrders.data || []),
-        filterOrdersBySaleType(yearlyOrders.data || [])
-      ]);
-
-      // Get cart IDs for each period
-      const dailyCartIds = filteredDaily.map(o => o.cart_id).filter(Boolean);
-      const monthlyCartIds = filteredMonthly.map(o => o.cart_id).filter(Boolean);
-      const yearlyCartIds = filteredYearly.map(o => o.cart_id).filter(Boolean);
-
-
-      const calculateStats = async (orders: any[], cartIds: number[]): Promise<PeriodStats> => {
-        const paidOrders = orders.filter(o => o.is_paid);
-        const unpaidOrders = orders.filter(o => !o.is_paid);
-        
-        const totalSales = orders.reduce((sum, o) => sum + Number(o.total_amount), 0);
-        const paidSales = paidOrders.reduce((sum, o) => sum + Number(o.total_amount), 0);
-        const unpaidSales = unpaidOrders.reduce((sum, o) => sum + Number(o.total_amount), 0);
-        
-        const totalOrdersCount = orders.length;
-        const paidOrdersCount = paidOrders.length;
-        const unpaidOrdersCount = unpaidOrders.length;
-        
-        // Get products for all cart_ids
-        const products = await getProductsCountFiltered(cartIds);
-        const totalProducts = products.reduce((sum, item) => sum + item.qty, 0);
-        
-        // Get products for paid orders
-        const paidCartIds = paidOrders.map(o => o.cart_id).filter(Boolean);
-        const paidProductsList = await getProductsCountFiltered(paidCartIds);
-        const paidProducts = paidProductsList.reduce((sum, item) => sum + item.qty, 0);
-        
-        // Get products for unpaid orders
-        const unpaidCartIds = unpaidOrders.map(o => o.cart_id).filter(Boolean);
-        const unpaidProductsList = await getProductsCountFiltered(unpaidCartIds);
-        const unpaidProducts = unpaidProductsList.reduce((sum, item) => sum + item.qty, 0);
-        
-        const avgTicket = totalOrdersCount > 0 ? totalSales / totalOrdersCount : 0;
-        const paidAvgTicket = paidOrdersCount > 0 ? paidSales / paidOrdersCount : 0;
-        const unpaidAvgTicket = unpaidOrdersCount > 0 ? unpaidSales / unpaidOrdersCount : 0;
-
-        return {
-          total_sales: totalSales,
-          paid_sales: paidSales,
-          unpaid_sales: unpaidSales,
-          total_orders: totalOrdersCount,
-          paid_orders: paidOrdersCount,
-          unpaid_orders: unpaidOrdersCount,
-          total_products: totalProducts,
-          paid_products: paidProducts,
-          unpaid_products: unpaidProducts,
-          avg_ticket: avgTicket,
-          paid_avg_ticket: paidAvgTicket,
-          unpaid_avg_ticket: unpaidAvgTicket
-        };
-      };
-
-      const [dailyStats, monthlyStats, yearlyStats] = await Promise.all([
-        calculateStats(filteredDaily, dailyCartIds),
-        calculateStats(filteredMonthly, monthlyCartIds),
-        calculateStats(filteredYearly, yearlyCartIds)
-      ]);
-
-      setPeriodStats({
-        daily: dailyStats,
-        monthly: monthlyStats,
-        yearly: yearlyStats
-      });
-    } catch (error: any) {
-      console.error('Error loading period stats:', error);
-      toast({
-        title: 'Erro',
-        description: error?.message || 'Erro ao carregar estatísticas do período',
-        variant: 'destructive'
-      });
-    }
   };
 
   const loadTopProducts = async () => {
@@ -1461,32 +1052,18 @@ const Relatorios = () => {
     }
   };
 
-  // Propaga mudança do período global para os filtros internos por aba
-  const propagateGlobalPeriod = (period: GlobalPeriod) => {
-    console.log('📢 [Relatorios] Propagando período:', period);
-    if (period === '7d' || period === '30d' || period === 'today' || period === 'yesterday' || period === 'month' || period === 'year' || period === 'custom') {
-      const range = computeGlobalRange();
-      if (!range) return;
-      
-      const startStr = range.startISO.split('T')[0];
-      const endStr = range.endISO.split('T')[0];
-      
-      setSalesFilter('custom'); setSalesStartDate(startStr); setSalesEndDate(endStr);
-      setSelectedPeriod('custom'); setStartDate(startStr); setEndDate(endStr);
-      setWhatsappFilter('custom'); setWhatsappStartDate(startStr); setWhatsappEndDate(endStr);
-      setCustomersFilter('custom'); setCustomersStartDate(startStr); setCustomersEndDate(endStr);
-    }
-  };
-
-  const handleSetGlobalPeriod = (p: GlobalPeriod) => {
-    setGlobalPeriod(p);
-    if (p !== 'custom') propagateGlobalPeriod(p);
-  };
-
-  const applyCustomGlobal = () => {
-    if (!globalStart || !globalEnd) return;
-    propagateGlobalPeriod('custom');
-  };
+  // Período usado por todas as abas: sai direto do período global, sem estado próprio. Antes cada aba tinha o seu,
+  // atualizado depois da consulta, e a tela buscava o histórico inteiro ao abrir (e o período anterior ao trocar).
+  type FiltroAba = 'today' | 'yesterday' | 'month' | 'year' | 'custom' | 'all';
+  const intervaloGlobal = computeGlobalRange();
+  const inicioGlobal = intervaloGlobal?.startISO.split('T')[0] ?? '';
+  const fimGlobal = intervaloGlobal?.endISO.split('T')[0] ?? '';
+  const selectedPeriod = 'custom' as Exclude<FiltroAba, 'all'>;
+  const startDate = inicioGlobal, endDate = fimGlobal;
+  const whatsappFilter = 'custom' as FiltroAba;
+  const whatsappStartDate = inicioGlobal, whatsappEndDate = fimGlobal;
+  const customersFilter = 'custom' as FiltroAba;
+  const customersStartDate = inicioGlobal, customersEndDate = fimGlobal;
 
   const loadCouponStats = async () => {
     try {
@@ -1564,8 +1141,6 @@ const Relatorios = () => {
     setLoading(true);
     try {
       await Promise.all([
-        loadTodaySales(),
-        loadPeriodStats(),
         loadTopProducts(),
         loadWhatsAppGroupStats(),
         loadTopCustomers(),
@@ -1577,25 +1152,10 @@ const Relatorios = () => {
     }
   };
 
+  // Carrega uma vez ao abrir e de novo quando o período, o tipo de venda ou a loja muda
   useEffect(() => {
     if (tenantId) {
-      console.log('🔄 [Relatorios] Tenant detectado:', tenantId, '. Carregando relatórios...');
-      propagateGlobalPeriod(globalPeriod);
       loadAllReports();
-    } else {
-      console.warn('⚠️ [Relatorios] Tenant ID ausente no carregamento inicial.');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantId]);
-
-  // Os useEffects individuais (topProducts, todaySales, etc) foram unificados 
-  // no useEffect do globalPeriod abaixo para evitar múltiplas chamadas concorrentes.
-
-  // Recarrega série diária quando o período global muda
-  useEffect(() => {
-    if (tenantId) {
-      propagateGlobalPeriod(globalPeriod);
-      loadAllReports(); 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [globalPeriod, globalStart, globalEnd, saleTypeFilter, tenantId]);
@@ -1705,7 +1265,7 @@ const Relatorios = () => {
             {periodPills.map((p) => (
               <button
                 key={p.id}
-                onClick={() => handleSetGlobalPeriod(p.id)}
+                onClick={() => setGlobalPeriod(p.id)}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-all ${
                   globalPeriod === p.id
                     ? 'bg-primary text-primary-foreground border-primary shadow-sm'
@@ -1721,7 +1281,7 @@ const Relatorios = () => {
               <Input type="date" value={globalStart} onChange={(e) => setGlobalStart(e.target.value)} className="h-8 w-36 text-xs" />
               <span className="text-xs text-muted-foreground">até</span>
               <Input type="date" value={globalEnd} onChange={(e) => setGlobalEnd(e.target.value)} className="h-8 w-36 text-xs" />
-              <Button size="sm" className="h-8" onClick={applyCustomGlobal}>Aplicar</Button>
+              <Button size="sm" className="h-8" onClick={loadAllReports}>Aplicar</Button>
             </div>
           )}
         </div>
