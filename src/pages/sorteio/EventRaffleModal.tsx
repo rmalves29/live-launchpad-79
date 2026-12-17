@@ -124,7 +124,7 @@ export default function EventRaffleModal({
             const el = linhasRef.current[i];
             if (!el) continue;
             const p = participanteDaLinha(d.base, topo - MEIO + i, m.linhaGanhador, d.ganhador);
-            el.textContent = p ? identificacao(p, d.tipo, d.mascarar) : '';
+            el.textContent = p ? identificacao(p, d.mascarar) : '';
           }
         }
       }
@@ -180,7 +180,7 @@ export default function EventRaffleModal({
 
   const girando = fase === 'girando';
   const preso = girando || sorteando;
-  const texto = ganhador ? identificacao(ganhador, tipo, mascarar) : '';
+  const texto = ganhador ? identificacao(ganhador, mascarar) : '';
   const titulo = fase === 'resultado' ? 'Temos um ganhador!' : girando ? 'Sorteando…' : 'Tudo pronto para o sorteio';
 
   return (
