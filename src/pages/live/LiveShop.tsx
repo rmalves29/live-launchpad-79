@@ -171,6 +171,8 @@ export default function LiveShop() {
   const [recognizedBy, setRecognizedBy] = useState<'device' | 'ip' | null>(null);
   const [phoneInput, setPhoneInput] = useState('');
   const [instagram, setInstagram] = useState('');
+  const [semInstagram, setSemInstagram] = useState(false);
+  const [instagramErro, setInstagramErro] = useState('');
   const [form, setForm] = useState<LiveCustomer>(EMPTY_CUSTOMER);
   const [formError, setFormError] = useState('');
 
@@ -471,6 +473,8 @@ export default function LiveShop() {
 
   function notMe() {
     setInstagram('');
+    setSemInstagram(false);
+    setInstagramErro('');
     try { sessionStorage.setItem(`live_norecognize_${slug}`, '1'); } catch { /* ignora */ }
     writeLS(`live_phone_${slug}`, null);
     setCustomer(null);
@@ -1037,6 +1041,16 @@ export default function LiveShop() {
     // o desconto Pix depende da forma escolhida agora (o estado `pay` só atualiza no próximo render)
     const pixOff = method === 'pix' ? pixDiscountPerOrder([subtotal], meta.payment.pix_discount_percent || 0)[0] : 0;
     if (!selectedShip) { toast('Escolha uma opção de frete'); return; }
+    // @ obrigatório (identifica a cliente na live e no sorteio); quem não usa Instagram marca a opção e segue
+    if (!customer.has_instagram && !semInstagram && !/^[A-Za-z0-9._]{1,30}$/.test(cleanHandle(instagram))) {
+      const msg = cleanHandle(instagram) ? 'Confira o seu @ do Instagram: use só letras, números, ponto e _' : 'Informe o seu @ do Instagram ou marque "Não tenho Instagram"';
+      setInstagramErro(msg);
+      toast(msg);
+      const el = document.getElementById('ls-instagram');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el?.focus({ preventScroll: true });
+      return;
+    }
     if (!validCpf(customer.cpf)) { setForm({ ...EMPTY_CUSTOMER, ...customer }); setFormError('Confirme seu CPF para continuar.'); setModal({ type: 'signup' }); return; }
     setBusy(true);
     const phone = normalizeLocalPhone(customer.phone);
@@ -1069,7 +1083,7 @@ export default function LiveShop() {
       const { data, error: payErr } = await supabase.functions.invoke('create-payment', {
         body: {
           order_ids: [order.order_id], order_id: order.order_id, cartItems: order.items,
-          customerData: { name: customer.name, phone, cpf: customer.cpf, email: customer.email, ...(cleanHandle(instagram) ? { instagram: cleanHandle(instagram) } : {}) },
+          customerData: { name: customer.name, phone, cpf: customer.cpf, email: customer.email, ...(!semInstagram && cleanHandle(instagram) ? { instagram: cleanHandle(instagram) } : {}) },
           addressData: {
             cep: customer.cep, street: customer.street, number: customer.number, complement: customer.complement,
             neighborhood: customer.neighborhood, city: customer.city, state: customer.state,
@@ -1539,8 +1553,13 @@ export default function LiveShop() {
         onNaoSouEu={recognizedBy ? notMe : null}
         contato={!customer.has_instagram && (
           <>
-            {field('ls-instagram', '@ do Instagram (opcional)', instagram, setInstagram, { placeholder: '@seuusuario', autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, maxLength: 61 })}
+            {field('ls-instagram', 'Seu @ do Instagram', semInstagram ? '' : instagram, (v) => { setInstagram(v); setInstagramErro(''); }, { placeholder: '@seuusuario', disabled: semInstagram, 'aria-invalid': !!instagramErro, autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, maxLength: 61 })}
+            {instagramErro && <div className="msg bad" role="alert" style={{ marginBottom: 8 }}>{instagramErro}</div>}
             <p className="note">Para a loja identificar você na live e nos sorteios.</p>
+            <label className="note" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={semInstagram} onChange={(e) => { setSemInstagram(e.target.checked); setInstagramErro(''); }} style={{ width: 18, height: 18 }} />
+              Não tenho Instagram
+            </label>
           </>
         )}
         nomeLoja={meta?.tenant.name}

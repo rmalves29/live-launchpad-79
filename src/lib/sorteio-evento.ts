@@ -55,18 +55,26 @@ export function telefoneMascarado(phone: string | null | undefined): string {
   return `${ddd}*****-${d.slice(-4)}`;
 }
 
-type Identificavel = Pick<Participante, 'phone' | 'instagram' | 'tiktok'>;
+type Identificavel = Pick<Participante, 'phone' | 'instagram' | 'tiktok'> & Partial<Pick<Participante, 'name'>>;
+
+/** Nome curto para transmissão: "MARIA DA SILVA" vira "Maria S.". Sem letras (ex.: só telefone), devolve vazio. */
+export function nomeCurto(name: string | null | undefined): string {
+  const partes = String(name ?? '').trim().split(/\s+/).filter((x) => /^\p{L}/u.test(x));
+  if (!partes.length) return '';
+  const primeiro = partes[0].charAt(0).toLocaleUpperCase('pt-BR') + partes[0].slice(1).toLocaleLowerCase('pt-BR');
+  return partes.length > 1 ? `${primeiro} ${partes[partes.length - 1].charAt(0).toLocaleUpperCase('pt-BR')}.` : primeiro;
+}
 
 /**
  * O que aparece na roleta e no resultado.
- * Live: @ do Instagram; sem ele, o telefone (ou o @ do TikTok quando não há telefone).
+ * Live: @ do Instagram; sem ele, o @ do TikTok, depois o nome curto; telefone só se não houver nada disso.
  * Bazar: telefone (o @ só entra quando o pedido não tem telefone).
  */
 export function identificacao(p: Identificavel, tipo: TipoEvento, mascarar: boolean): string {
   const tel = p.phone ? (mascarar ? telefoneMascarado(p.phone) : telefoneCompleto(p.phone)) : '';
   const ig = p.instagram ? `@${p.instagram.replace(/^@+/, '')}` : '';
   const tk = p.tiktok ? `@${p.tiktok.replace(/^@+/, '')}` : '';
-  if (tipo === 'live') return ig || tel || tk || '—';
+  if (tipo === 'live') return ig || tk || nomeCurto(p.name) || tel || '—';
   return tel || ig || tk || '—';
 }
 
