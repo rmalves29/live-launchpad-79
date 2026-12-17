@@ -17,7 +17,8 @@ export interface ExtractOptions {
   /**
    * Comentário de live (Instagram): aceita também "C 48834" (espaço entre a letra e o número, com 4+ dígitos)
    * e o número puro de 5 ou 6 dígitos ("48834"), devolvido com `bare: true` — quem chama só aceita se existir
-   * na loja um produto com prefixo de letra e esse número (C48834). Sem esta opção, nada muda (grupos de WhatsApp).
+   * na loja um produto com prefixo de letra e esse número (C48834). Com 3 ou 4 dígitos ("476"), só se o
+   * comentário inteiro for o número. Sem esta opção, nada muda (grupos de WhatsApp).
    */
   live?: boolean;
 }
@@ -109,6 +110,14 @@ export function extractProductEntries(messageText: string, opts: ExtractOptions 
       const qty = match[2] ? Math.max(1, Math.min(parseInt(match[2], 10), 99)) : 1;
       productEntries.push({ code, qty, bare: true });
     }
+    // 3 ou 4 dígitos ("476", "476 x2"): só quando o comentário é APENAS isso ("tenho 100 reais" é conversa).
+    const only = productEntries.length === 0
+      ? messageText.match(/^\s*(\d{3,4})(?:\s*[xX]\s*(\d{1,3}))?[\s.!]*$/)
+      : null;
+    if (only) {
+      const qty = only[2] ? Math.max(1, Math.min(parseInt(only[2], 10), 99)) : 1;
+      productEntries.push({ code: only[1], qty, bare: true });
+    }
   }
 
   return productEntries;
@@ -148,7 +157,7 @@ export async function resolveLiveCode(
   findPrefixed?: (digits: string) => Promise<string[]>,
 ): Promise<string> {
   const byDigits = async (digits: string): Promise<string | null> => {
-    if (!findPrefixed || !/^\d{5,6}$/.test(digits)) return null;
+    if (!findPrefixed || !/^\d{3,6}$/.test(digits)) return null;
     const re = new RegExp(`^[A-Z]{1,3}${digits}$`);
     const found = [...new Set((await findPrefixed(digits)).map((c) => String(c || '').toUpperCase()).filter((c) => re.test(c)))];
     return found.length === 1 ? found[0] : null;

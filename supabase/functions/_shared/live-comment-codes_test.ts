@@ -48,7 +48,10 @@ async function run() {
   // Número puro: só aceita se houver UM produto com prefixo na loja
   eq("99999 sem produto: fica número (não encontrado)", await resolve("99999"), { code: "99999", qty: 1 });
   eq("12345 com C12345 e T12345: ambíguo, não escolhe", await resolve("12345"), { code: "12345", qty: 1 });
-  eq("4 dígitos puro não é código", live("4883"), []);
+  eq("4883 sozinho: número puro (só vale se existir na loja)", live("4883"), [{ code: "4883", qty: 1, bare: true }]);
+  eq("476 x2 sozinho", live("476 x2"), [{ code: "476", qty: 2, bare: true }]);
+  eq("476 no meio da frase não é código", live("tenho 476 reais"), []);
+  eq("2 dígitos não é código", live("12"), []);
   eq("telefone não é código", live("meu zap 11987654321"), []);
   eq("CEP não é código", live("cep 01310-100"), []);
   eq("preço não é código", live("custa 12345,00?"), []);

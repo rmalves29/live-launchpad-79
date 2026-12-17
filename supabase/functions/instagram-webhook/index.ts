@@ -415,7 +415,7 @@ Deno.serve(async (req) => {
           },
           async (digits) => {
             const { data } = await supabase.from('products').select('code')
-              .eq('tenant_id', tenantId).eq('is_active', true).ilike('code', `%${escapeLikeExact(digits)}`).limit(20);
+              .eq('tenant_id', tenantId).eq('is_active', true).filter('code', 'imatch', `^[A-Z]{1,3}${digits}$`).limit(20);
             return (data || []).map((p: any) => String(p.code || ''));
           },
         );
