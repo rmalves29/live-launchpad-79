@@ -354,7 +354,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
       const data = await callFunction('uazapi-instance-manager', provisioning
         ? { action: 'provision', tenant_id: tenant.id, name: (connName || tenant.name || '').trim() }
         : { action: 'connect', tenant_id: tenant.id });
-      if (provisioning && data?.success) await loadIntegration();
+      if ((provisioning || data?.created) && data?.success) await loadIntegration();
       if (data?.qrCode) {
         // uazapi retorna QR em base64 puro — adicionar prefixo de data URI se necessário
         const qrSrc = data.qrCode.startsWith('data:') ? data.qrCode : `data:image/png;base64,${data.qrCode}`;

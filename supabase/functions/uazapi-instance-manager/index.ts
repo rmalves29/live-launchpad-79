@@ -57,7 +57,11 @@ Deno.serve(async (req) => {
       ? { url: integration.uazapi_url, token: integration.uazapi_token }
       : null;
 
-    switch (action) {
+    // Loja sem conexão que clicou em "Gerar novo QR Code"/"Reconectar" (tela com dados velhos de outra loja):
+    // em vez de responder "Credenciais uazapi não configuradas", cria a conexão automática.
+    const acao = (action === "connect" || action === "qrcode") && !cfg ? "provision" : action;
+
+    switch (acao) {
       case "provision": {
         // Conexão automática (02/12/2026): a loja digita um nome e clica em Gerar QR Code; o servidor cria a
         // instância na uazapi com o admin token da plataforma (guardado na conexão da Manuela/Jarvis, nunca
@@ -189,7 +193,7 @@ Deno.serve(async (req) => {
       }
 
       default:
-        return json({ error: `Action inválida: ${action}` }, 400);
+        return json({ error: `Action inválida: ${acao}` }, 400);
     }
   } catch (e: any) {
     console.error("[uazapi-instance-manager] Error:", e.message);
