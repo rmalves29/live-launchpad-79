@@ -8,10 +8,15 @@ import { Loader2, Search, Phone, Eye, History } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { formatBrasiliaDateLong } from '@/lib/date-utils';
 import { ZoomableImage } from '@/components/ui/zoomable-image';
+import type { CheckoutLookupType } from '@/lib/social-handle';
 import { formatCurrency, isPickupAwaitingPayment, type Order } from './tipos';
 
 export interface HistoricoPedidosCardProps {
   isAmarTheme: boolean;
+  historyType: CheckoutLookupType;
+  setHistoryType: (v: CheckoutLookupType) => void;
+  historyHandle: string;
+  setHistoryHandle: (v: string) => void;
   historyPhone: string;
   /** recebe o texto digitado; a página aplica a máscara */
   onHistoryPhoneChange: (v: string) => void;
@@ -23,7 +28,7 @@ export interface HistoricoPedidosCardProps {
   setSelectedHistoryOrder: (o: Order | null) => void;
 }
 
-export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhoneChange, searchPaidOrdersHistory, loadingHistory, historySearched, paidOrders, selectedHistoryOrder, setSelectedHistoryOrder }: HistoricoPedidosCardProps) {
+export function HistoricoPedidosCard({ isAmarTheme, historyType, setHistoryType, historyHandle, setHistoryHandle, historyPhone, onHistoryPhoneChange, searchPaidOrdersHistory, loadingHistory, historySearched, paidOrders, selectedHistoryOrder, setSelectedHistoryOrder }: HistoricoPedidosCardProps) {
   const { toast } = useToast();
   return (
     <Card className="overflow-hidden border-0 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 bg-white dark:bg-slate-800/50 backdrop-blur-sm">
@@ -39,16 +44,55 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
         </div>
       </CardHeader>
       <CardContent className="p-6 space-y-4">
+        <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Buscar histórico por">
+          {([
+            { value: 'phone', label: 'Telefone' },
+            { value: 'instagram', label: '@ Instagram' },
+            { value: 'tiktok', label: '@ TikTok' },
+          ] as const).map((opt) => (
+            <Button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={historyType === opt.value}
+              variant={historyType === opt.value ? 'default' : 'outline'}
+              className="h-10"
+              onClick={() => setHistoryType(opt.value)}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
         <div className="flex gap-3">
           <div className="relative flex-1">
-            <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="(31) 99999-9999"
-              value={historyPhone}
-              onChange={(e) => onHistoryPhoneChange(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && searchPaidOrdersHistory()}
-              className="pl-10 h-12 text-base border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-blue-500/20"
-            />
+            {historyType === 'phone' ? (
+              <>
+                <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input
+                  aria-label="Telefone"
+                  placeholder="(31) 99999-9999"
+                  value={historyPhone}
+                  onChange={(e) => onHistoryPhoneChange(e.target.value)}
+                  onKeyPress={(e) => e.key === 'Enter' && searchPaidOrdersHistory()}
+                  className="pl-10 h-12 text-base border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-blue-500/20"
+                />
+              </>
+            ) : (
+              <>
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">@</span>
+                <Input
+                  aria-label={historyType === 'tiktok' ? 'Seu @ do TikTok' : 'Seu @ do Instagram'}
+                  placeholder="seuusuario"
+                  value={historyHandle}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  maxLength={61}
+                  onChange={(e) => setHistoryHandle(e.target.value.replace(/^@+/, ''))}
+                  onKeyPress={(e) => e.key === 'Enter' && searchPaidOrdersHistory()}
+                  className="pl-9 h-12 text-base border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-blue-500/20"
+                />
+              </>
+            )}
           </div>
           <Button 
             onClick={searchPaidOrdersHistory} 
@@ -70,7 +114,7 @@ export function HistoricoPedidosCard({ isAmarTheme, historyPhone, onHistoryPhone
             <div className="text-center py-10 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
               <History className="h-12 w-12 mx-auto text-slate-300 dark:text-slate-600 mb-3" />
               <p className="text-muted-foreground font-medium">Nenhum pedido encontrado</p>
-              <p className="text-sm text-muted-foreground/70 mt-1">Não há pedidos pagos para este telefone</p>
+              <p className="text-sm text-muted-foreground/70 mt-1">{historyType === 'phone' ? 'Não há pedidos pagos para este telefone' : 'Não há pedidos pagos para este @. Tente pelo telefone.'}</p>
             </div>
           ) : (
             <div className="space-y-4 mt-4">

@@ -152,6 +152,8 @@ const PublicCheckout = () => {
   }, [tenant]);
   const [pushAskedFor, setPushAskedFor] = useState<string | null>(null);
   const [historyPhone, setHistoryPhone] = useState('');
+  const [historyType, setHistoryType] = useState<CheckoutLookupType>('phone');
+  const [historyHandle, setHistoryHandle] = useState('');
   const [orders, setOrders] = useState<Order[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [searched, setSearched] = useState(false);
@@ -1198,6 +1200,7 @@ const PublicCheckout = () => {
         await searchOrders();
         // o pedido sai dos "em aberto" e aparece no histórico como Pago (a concluir na loja)
         const historyFrom = byHandle ? contactPhone : phone;
+        setHistoryType('phone');
         setHistoryPhone(historyFrom);
         setHistorySearched(true);
         await loadPaidOrdersHistory(normalizeForStorage(historyFrom));
@@ -1418,20 +1421,27 @@ const PublicCheckout = () => {
   };
 
   const searchPaidOrdersHistory = async () => {
-    if (!historyPhone.trim() || !tenant) return;
-    
+    if (!tenant) return;
+    if (historyType !== 'phone') {
+      const handle = cleanHandle(historyHandle);
+      if (!handle) return;
+      setHistorySearched(true);
+      loadPaidOrdersHistory('', { lookup_type: historyType, handle });
+      return;
+    }
+    if (!historyPhone.trim()) return;
     const normalizedPhone = normalizeForStorage(historyPhone);
     setHistorySearched(true);
     loadPaidOrdersHistory(normalizedPhone);
   };
 
-  const loadPaidOrdersHistory = async (normalizedPhone: string) => {
+  const loadPaidOrdersHistory = async (normalizedPhone: string, porArroba?: { lookup_type: CheckoutLookupType; handle: string }) => {
     if (!tenant) return;
 
     setLoadingHistory(true);
     try {
       const { data: checkoutOrders, error: checkoutOrdersError } = await supabase.functions.invoke('public-checkout-orders', {
-        body: { tenant_slug: slug!, customer_phone: normalizedPhone }
+        body: { tenant_slug: slug!, ...(porArroba ?? { customer_phone: normalizedPhone }) }
       });
 
       if (checkoutOrdersError) throw checkoutOrdersError;
@@ -1445,8 +1455,10 @@ const PublicCheckout = () => {
         .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
       setPaidOrders(ordersWithItems);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Erro ao carregar histórico:', error);
+      setPaidOrders([]);
+      if (porArroba) toast({ title: 'Não foi possível buscar', description: error?.message || 'Tente pelo telefone.', variant: 'destructive' });
     } finally {
       setLoadingHistory(false);
     }
@@ -2132,6 +2144,10 @@ const PublicCheckout = () => {
         {/* Histórico de Pedidos Pagos - Card com busca separada */}
         <HistoricoPedidosCard
           isAmarTheme={isAmarTheme}
+          historyType={historyType}
+          setHistoryType={(v) => { setHistoryType(v); setHistorySearched(false); setPaidOrders([]); }}
+          historyHandle={historyHandle}
+          setHistoryHandle={setHistoryHandle}
           historyPhone={historyPhone}
           onHistoryPhoneChange={(v) => handlePhoneChange(v, setHistoryPhone)}
           searchPaidOrdersHistory={searchPaidOrdersHistory}

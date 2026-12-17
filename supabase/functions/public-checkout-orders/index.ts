@@ -160,7 +160,11 @@ Deno.serve(async (req) => {
       // Só expõe o código de rastreio para a cliente quando a postagem foi confirmada
       melhor_envio_tracking_code: order.tracking_posted ? order.melhor_envio_tracking_code : null,
       tracking_posted: undefined,
-      ...(lookupType !== "phone" ? { customer_phone: maskPhone(order.customer_phone) } : {}),
+      ...(lookupType !== "phone" ? {
+        customer_phone: maskPhone(order.customer_phone),
+        // o @ é público: quem busca por ele vê só o primeiro nome
+        customer_name: String(order.customer_name ?? "").trim().split(/\s+/)[0] || null,
+      } : {}),
       items: order.cart_id ? (itemsByCartId.get(order.cart_id) || []) : [],
     }));
 
