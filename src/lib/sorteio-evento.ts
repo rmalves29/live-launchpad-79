@@ -59,13 +59,15 @@ type Identificavel = Pick<Participante, 'phone' | 'instagram' | 'tiktok'>;
 
 /**
  * O que aparece na roleta e no resultado.
- * Live e Bazar: @ do Instagram; sem ele, o @ do TikTok; sem nenhum @, o telefone.
+ * Live: @ do Instagram; sem ele, o telefone (ou o @ do TikTok quando não há telefone).
+ * Bazar: telefone (o @ só entra quando o pedido não tem telefone).
  */
-export function identificacao(p: Identificavel, mascarar: boolean): string {
+export function identificacao(p: Identificavel, tipo: TipoEvento, mascarar: boolean): string {
   const tel = p.phone ? (mascarar ? telefoneMascarado(p.phone) : telefoneCompleto(p.phone)) : '';
   const ig = p.instagram ? `@${p.instagram.replace(/^@+/, '')}` : '';
   const tk = p.tiktok ? `@${p.tiktok.replace(/^@+/, '')}` : '';
-  return ig || tk || tel || '—';
+  if (tipo === 'live') return ig || tel || tk || '—';
+  return tel || ig || tk || '—';
 }
 
 /** Antes de iniciar, os nomes sobem devagar para dar tempo de ler: 1 nome por segundo. */
