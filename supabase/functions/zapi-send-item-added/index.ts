@@ -523,7 +523,11 @@ serve(async (req) => {
       const checkoutUrl = await getCheckoutUrl(supabase, tenant_id, formattedPhone);
       const template = templateResult.content || (credentials as any).templateItemAdded || getDefaultTemplateItemAdded();
       const baseMessage = formatMessage(template, body, { ...orderCtx, consolidated }).replace(/\{\{\s*link_checkout\s*\}\}|\{\s*link_checkout\s*\}/g, checkoutUrl).replace(/\{\{\s*checkout_url\s*\}\}|\{\s*checkout_url\s*\}/g, checkoutUrl);
-      const message = prependGreeting(addMessageVariation(baseMessage, false));
+      // Saudação aleatória antes do texto ("Olá! Espero que esteja tudo bem."). A loja pode desligar: tenants.menu_flags.sem_saudacao = true.
+      const { data: greetTenant } = await supabase.from("tenants").select("menu_flags").eq("id", tenant_id).maybeSingle();
+      const semSaudacao = (greetTenant as any)?.menu_flags?.sem_saudacao === true;
+      const variedMessage = addMessageVariation(baseMessage, false);
+      const message = semSaudacao ? variedMessage : prependGreeting(variedMessage);
       let useButton = false;
       let resolvedButtonUrl: string | null = null;
       if ((credentials as any).buttonEnabled) {
