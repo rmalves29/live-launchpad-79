@@ -228,6 +228,13 @@ interface CorreiosCredentials {
   integration_id: string;
   // códigos de PAC / SEDEX / Mini Envios no contrato desta empresa (vazio = códigos padrão do sistema)
   codigos_servico: CodigosServico;
+  // true = a empresa só calcula frete com este contrato; criar pré-postagem/etiqueta é recusado
+  etiquetas_bloqueadas: boolean;
+}
+
+function etiquetasBloqueadas(serviceCodes: unknown): boolean {
+  const v = (serviceCodes as any)?.BloquearEtiquetas;
+  return v === true || v === "true";
 }
 
 async function getCredentials(
@@ -263,6 +270,7 @@ async function getCredentials(
     webhook_secret: record.webhook_secret ? String(record.webhook_secret) : null,
     integration_id: String(record.id || ""),
     codigos_servico: parseCodigosServico(record.service_codes),
+    etiquetas_bloqueadas: etiquetasBloqueadas(record.service_codes),
   };
 }
 
@@ -1157,6 +1165,7 @@ async function autoSweep(supabase: any) {
   const { data: integs } = await supabase.from("shipping_integrations").select("tenant_id, service_codes").eq("provider", "correios").eq("is_active", true);
   const tenants: string[] = (integs || [])
     .filter((i: any) => i.service_codes && (i.service_codes.AutoRemessa === true || i.service_codes.AutoRemessa === "true"))
+    .filter((i: any) => !etiquetasBloqueadas(i.service_codes))
     .map((i: any) => i.tenant_id);
   if (!tenants.length) return { success: true, empresas: 0, criadas: 0 };
 
@@ -1257,6 +1266,16 @@ Deno.serve(async (req) => {
     }
 
     const creds = await getCredentials(supabase, tenant_id);
+
+    // Empresa que usa o contrato dos Correios de outra (só para calcular frete) não gera etiqueta por aqui:
+    // shipping_integrations.service_codes.BloquearEtiquetas = true
+    if (creds.etiquetas_bloqueadas && (action === "create_prepostagem" || action === "create_shipment")) {
+      log(`BLOQUEADO: ${action} | tenant ${tenant_id} está com a geração de etiquetas dos Correios bloqueada`);
+      return new Response(
+        JSON.stringify({ success: false, blocked: true, error: "A geração de etiquetas pelos Correios está desativada para esta loja. Fale com o suporte da Cartzy." }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
     if (action === "create_prepostagem") {
       const result = await actionCreatePrepostagem(supabase, creds, body);
