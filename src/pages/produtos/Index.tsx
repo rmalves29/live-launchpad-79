@@ -198,9 +198,10 @@ const Produtos = () => {
     try {
       setLoading(true);
       // ATENÇÃO: mesmo com range grande, o PostgREST pode impor um max-rows (comum: 1000).
-      // Então buscamos em páginas de 1000 e concatenamos até completar ou atingir 9999.
+      // Então buscamos em páginas de 1000 e concatenamos até acabar.
+      // O teto era 9.999: loja com mais produtos que isso deixava de ver (e de achar na busca) os mais antigos.
       const pageSize = 1000;
-      const maxTotal = 9999;
+      const maxTotal = 100000;
 
       let all: Product[] = [];
       let from = 0;
@@ -213,6 +214,7 @@ const Produtos = () => {
           .from('products')
           .select('*', { count: from === 0 ? 'exact' : undefined })
           .order('created_at', { ascending: false })
+          .order('id', { ascending: false }) // desempate: importação em massa grava vários no mesmo instante
           .range(from, to);
 
         if (error) throw error;
