@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 // Loja da Live > Pré-cadastro: liga/desliga o formulário de entrada da vitrine e lista os leads
 // (busca, exportar CSV, excluir a pedido da cliente).
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -85,7 +86,7 @@ export function LiveLeadsManager() {
   }
 
   async function remove(lead: Lead) {
-    if (!window.confirm(`Excluir o cadastro de ${lead.name}? Isso não pode ser desfeito.`)) return;
+    if (!await confirmar(`Excluir o cadastro de ${lead.name}? Isso não pode ser desfeito.`)) return;
     const { error } = await supabase.from('live_leads' as any).delete().eq('id', lead.id);
     if (error) { toast({ title: 'Não foi possível excluir', description: error.message, variant: 'destructive' }); return; }
     setLeads((prev) => prev.filter((l) => l.id !== lead.id));

@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 // Loja da Live > Kits: kit com escolha das peças ("3 peças por R$ 49,90"). A loja cria o kit e escolhe os modelos
 // (produto pai ou avulso; variações seguem). O preço é aplicado no servidor a cada grupo completo de peças elegíveis.
 import { useCallback, useEffect, useState } from 'react';
@@ -96,7 +97,7 @@ export function KitsManager() {
   }
 
   async function removeKit(k: KitRow) {
-    if (!window.confirm(`Excluir o kit "${k.name}"? Pedidos já feitos não mudam.`)) return;
+    if (!await confirmar(`Excluir o kit "${k.name}"? Pedidos já feitos não mudam.`)) return;
     const { error } = await db.from('live_kits').delete().eq('id', k.id);
     if (error) { toast({ title: 'Não foi possível excluir', description: error.message, variant: 'destructive' }); return; }
     if (editing === k.id) setEditing(null);

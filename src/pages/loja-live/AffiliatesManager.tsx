@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -215,7 +216,7 @@ export function AffiliatesManager() {
   }
 
   async function renewToken(a: Affiliate) {
-    if (!window.confirm(`Gerar um novo link da página de ${a.name}? O link antigo para de funcionar.`)) return;
+    if (!await confirmar(`Gerar um novo link da página de ${a.name}? O link antigo para de funcionar.`)) return;
     setBusyId(a.id);
     const token = (crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, ''));
     const { error } = await supabase.from('affiliates' as any).update({ access_token: token, updated_at: new Date().toISOString() } as any).eq('id', a.id);
@@ -228,7 +229,7 @@ export function AffiliatesManager() {
   async function markPaid(a: Affiliate) {
     const s = stats.get(a.id);
     if (!s || s.toPay <= 0) return;
-    if (!window.confirm(`Marcar ${money(s.toPay)} de comissão de ${a.name} como paga?`)) return;
+    if (!await confirmar(`Marcar ${money(s.toPay)} de comissão de ${a.name} como paga?`)) return;
     setBusyId(a.id);
     const { error } = await (supabase.from('orders') as any).update({ affiliate_paid_at: new Date().toISOString() } as any)
       .eq('tenant_id', tenant!.id).eq('affiliate_id' as any, a.id).eq('is_paid', true).eq('is_cancelled', false).is('affiliate_paid_at' as any, null);

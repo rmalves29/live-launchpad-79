@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
@@ -882,7 +883,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
     const blingNote = ord?.bling_order_id
       ? '\n\nAtenção: este pedido já foi enviado ao Bling. Cancele-o lá também, porque o estoque do Bling não é devolvido automaticamente.'
       : '';
-    if (!confirm(`Tem certeza que deseja excluir este pedido?${blingNote}`)) return;
+    if (!await confirmar(`Tem certeza que deseja excluir este pedido?${blingNote}`)) return;
 
     try {
       // Devolve o estoque antes de apagar (atômico e uma vez só; pedido pago nunca devolve por aqui).
@@ -938,7 +939,7 @@ const Live = ({ platform = 'instagram' }: { platform?: HandlePlatform }) => {
   };
 
   const handleDeleteCartItem = async (order: Order, item: CartItem) => {
-    if (!confirm(`Remover "${item.product_name || item.product_code}" deste pedido?`)) return;
+    if (!await confirmar(`Remover "${item.product_name || item.product_code}" deste pedido?`)) return;
     
     setDeletingItems(prev => new Set(prev).add(item.id));
     try {

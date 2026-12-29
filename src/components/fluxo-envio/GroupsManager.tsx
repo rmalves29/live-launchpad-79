@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -175,7 +176,7 @@ export default function GroupsManager() {
   };
 
   const deleteGroup = async (id: string) => {
-    if (!confirm('Remover este grupo do gerenciamento?')) return;
+    if (!await confirmar('Remover este grupo do gerenciamento?')) return;
     await supabase.from('fe_groups' as any).delete().eq('id', id);
     fetchGroups();
   };

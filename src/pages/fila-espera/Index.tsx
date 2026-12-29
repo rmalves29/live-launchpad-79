@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -227,7 +228,7 @@ export default function FilaEsperaPage() {
   });
 
   async function remove(id: number) {
-    if (!confirm('Remover esta cliente da fila?')) return;
+    if (!await confirmar('Remover esta cliente da fila?')) return;
     const { error } = await supabase.from('product_waitlist').update({ status: 'cancelled' }).eq('id', id);
     if (error) toast({ title: 'Erro', description: error.message, variant: 'destructive' });
     else { toast({ title: 'Removida da fila' }); load(); }

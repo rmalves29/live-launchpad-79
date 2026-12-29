@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -405,7 +406,7 @@ useEffect(() => {
     const productCode = item.product?.code || item.product_code || '';
     const qtyToReturn = item.qty || 1;
     
-    if (!confirm(`Tem certeza que deseja cancelar ${productName}? Uma mensagem será enviada ao cliente.`)) {
+    if (!await confirmar(`Tem certeza que deseja cancelar ${productName}? Uma mensagem será enviada ao cliente.`)) {
       return;
     }
 
@@ -604,7 +605,7 @@ useEffect(() => {
   const handleRemoveCoupon = async () => {
     if (!order || isPaid) return;
     if (!couponCode && !couponDiscount) return;
-    if (!confirm(`Remover o cupom "${couponCode || ''}" deste pedido? O total será recalculado.`)) return;
+    if (!await confirmar(`Remover o cupom "${couponCode || ''}" deste pedido? O total será recalculado.`)) return;
     setRemovingCoupon(true);
     try {
       const { error } = await supabaseTenant

@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 /**
  * Olist ERP: envio de produtos do Cartzy para o Olist (paridade com o "enviar produto" do Bling).
  * Produto com o mesmo código no Olist só é vinculado; o resto é cadastrado como produto simples, sem estoque inicial
@@ -32,7 +33,7 @@ export default function OlistPushPanel({ tenantId }: { tenantId: string }) {
 
   // repete a ação em lotes pequenos (limite do Olist: 60 requisições/min) até acabar ou até o usuário parar
   async function loop(action: 'push' | 'prices') {
-    if (action === 'push' && !window.confirm('Enviar ao Olist os produtos do Cartzy que ainda não têm vínculo? Os que já existem no Olist (mesmo código) só são vinculados.')) return;
+    if (action === 'push' && !await confirmar('Enviar ao Olist os produtos do Cartzy que ainda não têm vínculo? Os que já existem no Olist (mesmo código) só são vinculados.')) return;
     setBusy(action); stopRef.current = false;
     let after = 0, a = 0, b = 0, c = 0;
     const errors: string[] = [];

@@ -8,12 +8,13 @@ import cartzyLogo from '@/assets/cartzy-logo.png';
 import { TenantSwitcher } from '@/components/TenantSwitcher';
 import { NavLink } from 'react-router-dom';
 import { AnnouncementPopup } from '@/components/AnnouncementPopup';
+import { GlobalSearch } from './GlobalSearch';
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row w-full bg-[#f9fafb]">
+    <div className="app-shell min-h-screen flex flex-col lg:flex-row w-full bg-[#f9fafb]">
       {/* Mobile top bar — full width, above everything */}
       <div className="lg:hidden sticky top-0 z-40 bg-white border-b border-[#e5e7eb] flex items-center justify-between px-3 h-14 w-full">
         <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
@@ -29,8 +30,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         <NavLink to="/" className="flex items-center">
           <img src={cartzyLogo} alt="Cartzy" className="h-9 w-auto object-contain" />
         </NavLink>
-        <div className="min-w-0 max-w-[180px]">
-          <TenantSwitcher />
+        <div className="flex min-w-0 items-center gap-1">
+          <div className="lg:hidden"><GlobalSearch compact /></div>
+          <div className="min-w-0 max-w-[150px]">
+            <TenantSwitcher />
+          </div>
         </div>
       </div>
 

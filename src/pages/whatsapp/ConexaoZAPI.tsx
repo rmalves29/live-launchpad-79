@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -373,7 +374,7 @@ export default function ConexaoZAPI({ restrictToUazapi = false }: ConexaoZAPIPro
 
   const disconnectUazapi = async () => {
     if (!tenant?.id) return;
-    if (!confirm('Desconectar a sessão uazapi?')) return;
+    if (!await confirmar('Desconectar a sessão uazapi?')) return;
     setIsReconnecting(true);
     try {
       const data = await callFunction('uazapi-instance-manager', { action: 'disconnect', tenant_id: tenant.id });

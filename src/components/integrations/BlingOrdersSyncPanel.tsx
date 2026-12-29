@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState } from 'react';
 import { useQuery, QueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -282,7 +283,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
       return;
     }
 
-    if (!confirm(`⚠️ Isso vai criar um NOVO pedido no Bling para o pedido #${orderId}.\nO pedido antigo no Bling NÃO será excluído automaticamente — você precisará excluí-lo manualmente.\n\nDeseja continuar?`)) {
+    if (!await confirmar(`⚠️ Isso vai criar um NOVO pedido no Bling para o pedido #${orderId}.\nO pedido antigo no Bling NÃO será excluído automaticamente — você precisará excluí-lo manualmente.\n\nDeseja continuar?`)) {
       return;
     }
 
@@ -361,7 +362,7 @@ export default function BlingOrdersSyncPanel({ tenantId, queryClient, setScopeEr
       
       // Confirmar com o usuário
       const confirmMessage = `Foram encontrados ${dryRunResult.total_orders} pedido(s) com frete para corrigir. Deseja continuar?`;
-      if (!confirm(confirmMessage)) {
+      if (!await confirmar(confirmMessage)) {
         toast.info('Correção cancelada');
         return;
       }

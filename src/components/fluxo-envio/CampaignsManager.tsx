@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -170,7 +171,7 @@ export default function CampaignsManager() {
   };
 
   const deleteCampaign = async (id: string) => {
-    if (!confirm('Excluir esta campanha?')) return;
+    if (!await confirmar('Excluir esta campanha?')) return;
     await supabase.from('fe_campaigns' as any).delete().eq('id', id);
     fetchCampaigns();
   };

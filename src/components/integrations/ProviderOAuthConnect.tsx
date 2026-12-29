@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 // Botão "Conectar com Mercado Pago / Melhor Envio" (OAuth): a lojista entra na conta dela, autoriza e volta conectada.
 // Só aparece quando o aplicativo do Cartzy no serviço está cadastrado (segredos no Supabase); sem isso, nada muda na tela.
 // O formulário de colar o token continua logo abaixo, para quem já usa assim.
@@ -76,7 +77,7 @@ export default function ProviderOAuthConnect({ tenantId, provider, onChanged }: 
   };
 
   const disconnect = async () => {
-    if (!window.confirm(`Desconectar a conta do ${label}? ${provider === 'mercado_pago' ? 'A loja para de receber pagamentos' : 'A loja para de cotar e gerar etiquetas'} até conectar de novo.`)) return;
+    if (!await confirmar(`Desconectar a conta do ${label}? ${provider === 'mercado_pago' ? 'A loja para de receber pagamentos' : 'A loja para de cotar e gerar etiquetas'} até conectar de novo.`)) return;
     setBusy('disconnect');
     try {
       const { data: r, error } = await supabase.functions.invoke('provider-oauth', { body: { action: 'disconnect', tenant_id: tenantId, provider } });

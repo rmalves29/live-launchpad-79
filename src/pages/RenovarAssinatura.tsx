@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -446,7 +447,7 @@ export default function RenovarAssinatura() {
                 size="sm"
                 disabled={cancelingRec}
                 onClick={async () => {
-                  if (!confirm("Cancelar renovação automática? Você manterá o acesso até o fim do ciclo já pago.")) return;
+                  if (!await confirmar("Cancelar renovação automática? Você manterá o acesso até o fim do ciclo já pago.")) return;
                   setCancelingRec(true);
                   try {
                     const { data, error } = await supabase.functions.invoke("pagarme-cancel-subscription", {

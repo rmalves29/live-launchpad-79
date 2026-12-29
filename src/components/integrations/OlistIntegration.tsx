@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 /**
  * Olist ERP (API v3): conexão da conta (OAuth 2) e saúde do token.
  * O client_secret e os tokens nunca voltam para o navegador: tudo passa pela função olist-oauth, que devolve só o status.
@@ -111,7 +112,7 @@ export default function OlistIntegration({ tenantId }: { tenantId: string }) {
   });
 
   const disconnect = () => run('disconnect', async () => {
-    if (!window.confirm('Desconectar a Olist? As credenciais ficam salvas, mas será preciso autorizar de novo.')) return;
+    if (!await confirmar('Desconectar a Olist? As credenciais ficam salvas, mas será preciso autorizar de novo.')) return;
     await call({ action: 'disconnect' });
     toast.success('Olist desconectada.');
     await refetch();

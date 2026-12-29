@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -356,7 +357,7 @@ export default function WhatsappTemplates() {
   };
 
   const handleDelete = async (template: Template) => {
-    if (!confirm('Tem certeza que deseja excluir este template?')) return;
+    if (!await confirmar('Tem certeza que deseja excluir este template?')) return;
     try {
       await deleteWhatsAppTemplate(template.type);
       toast.success('Template excluído');

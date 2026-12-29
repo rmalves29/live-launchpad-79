@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
+import { useBuscaParam } from '@/hooks/useBuscaParam';
 import type { DateRange } from 'react-day-picker';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
@@ -130,6 +131,8 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
     const [activeView, setActiveView] = useState<'dashboard' | 'management'>('dashboard');
     const [searchTerm, setSearchTerm] = useState('');
     const debouncedSearchTerm = useDebounce(searchTerm, 300);
+    // Veio da busca geral do topo: abre a lista já filtrada
+    useBuscaParam((termo) => { setSearchTerm(termo); setActiveView('management'); });
     const [productSearchTerm, setProductSearchTerm] = useState('');
     const debouncedProductSearch = useDebounce(productSearchTerm, 300);
 

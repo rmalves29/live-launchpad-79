@@ -739,3 +739,15 @@
 .theme-amar .hover\:bg-indigo-50:hover { background-color: #fdf2f8 !important; }
 .theme-amar .dark\:hover\:bg-blue-900\/20:hover,
 .theme-amar .dark\:hover\:bg-indigo-900\/20:hover { background-color: rgb(236 72 153 / 0.12) !important; }
+
+/* Toque no celular/tablet: botões só de ícone (24 a 32 px) ganham área mínima de 40 px dentro do painel.
+   Vale só para tela de toque e só dentro do painel (.app-shell); a loja pública e o checkout não mudam. */
+@media (pointer: coarse) {
+  .app-shell button[class*="h-6 w-6"],
+  .app-shell button[class*="h-7 w-7"],
+  .app-shell button[class*="h-8 w-8"],
+  .app-shell button[class*="h-9 w-9"] {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}

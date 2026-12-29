@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from 'react';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { useTenant } from '@/hooks/useTenant';
@@ -73,7 +74,7 @@ export default function EnviosAtivos() {
   }, [tenant?.id]);
 
   const cancelJob = async (job: Job) => {
-    if (!confirm(`Cancelar envio "${TYPE_LABEL[job.job_type] || job.job_type}" (${job.processed_items}/${job.total_items})?`)) return;
+    if (!await confirmar(`Cancelar envio "${TYPE_LABEL[job.job_type] || job.job_type}" (${job.processed_items}/${job.total_items})?`)) return;
     try {
       const { error } = await supabaseTenant
         .from('sending_jobs')

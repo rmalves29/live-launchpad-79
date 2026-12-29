@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -391,7 +392,7 @@ export const ShippingOptionsManager = ({ channel = 'bazar' }: { channel?: 'bazar
   };
 
   const handleDelete = async (option: ShippingOption) => {
-    if (!confirm(`Deseja realmente excluir a opção "${option.name}"?`)) return;
+    if (!await confirmar(`Deseja realmente excluir a opção "${option.name}"?`)) return;
 
     try {
       const { error } = await supabase

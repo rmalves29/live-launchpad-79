@@ -1,5 +1,8 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
+import { useBuscaParam } from '@/hooks/useBuscaParam';
+import { FieldError, fieldErrorClass } from '@/components/ui/field-error';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
@@ -90,6 +93,10 @@ const Produtos = () => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
+  useBuscaParam(setSearchTerm); // veio da busca geral do topo
+  // true depois de tentar salvar com campo obrigatório vazio: liga os avisos embaixo de cada campo
+  const [showRequired, setShowRequired] = useState(false);
+  useEffect(() => { if (!isDialogOpen) setShowRequired(false); }, [isDialogOpen]);
   const [selectedProducts, setSelectedProducts] = useState<number[]>([]);
   const [saleTypeFilter, setSaleTypeFilter] = useState<'ALL' | 'LIVE' | 'BAZAR'>('ALL');
   const [importing, setImporting] = useState(false);
@@ -261,13 +268,15 @@ const Produtos = () => {
 
   const handleSave = async () => {
     if (!formData.code || !formData.name || !formData.price) {
+      setShowRequired(true);
       toast({
-        title: 'Erro',
-        description: 'Preencha todos os campos obrigatórios',
+        title: 'Falta preencher',
+        description: [!formData.code && 'Código', !formData.name && 'Nome', !formData.price && 'Preço'].filter(Boolean).join(', '),
         variant: 'destructive'
       });
       return;
     }
+    setShowRequired(false);
 
     if (!formData.sale_type_bazar && !formData.sale_type_live) {
       toast({
@@ -976,7 +985,7 @@ const Produtos = () => {
       const activeIdx = Number((workbook as any).Workbook?.WBView?.[0]?.activeTab ?? 0);
       const sheetName = workbook.SheetNames[activeIdx] ?? workbook.SheetNames[0];
       if (workbook.SheetNames.length > 1) {
-        const ok = window.confirm(
+        const ok = await confirmar(
           `Esta planilha tem ${workbook.SheetNames.length} abas (${workbook.SheetNames.join(', ')}).\n\n` +
           `Vamos importar a aba "${sheetName}". Continuar?\n\n` +
           `Se for outra aba, cancele, deixe só a aba certa no arquivo e envie de novo.`
@@ -1057,7 +1066,7 @@ const Produtos = () => {
           lines.push('', `⚠️ ${sameName.length} produto(s) já estão cadastrados com o mesmo nome e outro código (vão ficar duplicados).`);
         }
         lines.push('', 'Confirma a importação?');
-        if (!window.confirm(lines.filter((l) => l !== undefined).join('\n'))) {
+        if (!await confirmar(lines.filter((l) => l !== undefined).join('\n'))) {
           setImporting(false);
           if (e.target) e.target.value = '';
           return;
@@ -1406,7 +1415,10 @@ const Produtos = () => {
                     value={formData.code}
                     onChange={(e) => setFormData({ ...formData, code: e.target.value })}
                     placeholder="Ex: C001"
+                    aria-invalid={showRequired && !formData.code}
+                    className={showRequired && !formData.code ? fieldErrorClass : undefined}
                   />
+                  <FieldError message={showRequired && !formData.code && 'Informe o código do produto.'} />
                 </div>
 
                 <div>
@@ -1429,7 +1441,10 @@ const Produtos = () => {
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     placeholder="Nome do produto"
+                    aria-invalid={showRequired && !formData.name}
+                    className={showRequired && !formData.name ? fieldErrorClass : undefined}
                   />
+                  <FieldError message={showRequired && !formData.name && 'Informe o nome do produto.'} />
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
@@ -1442,7 +1457,10 @@ const Produtos = () => {
                       value={formData.price}
                       onChange={(e) => setFormData({ ...formData, price: e.target.value })}
                       placeholder="0.00"
+                      aria-invalid={showRequired && !formData.price}
+                      className={showRequired && !formData.price ? fieldErrorClass : undefined}
                     />
+                    <FieldError message={showRequired && !formData.price && 'Informe o preço.'} />
                   </div>
                   <div>
                     <Label htmlFor="stock">

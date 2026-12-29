@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -136,7 +137,7 @@ export default function Comunicados() {
   };
 
   const remove = async (id: string) => {
-    if (!confirm('Excluir este comunicado?')) return;
+    if (!await confirmar('Excluir este comunicado?')) return;
     const { error } = await supabase.from('announcements').delete().eq('id', id);
     if (error) return toast.error(error.message);
     toast.success('Excluído');

@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -204,7 +205,7 @@ export function WhatsAppGroupsManager() {
   };
 
   const deleteGroup = async (group: AllowedGroup) => {
-    if (!confirm(`Remover "${group.group_name}" da lista de grupos permitidos?`)) return;
+    if (!await confirmar(`Remover "${group.group_name}" da lista de grupos permitidos?`)) return;
 
     try {
       const { error } = await supabaseTenant.raw

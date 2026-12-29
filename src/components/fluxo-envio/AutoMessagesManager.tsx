@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -272,11 +273,11 @@ export default function AutoMessagesManager() {
   };
 
   const deleteJoin = async (id: string) => {
-    if (!confirm('Remover?')) return;
+    if (!await confirmar('Remover?')) return;
     await supabase.from('fe_auto_messages' as any).delete().eq('id', id); fetchData();
   };
   const deleteLeave = async (id: string) => {
-    if (!confirm('Remover? Convites pendentes serão cancelados.')) return;
+    if (!await confirmar('Remover? Convites pendentes serão cancelados.')) return;
     await supabase.from('fe_return_automations' as any).delete().eq('id', id); fetchData();
   };
 

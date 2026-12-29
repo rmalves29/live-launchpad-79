@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
+import { useBuscaParam } from '@/hooks/useBuscaParam';
+import { FieldError, fieldErrorClass } from '@/components/ui/field-error';
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirmDialog } from '@/hooks/useConfirmDialog';
@@ -97,7 +99,11 @@ const Clientes = () => {
   const [saving, setSaving] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
+  useBuscaParam(setSearchTerm); // veio da busca geral do topo
   const [newCustomer, setNewCustomer] = useState({ phone: '', name: '', instagram: '', tiktok: '' });
+  // Aviso embaixo do campo Telefone; some sozinho quando o valor muda
+  const [phoneError, setPhoneError] = useState<{ value: string; message: string } | null>(null);
+  const phoneErrorMsg = phoneError && phoneError.value === newCustomer.phone ? phoneError.message : null;
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
@@ -257,23 +263,16 @@ const Clientes = () => {
 
   const createCustomer = async () => {
     if (!newCustomer.phone) {
-      toast({
-        title: 'Erro',
-        description: 'Informe o telefone',
-        variant: 'destructive'
-      });
+      setPhoneError({ value: newCustomer.phone, message: 'Informe o telefone.' });
       return;
     }
 
     const normalizedPhone = normalizePhone(newCustomer.phone);
     if (normalizedPhone.length < 9 || normalizedPhone.length > 13) {
-      toast({
-        title: 'Erro',
-        description: 'Telefone deve ter entre 9 e 13 dígitos',
-        variant: 'destructive'
-      });
+      setPhoneError({ value: newCustomer.phone, message: 'O telefone precisa ter entre 9 e 13 números, com DDD. Ex.: 31 99999-9999.' });
       return;
     }
+    setPhoneError(null);
 
     setSaving(true);
     try {
@@ -1136,11 +1135,16 @@ const Clientes = () => {
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Input
-                  placeholder="Telefone (obrigatório)"
-                  value={newCustomer.phone}
-                  onChange={(e) => setNewCustomer(prev => ({ ...prev, phone: e.target.value }))}
-                />
+                <div>
+                  <Input
+                    placeholder="Telefone (obrigatório)"
+                    value={newCustomer.phone}
+                    onChange={(e) => setNewCustomer(prev => ({ ...prev, phone: e.target.value }))}
+                    aria-invalid={!!phoneErrorMsg}
+                    className={phoneErrorMsg ? fieldErrorClass : undefined}
+                  />
+                  <FieldError message={phoneErrorMsg} />
+                </div>
                 <Input
                   placeholder="Nome completo (opcional)"
                   value={newCustomer.name}

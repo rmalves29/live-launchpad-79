@@ -5,6 +5,7 @@ import { TenantSwitcher } from '@/components/TenantSwitcher';
 import { HelpCircle } from 'lucide-react';
 import { getHelpPageMeta } from '@/lib/help-page-key';
 import { AdminAlertsBell } from '@/components/layout/AdminAlertsBell';
+import { GlobalSearch } from '@/components/layout/GlobalSearch';
 
 export function TopBar() {
   const { user, profile } = useAuth();
@@ -50,6 +51,8 @@ export function TopBar() {
 
   return (
     <div className="hidden lg:flex sticky top-0 z-30 bg-white border-b border-[#e5e7eb] h-14 items-center justify-end gap-3 px-6">
+      <GlobalSearch />
+
       {/* Tutoriais: disponível para todas as clientes (a lista só mostra os vídeos da área em que ela está) */}
       <Link
         to={`/ajuda?page=${encodeURIComponent(helpMeta.key)}`}

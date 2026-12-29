@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 // Loja da Live > Roleta: liga/desliga, regra dos giros, prêmios, giros extras por produto e resultados.
 // O sorteio acontece no banco quando o pedido da Loja da Live é pago (public.live_roulette_draw).
 import { useCallback, useEffect, useState } from 'react';
@@ -133,7 +134,7 @@ export function RouletteManager() {
   }
 
   async function removePrize(p: Prize) {
-    if (!window.confirm(`Excluir o prêmio "${p.name}"? Os resultados já sorteados continuam no histórico.`)) return;
+    if (!await confirmar(`Excluir o prêmio "${p.name}"? Os resultados já sorteados continuam no histórico.`)) return;
     const { error } = await supabase.from('live_roulette_prizes' as any).delete().eq('id', p.id);
     if (error) { toast({ title: 'Não foi possível excluir', description: error.message, variant: 'destructive' }); return; }
     loadPrizes();

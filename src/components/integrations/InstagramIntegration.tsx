@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 /**
  * Componente de Integração com Instagram Live
  * Conexão via OAuth (botão "Conectar Instagram")
@@ -237,8 +238,8 @@ export default function InstagramIntegration({ tenantId, tenantSlug }: Instagram
               </div>
               <Button
                 variant="outline"
-                onClick={() => {
-                  if (window.confirm('Desconectar o Instagram? Os comentários deixarão de virar pedidos até você reconectar.')) {
+                onClick={async () => {
+                  if (await confirmar('Desconectar o Instagram? Os comentários deixarão de virar pedidos até você reconectar.')) {
                     disconnectMutation.mutate();
                   }
                 }}

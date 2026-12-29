@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -33,7 +34,7 @@ export function ChargePending({ data, tenantId }: { data: any; tenantId: string 
 
   const charge = async (g: (typeof groups)[number]) => {
     const what = `${KIND_LABEL[g.kind] || 'Post'} de ${new Date(g.last).toLocaleDateString('pt-BR')}`;
-    if (!window.confirm(`Mandar a cobrança para ${g.count} cliente(s) que ainda não pagaram (${what})?`)) return;
+    if (!await confirmar(`Mandar a cobrança para ${g.count} cliente(s) que ainda não pagaram (${what})?`)) return;
     setBusy(g.media_id);
     const { data: r, error } = await supabase.functions.invoke('instagram-sales-processor', {
       body: { action: 'charge_media', tenant_id: tenantId, media_id: g.media_id },

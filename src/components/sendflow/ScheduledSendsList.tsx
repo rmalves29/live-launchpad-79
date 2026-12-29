@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenant } from '@/hooks/useTenant';
@@ -87,7 +88,7 @@ export default function ScheduledSendsList() {
   }, [load]);
 
   const cancel = async (job: ScheduledJob) => {
-    if (!window.confirm(`Cancelar o envio agendado para ${fmt(job.scheduled_at)}?`)) return;
+    if (!await confirmar(`Cancelar o envio agendado para ${fmt(job.scheduled_at)}?`)) return;
     setBusyId(job.id);
     try {
       const { error } = await supabase
@@ -130,7 +131,7 @@ export default function ScheduledSendsList() {
 
   const resume = async (job: ScheduledJob) => {
     const passed = !job.scheduled_at || new Date(job.scheduled_at) <= new Date();
-    if (passed && !window.confirm('O horário agendado já passou. Retomar e enviar agora?')) return;
+    if (passed && !await confirmar('O horário agendado já passou. Retomar e enviar agora?')) return;
     setBusyId(job.id);
     try {
       const nowIso = new Date().toISOString();

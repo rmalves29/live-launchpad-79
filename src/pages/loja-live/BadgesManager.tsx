@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 // Loja da Live > Selos: liga/desliga, selo automático "Mais vendido", selos da loja (nome + cor) e marcação por produto.
 // A vitrine percebe a mudança sozinha em poucos segundos (os selos entram na versão do catálogo).
 import { useCallback, useEffect, useState } from 'react';
@@ -90,7 +91,7 @@ export function BadgesManager() {
   }
 
   async function removeBadge(b: BadgeRow) {
-    if (!window.confirm(`Excluir o selo "${b.name}"? Ele sai de todos os produtos.`)) return;
+    if (!await confirmar(`Excluir o selo "${b.name}"? Ele sai de todos os produtos.`)) return;
     const { error } = await db.from('live_badges').delete().eq('id', b.id);
     if (error) { toast({ title: 'Não foi possível excluir', description: error.message, variant: 'destructive' }); return; }
     load();

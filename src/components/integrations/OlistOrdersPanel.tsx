@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 /**
  * Olist ERP: envio de pedidos pagos (contato, endereço, itens, frete), nota fiscal e rastreio de volta.
  * Tudo vem desligado. "Enviar sozinho" manda o pedido à Olist assim que ele fica pago (a cada 2 minutos o Cartzy confere),
@@ -80,7 +81,7 @@ export default function OlistOrdersPanel({ tenantId }: { tenantId: string }) {
   const resendOne = () => run('resend', async () => {
     const id = Number(orderId);
     if (!id) { toast.error('Informe o número do pedido do Cartzy.'); return; }
-    if (!window.confirm(`Reenviar o pedido #${id}? O pedido atual dele no Olist será cancelado e um novo será criado.`)) return;
+    if (!await confirmar(`Reenviar o pedido #${id}? O pedido atual dele no Olist será cancelado e um novo será criado.`)) return;
     const r = await call({ action: 'resend_order', order_id: id });
     if (r.success) toast.success(r.invoice?.ok ? 'Pedido reenviado e nota emitida.' : 'Pedido reenviado ao Olist.');
     else toast.error(r.error || 'Não foi possível reenviar.');

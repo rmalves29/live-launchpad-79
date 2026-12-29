@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -93,7 +94,7 @@ export default function Tutoriais() {
   }
 
   async function remove(t: Tutorial) {
-    if (!confirm(`Excluir "${t.title}"?`)) return;
+    if (!await confirmar(`Excluir "${t.title}"?`)) return;
     const { error } = await supabase.from('help_tutorials').delete().eq('id', t.id);
     if (error) return toast.error(error.message);
     toast.success('Excluído.');

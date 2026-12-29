@@ -1,3 +1,4 @@
+import { confirmar } from '@/lib/confirmar';
 import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -99,7 +100,7 @@ export function PostsTab({ data, tenantId }: { data: IgData; tenantId: string })
 
   const byMedia = useMemo(() => new Map(posts.map((p) => [p.media_id, p])), [posts]);
   const toggle = async (p: SalePost) => { await db.from('instagram_sale_posts').update({ is_active: !p.is_active }).eq('id', p.id); data.reload(); };
-  const remove = async (p: SalePost) => { if (confirm('Tirar este post da lista de posts que vendem?')) { await db.from('instagram_sale_posts').delete().eq('id', p.id); data.reload(); } };
+  const remove = async (p: SalePost) => { if (await confirmar('Tirar este post da lista de posts que vendem?')) { await db.from('instagram_sale_posts').delete().eq('id', p.id); data.reload(); } };
 
   return (
     <div className="space-y-4">
