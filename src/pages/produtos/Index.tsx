@@ -2,6 +2,7 @@ import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { useBuscaParam } from '@/hooks/useBuscaParam';
+import { ListSkeleton } from '@/components/ui/list-skeleton';
 import { FieldError, fieldErrorClass } from '@/components/ui/field-error';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -1832,10 +1833,7 @@ const Produtos = () => {
           </CardHeader>
           <CardContent>
             {loading ? (
-              <div className="flex items-center justify-center py-8">
-                <Loader2 className="h-6 w-6 animate-spin mr-2" />
-                <span>Carregando produtos...</span>
-              </div>
+              <ListSkeleton label="Carregando produtos" />
             ) : filteredProducts.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 Nenhum produto encontrado

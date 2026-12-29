@@ -1,3 +1,4 @@
+import { ListSkeleton } from '@/components/ui/list-skeleton';
 import { useState, useEffect } from 'react';
 import { DIAS_RECENTES, filtroRecentes, emLotes, buscarTodasPaginas } from '@/lib/etiquetas-periodo';
 import { supabaseTenant } from '@/lib/supabase-tenant';
@@ -1214,8 +1215,8 @@ const Etiquetas = () => {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <Loader2 className="h-8 w-8 animate-spin" />
+      <div className="mx-auto max-w-5xl p-4">
+        <ListSkeleton rows={8} label="Carregando etiquetas" />
       </div>
     );
   }

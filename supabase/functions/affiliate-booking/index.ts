@@ -6,6 +6,7 @@ import { formatBrt, isValidSlot, listSlots, normalizeAgenda } from "../_shared/a
 import { createMeetEvent, deleteEvent, googleConfigured, moveEvent } from "../_shared/google-calendar.ts";
 import { availableSlots, isSlotFree } from "../_shared/agenda-availability.ts";
 import { JARVIS_MINUTES, JARVIS_TENANT_ID, jarvisSlotFree, jarvisSlots } from "../_shared/jarvis-agenda.ts";
+import { enforceRateLimit } from "../_shared/rate-limit.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -105,6 +106,8 @@ async function authUser(req: Request) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
+    const rlBlocked = await enforceRateLimit(req, sb, "affiliate-booking", 60, 60);
+    if (rlBlocked) return rlBlocked;
     const body = await req.json().catch(() => ({}));
     const action = s(body?.action, 30);
     DRY = body?.dry_run === true && req.headers.get("Authorization") === `Bearer ${serviceKey}`;

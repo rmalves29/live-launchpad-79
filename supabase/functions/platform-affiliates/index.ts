@@ -1,6 +1,7 @@
 // Programa de afiliados da plataforma Cartzy: clique, landing, lead, cadastro de afiliado e PIX do afiliado.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { affiliateCodeFromName, normalizePhone, isValidEmail } from "./rules.ts";
+import { enforceRateLimit } from "../_shared/rate-limit.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -45,6 +46,8 @@ async function freeCode(nome: string) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
+    const rlBlocked = await enforceRateLimit(req, sb, "platform-affiliates", 120, 60);
+    if (rlBlocked) return rlBlocked;
     const body = await req.json().catch(() => ({}));
     const action = s(body?.action, 30);
 

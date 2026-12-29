@@ -247,7 +247,10 @@ export default function TenantIntegrationsPage() {
         </p>
 
         <Tabs defaultValue={new URLSearchParams(window.location.search).get('instagram_success') || new URLSearchParams(window.location.search).get('instagram_error') ? 'instagram' : 'bling'} className="w-full">
-          <TabsList className="flex flex-wrap h-auto gap-1 w-full bg-white border border-border">
+          {/* Abas agrupadas por assunto, para a loja não ver dezoito opções soltas de uma vez */}
+          <TabsList className="flex h-auto w-full flex-col items-stretch gap-2 border border-border bg-white p-2 [&_button[data-state=active]]:bg-primary/10 [&_button[data-state=active]]:text-primary [&_button[data-state=active]]:shadow-none">
+          <div className="flex flex-wrap items-center gap-1 [&:not(:has(button))]:hidden">
+            <span className="w-full shrink-0 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground sm:w-24">Venda</span>
           {en('instagram') && (
           <TabsTrigger value="instagram" className="flex items-center gap-2">
             <Instagram className="h-4 w-4" />
@@ -256,14 +259,13 @@ export default function TenantIntegrationsPage() {
             {instagramIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
           </TabsTrigger>
           )}
-          {showAdvancedIntegrations && en('bagy') && (
-            <TabsTrigger value="bagy" className="flex items-center gap-2">
-              <ShoppingBag className="h-4 w-4" />
-              <span className="hidden sm:inline">Bagy</span>
-              <span className="sm:hidden">BG</span>
-              {bagyIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
-            </TabsTrigger>
-          )}
+          <TabsTrigger value="obs" className="flex items-center gap-2">
+            <MonitorPlay className="h-4 w-4" />
+            <span>OBS Studio</span>
+          </TabsTrigger>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 [&:not(:has(button))]:hidden">
+            <span className="w-full shrink-0 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground sm:w-24">ERP</span>
           {en('bling') && (
           <TabsTrigger value="bling" className="flex items-center gap-2">
             <Building2 className="h-4 w-4" />
@@ -279,10 +281,6 @@ export default function TenantIntegrationsPage() {
             <span className="sm:hidden">Olist</span>
           </TabsTrigger>
           )}
-          <TabsTrigger value="obs" className="flex items-center gap-2">
-            <MonitorPlay className="h-4 w-4" />
-            <span>OBS Studio</span>
-          </TabsTrigger>
           {en('omie') && (
           <TabsTrigger value="omie" className="flex items-center gap-2">
             <Building2 className="h-4 w-4" />
@@ -291,6 +289,17 @@ export default function TenantIntegrationsPage() {
             {omieIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
           </TabsTrigger>
           )}
+          {showAdvancedIntegrations && en('bagy') && (
+            <TabsTrigger value="bagy" className="flex items-center gap-2">
+              <ShoppingBag className="h-4 w-4" />
+              <span className="hidden sm:inline">Bagy</span>
+              <span className="sm:hidden">BG</span>
+              {bagyIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
+            </TabsTrigger>
+          )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1 [&:not(:has(button))]:hidden">
+            <span className="w-full shrink-0 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground sm:w-24">Pagamento</span>
           {en('mercadopago') && (
           <TabsTrigger value="mercadopago" className="flex items-center gap-2">
             <CreditCard className="h-4 w-4" />
@@ -323,28 +332,15 @@ export default function TenantIntegrationsPage() {
             {asaasIntegration?.is_active && asaasIntegration?.api_key && <CheckCircle2 className="h-4 w-4 text-primary" />}
           </TabsTrigger>
           )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1 [&:not(:has(button))]:hidden">
+            <span className="w-full shrink-0 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground sm:w-24">Frete</span>
           {en('melhorenvio') && (
           <TabsTrigger value="melhorenvio" className="flex items-center gap-2">
             <Truck className="h-4 w-4" />
             <span className="hidden sm:inline">Melhor Envio</span>
             <span className="sm:hidden">ME</span>
             {melhorEnvioIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
-          </TabsTrigger>
-          )}
-          {en('mandae') && (
-          <TabsTrigger value="mandae" className="flex items-center gap-2">
-            <Package className="h-4 w-4" />
-            <span className="hidden sm:inline">Mandae</span>
-            <span className="sm:hidden">MD</span>
-            {mandaeIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
-          </TabsTrigger>
-          )}
-          {en('mandabem') && (
-          <TabsTrigger value="mandabem" className="flex items-center gap-2">
-            <Package className="h-4 w-4" />
-            <span className="hidden sm:inline">Manda Bem</span>
-            <span className="sm:hidden">MB</span>
-            {mandaBemIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
           </TabsTrigger>
           )}
           {en('superfrete') && (
@@ -371,7 +367,22 @@ export default function TenantIntegrationsPage() {
             {meusCorreiosIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
           </TabsTrigger>
           )}
-          {en('fretebarato') && <TabsTrigger value="fretebarato" className="flex items-center gap-2"><Truck className="h-4 w-4" /><span>Frete Barato</span></TabsTrigger>}
+          {en('mandae') && (
+          <TabsTrigger value="mandae" className="flex items-center gap-2">
+            <Package className="h-4 w-4" />
+            <span className="hidden sm:inline">Mandae</span>
+            <span className="sm:hidden">MD</span>
+            {mandaeIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
+          </TabsTrigger>
+          )}
+          {en('mandabem') && (
+          <TabsTrigger value="mandabem" className="flex items-center gap-2">
+            <Package className="h-4 w-4" />
+            <span className="hidden sm:inline">Manda Bem</span>
+            <span className="sm:hidden">MB</span>
+            {mandaBemIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
+          </TabsTrigger>
+          )}
           {en('frenet') && (
           <TabsTrigger value="frenet" className="flex items-center gap-2">
             <Truck className="h-4 w-4" />
@@ -380,6 +391,8 @@ export default function TenantIntegrationsPage() {
             {frenetIntegration?.is_active && <CheckCircle2 className="h-4 w-4 text-primary" />}
           </TabsTrigger>
           )}
+          {en('fretebarato') && <TabsTrigger value="fretebarato" className="flex items-center gap-2"><Truck className="h-4 w-4" /><span>Frete Barato</span></TabsTrigger>}
+          </div>
         </TabsList>
 
         {en('instagram') && (

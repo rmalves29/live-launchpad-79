@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { useBuscaParam } from '@/hooks/useBuscaParam';
+import { ListSkeleton, TableSkeletonRows } from '@/components/ui/list-skeleton';
 import type { DateRange } from 'react-day-picker';
 import { supabaseTenant } from '@/lib/supabase-tenant';
 import { supabase } from '@/integrations/supabase/client';
@@ -1999,9 +2000,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
             {/* MOBILE: Cards empilhados (substitui a tabela) */}
             <div className="md:hidden divide-y divide-[#d1d5db]">
               {loading ? (
-                <div className="text-center py-8">
-                  <Loader2 className="h-6 w-6 animate-spin mx-auto" />
-                </div>
+                <ListSkeleton label="Carregando pedidos" />
               ) : paginatedOrders.length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground text-sm">
                   {debouncedSearchTerm ? 'Nenhum pedido encontrado para esta busca' : 'Nenhum pedido encontrado'}
@@ -2188,11 +2187,7 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
               </TableHeader>
               <TableBody>
                 {loading ? (
-                  <TableRow>
-                    <TableCell colSpan={12} className="text-center py-8">
-                      <Loader2 className="h-6 w-6 animate-spin mx-auto" />
-                    </TableCell>
-                  </TableRow>
+                  <TableSkeletonRows colSpan={12} />
                 ) : paginatedOrders.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={12} className="text-center py-8 text-muted-foreground">
