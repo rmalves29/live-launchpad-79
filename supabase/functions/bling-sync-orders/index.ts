@@ -337,7 +337,7 @@ async function updateBlingContactAddress(
     municipio: string;
     uf: string;
   },
-  opts: { force?: boolean } = {}
+  opts: { force?: boolean; semDocumento?: boolean } = {}
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
   const force = opts.force === true;
   try {
@@ -350,9 +350,9 @@ async function updateBlingContactAddress(
       nome: addressData.nome,
       tipo: doc.length === 14 ? 'J' : 'F',
       situacao: 'A',
-      // Na 2ª tentativa (forçada) o documento fica de fora: se o CPF já estiver em outro contato do Bling,
-      // pelo menos endereço e e-mail entram.
-      ...(docOk && !force ? { numeroDocumento: doc } : {}),
+      // O CPF vai sempre. Só fica de fora na 2ª tentativa quando o próprio Bling recusou a 1ª por causa dele
+      // (CPF já usado em outro contato ou inválido): aí pelo menos endereço e e-mail entram.
+      ...(docOk && !opts.semDocumento ? { numeroDocumento: doc } : {}),
       telefone: addressData.telefone || undefined,
       celular: addressData.celular || undefined,
       email: addressData.email || undefined,
@@ -447,7 +447,8 @@ async function updateBlingContactWithRetry(
   console.log(`[bling-sync-orders] Contact ${contactId} update failed — retrying in forced mode after 1s`);
   await delay(1000);
 
-  const second = await updateBlingContactAddress(contactId, accessToken, addressData, { force: true });
+  const recusouDocumento = /numeroDocumento|já está cadastrado|ja esta cadastrado|CPF|CNPJ/i.test(String(first.error || ''));
+  const second = await updateBlingContactAddress(contactId, accessToken, addressData, { force: true, semDocumento: recusouDocumento });
   await logBlingSync(supabase, tenantId, 'update_contact_address', 'contact', context.orderId ?? null, contactId, second.ok ? 'success' : 'error', {
     attempt: 2,
     forced: true,
