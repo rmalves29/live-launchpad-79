@@ -63,6 +63,15 @@ async function run() {
   eq("tem 2 não vira código", live("tem 2 dessa?"), []);
   eq("C 12 (poucos dígitos) não junta", live("C 12").map((e) => e.code), []);
   eq("2xC76126", live("2xC76126"), [{ code: "C76126", qty: 2 }]);
+  // Quantidade (30/12/2026): formatos aceitos lançam N; "C123 10x" e "10x 48834" não lançam nada.
+  eq("10x C123", live("10x C123"), [{ code: "C123", qty: 10 }]);
+  eq("C123 x10", live("C123 x10"), [{ code: "C123", qty: 10 }]);
+  eq("C123x10", live("C123x10"), [{ code: "C123", qty: 10 }]);
+  eq("48834 x10", live("48834 x10"), [{ code: "48834", qty: 10, bare: true }]);
+  eq("C123 10x: não lança", live("C123 10x"), []);
+  eq("10x 48834: não lança", live("10x 48834"), []);
+  eq("2x C123 3x C456: os dois", live("2x C123 3x C456"), [{ code: "C123", qty: 2 }, { code: "C456", qty: 3 }]);
+  eq("C123 10x nos grupos: igual a antes", extractProductEntries("C123 10x"), [{ code: "C123", qty: 1 }]);
   eq("C370/24 x2", live("C370/24 x2"), [{ code: "C370/24", qty: 2 }]);
   eq("WhatsApp (sem live): C 48834 não muda", extractProductEntries("C 48834"), []);
   eq("WhatsApp (sem live): 48834 não vira código", extractProductEntries("48834"), []);

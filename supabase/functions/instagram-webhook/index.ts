@@ -280,7 +280,10 @@ Deno.serve(async (req) => {
         const mediaId = value.media?.id;
         const extractedCode = salesCtx ? firstProductEntry(commentText) : extractProductCode(commentText);
         const earlyProductCode = extractedCode?.normalized ?? null;
-        const requestedQty = extractedCode?.qty ?? 1;
+        // `let`: pedido maior que o estoque vira parcial (lança o que tem) — ver reserva abaixo.
+        let requestedQty = extractedCode?.qty ?? 1;
+        // Quantas peças a cliente pediu e não tinha (0 = pedido inteiro). Vai como aviso na mensagem de item adicionado.
+        let faltaramQty = 0;
         const isLiveComment = change.field === 'live_comments' || value.media?.media_product_type === 'LIVE';
         // Comentário de ensaio (modo simulação): cria a venda de verdade, mas não envia DM nem resposta.
         const isSimulated = typeof commentId === 'string' && commentId.startsWith('sim_');
@@ -521,10 +524,33 @@ Deno.serve(async (req) => {
 
         // Reserva ATÔMICA do estoque: o primeiro comentário a chegar leva a peça.
         // Se dois comentários disputam a última unidade, o banco serializa e só um recebe sucesso.
-        const { data: reservedStock, error: reserveError } = await supabase.rpc('reserve_product_stock', {
+        let { data: reservedStock, error: reserveError } = await supabase.rpc('reserve_product_stock', {
           p_product_id: product.id,
           p_qty: requestedQty,
         });
+
+        // Pedido maior que o estoque (pediu 10, tem 6): lança o que tem e avisa que faltaram 4.
+        // Lê o estoque de agora e reserva esse tanto, de novo de forma atômica (se outra cliente levar antes, cai em esgotado).
+        if (!reserveError && (reservedStock === null || reservedStock === undefined) && requestedQty > 1) {
+          const { data: fresh } = await supabase.from('products').select('stock').eq('id', product.id).maybeSingle();
+          const available = Math.floor(Number((fresh as any)?.stock ?? 0));
+          if (available >= 1 && available < requestedQty) {
+            const partial = await supabase.rpc('reserve_product_stock', { p_product_id: product.id, p_qty: available });
+            if (!partial.error && partial.data !== null && partial.data !== undefined) {
+              faltaramQty = requestedQty - available;
+              console.log(`[${timestamp}] [instagram-webhook] Pedido parcial: ${product.code} pediu ${requestedQty}, lançadas ${available}, faltaram ${faltaramQty}`);
+              requestedQty = available;
+              reservedStock = partial.data;
+              if (salesCtx && !isSimulated) {
+                await addToWaitlist(supabase, {
+                  tenant_id: tenantId, product_id: product.id, product_code: product.code,
+                  instagram_user_id: buyerId, username: buyerUsername || null, qty: faltaramQty,
+                  comment_id: commentId || null, live_session_id: isLiveComment ? salesCtx.session?.id ?? null : null,
+                });
+              }
+            }
+          }
+        }
 
         if (reserveError) {
           console.error(`[${timestamp}] [instagram-webhook] ❌ Stock reservation error for ${product.code}:`, reserveError.message);
@@ -931,7 +957,8 @@ Deno.serve(async (req) => {
 
         // WhatsApp direto se tem telefone
         if (hasPhone && order && !isSimulated) {
-          await triggerWhatsAppItemAdded(supabase, tenantId, customerData.phone, product, order, timestamp, requestedQty);
+          await triggerWhatsAppItemAdded(supabase, tenantId, customerData.phone, product, order, timestamp, requestedQty,
+            faltaramQty > 0 ? `⚠️ ${product.name}: separamos ${requestedQty} de ${requestedQty + faltaramQty}. As outras ${faltaramQty} esgotaram.` : undefined);
         }
       }
     }
@@ -1316,6 +1343,7 @@ async function triggerWhatsAppItemAdded(
   order: any,
   timestamp: string,
   qty: number = 1,
+  aviso?: string,
 ) {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -1334,6 +1362,7 @@ async function triggerWhatsAppItemAdded(
           product_code: product.code,
           quantity: qty,
           unit_price: (product.promotional_price && product.promotional_price > 0) ? product.promotional_price : product.price,
+          ...(aviso ? { aviso } : {}),
         }),
       }
     );

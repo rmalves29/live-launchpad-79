@@ -47,7 +47,9 @@ interface ItemAddedRequest {
   source_connected_phone?: string;
   // Envio acumulado da pausa anti-bloqueio (vem do item_added_flush_tick no banco)
   flush?: boolean;
-  consolidated_items?: Array<{ product_name: string; product_code: string; quantity: number; unit_price: number }>;
+  consolidated_items?: Array<{ product_name: string; product_code: string; quantity: number; unit_price: number; aviso?: string }>;
+  // Aviso curto no fim da mensagem (ex.: pedido parcial — "faltaram 4, esgotou"). Vai junto no acumulado da pausa.
+  aviso?: string;
 }
 
 // Pausa anti-bloqueio: depois de uma mensagem de "item adicionado", a cliente fica 30 min sem receber outra;
@@ -460,7 +462,7 @@ serve(async (req) => {
               p_tenant_id: tenant_id,
               p_phone_key: pKey,
               p_cooldown_minutes: ITEM_ADDED_COOLDOWN_MINUTES,
-              p_item: { product_name, product_code, quantity: Number(quantity) || 1, unit_price: Number(unit_price) || 0 },
+              p_item: { product_name, product_code, quantity: Number(quantity) || 1, unit_price: Number(unit_price) || 0, ...(body.aviso ? { aviso: String(body.aviso).slice(0, 300) } : {}) },
               p_body: { tenant_id, customer_phone, product_name, product_code, quantity, unit_price, order_id: order_id || null, cart_id: cart_id || null },
             });
             if (!error && (data === "send" || data === "deferred")) decision = data;
@@ -522,7 +524,12 @@ serve(async (req) => {
 
       const checkoutUrl = await getCheckoutUrl(supabase, tenant_id, formattedPhone);
       const template = templateResult.content || (credentials as any).templateItemAdded || getDefaultTemplateItemAdded();
-      const baseMessage = formatMessage(template, body, { ...orderCtx, consolidated }).replace(/\{\{\s*link_checkout\s*\}\}|\{\s*link_checkout\s*\}/g, checkoutUrl).replace(/\{\{\s*checkout_url\s*\}\}|\{\s*checkout_url\s*\}/g, checkoutUrl);
+      // Avisos de pedido parcial: o deste item ou os acumulados na pausa, no fim da mensagem.
+      const avisos = (isFlush ? (body.consolidated_items || []).map((it) => it.aviso) : [body.aviso])
+        .filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+        .map((a) => a.trim().slice(0, 300));
+      const avisoTexto = avisos.length ? "\n\n" + [...new Set(avisos)].join("\n") : "";
+      const baseMessage = (formatMessage(template, body, { ...orderCtx, consolidated }) + avisoTexto).replace(/\{\{\s*link_checkout\s*\}\}|\{\s*link_checkout\s*\}/g, checkoutUrl).replace(/\{\{\s*checkout_url\s*\}\}|\{\s*checkout_url\s*\}/g, checkoutUrl);
       // Saudação aleatória antes do texto ("Olá! Espero que esteja tudo bem."). A loja pode desligar: tenants.menu_flags.sem_saudacao = true.
       const { data: greetTenant } = await supabase.from("tenants").select("menu_flags").eq("id", tenant_id).maybeSingle();
       const semSaudacao = (greetTenant as any)?.menu_flags?.sem_saudacao === true;

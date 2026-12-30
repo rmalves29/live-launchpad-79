@@ -3,6 +3,7 @@
 //
 // Formatos aceitos: C76126x2, C76126 x2, 2xC76126, 2x C76126, C76126X2, C76126 (qtd 1),
 // variantes com "/" ou "-" (C370/24, C014-1, T002-01) e prefixo de 1 a 3 letras (C, T, P, SKU...).
+// Na live NÃO lançam nada: "C123 10x" (quantidade com x depois do código) e "10x 48834" (quantidade antes do número sem letra).
 
 /**
  * Mensagens de DIVULGAÇÃO de produto (SendFlow) mencionam o código no texto informativo
@@ -76,6 +77,16 @@ export function extractProductEntries(messageText: string, opts: ExtractOptions 
     }
   }
 
+  // Live: quantidade em formato que não aceitamos ("C123 10x" — número + x DEPOIS do código) não lança nada,
+  // nem 1 unidade: a cliente queria 10 e levaria 1 por engano. O trecho é apagado e o código não é lido.
+  if (opts.live) {
+    const badQtyAfter = new RegExp(`\\b${CODE}\\s+\\d{1,3}\\s*[xX]\\b`, 'g');
+    let bad;
+    while ((bad = badQtyAfter.exec(rest)) !== null) {
+      rest = rest.slice(0, bad.index) + ' '.repeat(bad[0].length) + rest.slice(bad.index + bad[0].length);
+    }
+  }
+
   // Third pass: plain "C76126" / "T002-01" (only if not already matched with quantity)
   // Prefer the longer/more specific match: if "C370/24" was captured, don't also add "C370".
   const plainMatches: string[] = [];
@@ -105,6 +116,8 @@ export function extractProductEntries(messageText: string, opts: ExtractOptions 
     const bareRegex = /(?<![\d\/\-.,])\b(\d{5,6})\b(?![\/\-.,]?\d)(?:\s*[xX]\s*(\d{1,3})\b)?/g;
     while ((match = bareRegex.exec(messageText)) !== null) {
       const code = match[1];
+      // "10x 48834": quantidade antes do número sem letra não é formato aceito — não lança nada.
+      if (/\d{1,3}\s*[xX]\s*$/.test(messageText.slice(0, match.index))) continue;
       if (processedCodes.has(code)) continue;
       processedCodes.add(code);
       const qty = match[2] ? Math.max(1, Math.min(parseInt(match[2], 10), 99)) : 1;
