@@ -53,6 +53,9 @@ verify_jwt = false
 [functions.pagarme-reconcile]
 verify_jwt = false
 
+[functions.olist-stock-fast]
+verify_jwt = false
+
 [functions.erp-stock-reconcile]
 verify_jwt = false
 

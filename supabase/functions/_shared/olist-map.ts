@@ -175,33 +175,5 @@ export function productBody(p: { code?: unknown; sku_erp?: unknown; name?: unkno
 }
 
 // ------------------------------ estoque ------------------------------
-/** Saldo disponível somado nos depósitos escolhidos (o principal + os extras, ex. multiempresas).
- *  "disponivel" já desconta o reservado; sem ele, usa "saldo". Nenhum dos depósitos na resposta = null. */
-export function depositSaldo(depositos: unknown, ids: number[]): number | null {
-  const want = new Set(ids.map(Number).filter((n) => n > 0));
-  let found = false, total = 0;
-  for (const d of Array.isArray(depositos) ? depositos : []) {
-    if (!want.has(Number((d as any)?.id))) continue;
-    found = true;
-    const v = Number((d as any)?.disponivel ?? (d as any)?.saldo);
-    if (Number.isFinite(v)) total += v;
-  }
-  return found ? Math.max(0, Math.floor(total)) : null;
-}
-
-/** Estoque de um item de GET /estoque. Com multiempresas ligado, vale o disponível total do produto
- *  (a Olist soma as empresas do grupo quando "Considerar estoque para API" = todas as empresas);
- *  se o multiempresas vier zerado ou ausente, cai no(s) depósito(s) escolhido(s). */
-export function olistItemSaldo(item: any, ids: number[], useMulti: boolean): number | null {
-  if (useMulti) {
-    const v = Number(item?.disponivel ?? item?.saldo);
-    if (Number.isFinite(v) && v > 0) return Math.floor(v);
-  }
-  return depositSaldo(item?.depositos, ids);
-}
-
-/** Depósitos que contam no estoque: o principal + os extras marcados na integração, sem repetir. */
-export function stockDepositIds(main: unknown, extras: unknown): number[] {
-  const out = [Number(main) || 0, ...(Array.isArray(extras) ? extras.map(Number) : [])].filter((n) => n > 0);
-  return [...new Set(out)];
-}
+// As regras de saldo ficam em olist-stock.ts (sem outras dependências, para as funções de estoque ficarem pequenas).
+export { depositSaldo, olistItemSaldo, olistSweepStep, stockDepositIds } from "./olist-stock.ts";

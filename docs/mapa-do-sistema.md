@@ -89,7 +89,7 @@ Rastreio geral: `tracking-posted-sync` (cron), `sync-tracking-codes` (cron, no a
   `bling-sweep-deleted` (cron), `bling-resync-original-stock`, `sync-address-bling`, `sync-bling-tracking` (cron).
 - Olist (API v3): `olist-oauth`, `olist-oauth-callback`, `olist-refresh-tokens` (cron), `olist-products` (cron), `olist-orders` (cron), `olist-push-products`.
 - Omie: `omie-*` (não funciona hoje). Bagy: `bagy-sync`, `bagy-import-products`.
-- Estoque ERP → Cartzy: `erp-stock-reconcile` (cron a cada 15 min). Regra: mudança de estoque no ERP atualiza o Cartzy sozinha.
+- Estoque ERP → Cartzy: `erp-stock-reconcile` (cron a cada 15 min, todos os ERPs). Olist também tem `olist-stock-fast` (cron a cada 1 min, 30 páginas de 100 por loja, volta completa em poucos minutos). As duas aplicam o saldo pela mesma regra em `_shared/erp-stock-apply.ts`. Regra: mudança de estoque no ERP atualiza o Cartzy sozinha. O filtro `dataAlteracao` do GET /estoque da Olist não serve para estoque (só pega mudança de cadastro).
 - Todo pedido enviado ao Bling vai como "Atendido".
 
 ## 8. Lojas, assinatura e plataforma
@@ -114,4 +114,4 @@ Rastreio geral: `tracking-posted-sync` (cron), `sync-tracking-codes` (cron, no a
 
 Ver a lista atual com `select jobname, schedule from cron.job order by jobname;`. As principais: `orders-auto-cancel-unpaid`, `fe-process-scheduled`,
 `sendflow-check-scheduled`, `item-added-flush-every-minute`, `instagram-sync-live-comments-every-minute`, `olist-catalog-sync`, `correios-auto-remessa`
-(todas a cada minuto); `erp-stock-reconcile` (15 min); `system-health-check` (15 min); `pausa-integracoes-lojas-vencidas` (diária).
+(todas a cada minuto); `erp-stock-reconcile` (15 min); `olist-stock-fast` (1 min); `system-health-check` (15 min); `pausa-integracoes-lojas-vencidas` (diária).
