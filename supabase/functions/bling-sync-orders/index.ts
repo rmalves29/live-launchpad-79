@@ -328,6 +328,7 @@ async function updateBlingContactAddress(
     telefone: string;
     celular: string;
     email?: string;
+    cpf?: string;
     endereco: string;
     numero: string;
     complemento: string;
@@ -341,8 +342,17 @@ async function updateBlingContactAddress(
   const force = opts.force === true;
   try {
     // Bling API V3 requires "geral" wrapper for address data
-    const payload = {
+    // O Bling recusa a atualização do contato sem "tipo" (erro 400 "O tipo da pessoa é um campo obrigatório"):
+    // sem ele, cliente que já existia no Bling nunca recebia endereço, e-mail e CPF novos.
+    const doc = String(addressData.cpf || '').replace(/\D/g, '');
+    const docOk = doc.length === 14 || (doc.length === 11 && isValidCPF(doc));
+    const payload: any = {
       nome: addressData.nome,
+      tipo: doc.length === 14 ? 'J' : 'F',
+      situacao: 'A',
+      // Na 2ª tentativa (forçada) o documento fica de fora: se o CPF já estiver em outro contato do Bling,
+      // pelo menos endereço e e-mail entram.
+      ...(docOk && !force ? { numeroDocumento: doc } : {}),
       telefone: addressData.telefone || undefined,
       celular: addressData.celular || undefined,
       email: addressData.email || undefined,
@@ -480,6 +490,7 @@ async function getOrCreateBlingContactId(
     telefone: phone,
     celular: phone,
     email: customerEmail,
+    cpf: customerCpf,
     endereco: customerStreet,
     numero: customerNumber,
     complemento: customerComplement,
