@@ -1,3 +1,4 @@
+import { clienteTemCpf, AVISO_SEM_CPF } from '@/lib/cpf-obrigatorio';
 import { confirmar } from '@/lib/confirmar';
 import { useState, useEffect, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -955,6 +956,9 @@ useEffect(() => {
                 (order.observation || '') !== (observation || '') ||
                 (!!order.printed) !== printed ||
                 (order.order_status || null) !== finalStatus;
+
+              // Passar de pendente para pago à mão só com CPF no cadastro da cliente
+              if (isPaid && !order.is_paid && !(await clienteTemCpf(order.customer_phone))) { toast(AVISO_SEM_CPF); return; }
 
               let metaSignature: string | null = null;
               if (order.is_paid && metaChanged) {

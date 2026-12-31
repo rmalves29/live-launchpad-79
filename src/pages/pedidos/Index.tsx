@@ -1,3 +1,4 @@
+import { clienteTemCpf, AVISO_SEM_CPF } from '@/lib/cpf-obrigatorio';
 import { useState, useEffect, useRef } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { useBuscaParam } from '@/hooks/useBuscaParam';
@@ -462,7 +463,9 @@ const displayCustomerName = (order: { customer_name?: string | null; customer?: 
         return;
       }
 
-      // Se está MARCANDO como pago, abre diálogo de confirmação
+      // Se está MARCANDO como pago: só com CPF no cadastro da cliente (a nota fiscal depende dele)
+      const pedidoAlvo = orders.find(o => o.id === orderId);
+      if (!(await clienteTemCpf(pedidoAlvo?.customer_phone))) { toast(AVISO_SEM_CPF); return; }
       setPaymentConfirmDialog({ open: true, orderId });
     };
 
